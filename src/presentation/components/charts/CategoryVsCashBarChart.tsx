@@ -1,240 +1,227 @@
-import { useCallback, useMemo } from 'react';
-import type { ECElementEvent, EChartsOption } from 'echarts';
-import type { AssetCategoryId } from '../../../domain/models/asset';
+import { useMemo } from 'react';
+import { ShieldCheck, TrendingUp } from 'lucide-react';
+import {
+  CATEGORY_METADATA,
+  type AssetCategoryId,
+  type LiquidityGroup,
+} from '../../../domain/models/asset';
 import type { CategoryBreakdown } from '../../../domain/models/metrics';
 import { formatEur, formatPercent } from '../../utils/formatters';
-import { EChartCanvas } from './EChartCanvas';
+import type { HudHighlight } from '../layout/KpiBar';
 
 interface CategoryVsCashBarChartProps {
   readonly categories: readonly CategoryBreakdown[];
   readonly totalWealthEur: number;
   readonly isDark: boolean;
   readonly privacyMode: boolean;
+  readonly highlight?: HudHighlight;
   readonly onSelectCategory?: (category: AssetCategoryId) => void;
+}
+
+interface BarTableBlockProps {
+  readonly title: string;
+  readonly group: LiquidityGroup;
+  readonly items: readonly CategoryBreakdown[];
+  readonly maxEur: number;
+  readonly groupTotalEur: number;
+  readonly totalWealthEur: number;
+  readonly privacyMode: boolean;
+  readonly highlight: HudHighlight;
+  readonly onSelectCategory?: (category: AssetCategoryId) => void;
+}
+
+function BarTableBlock({
+  title,
+  group,
+  items,
+  maxEur,
+  groupTotalEur,
+  totalWealthEur,
+  privacyMode,
+  highlight,
+  onSelectCategory,
+}: BarTableBlockProps) {
+  const Icon = group === 'cash' ? ShieldCheck : TrendingUp;
+  const groupPct =
+    totalWealthEur > 0 ? (groupTotalEur / totalWealthEur) * 100 : 0;
+
+  const isWholeBlockDimmed =
+    highlight !== null &&
+    ((highlight.type === 'group' && highlight.group !== group) ||
+      (highlight.type === 'category' &&
+        CATEGORY_METADATA[highlight.category].group !== group));
+
+  return (
+    <div
+      className={`rounded-2xl border border-slate-200/90 bg-white p-4 shadow-sm transition-opacity sm:p-5 dark:border-slate-800/90 dark:bg-slate-900/70 ${
+        isWholeBlockDimmed ? 'opacity-45' : 'opacity-100'
+      }`}
+    >
+      <div className="mb-3.5 flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3 dark:border-slate-800/80">
+        <div className="flex items-center gap-2">
+          <div
+            className={`flex h-7 w-7 items-center justify-center rounded-lg ${
+              group === 'cash'
+                ? 'bg-emerald-500/15 text-emerald-500 dark:text-emerald-400'
+                : 'bg-indigo-500/15 text-indigo-500 dark:text-indigo-400'
+            }`}
+          >
+            <Icon className="h-4 w-4" />
+          </div>
+          <div>
+            <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
+              {title}
+            </h3>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400">
+              {items.length} {items.length === 1 ? 'categoría' : 'categorías'}{' '}
+              con saldo
+            </p>
+          </div>
+        </div>
+
+        <div className="text-right">
+          <p className="tabular-nums-pro text-sm font-bold text-slate-900 dark:text-white">
+            {formatEur(groupTotalEur, privacyMode)}
+          </p>
+          <p className="tabular-nums-pro text-[11px] text-slate-500 dark:text-slate-400">
+            {formatPercent(groupPct, 1)} del total
+          </p>
+        </div>
+      </div>
+
+      {items.length === 0 ? (
+        <p className="py-6 text-center text-xs text-slate-500 dark:text-slate-400">
+          Sin posiciones registradas en este bloque.
+        </p>
+      ) : (
+        <div className="space-y-2.5">
+          {items.map((cat) => {
+            const widthPct =
+              maxEur > 0 ? Math.max(2, (cat.totalEur / maxEur) * 100) : 0;
+
+            const isRowDimmed =
+              highlight !== null &&
+              ((highlight.type === 'category' &&
+                highlight.category !== cat.category) ||
+                (highlight.type === 'group' && cat.group !== highlight.group));
+
+            const isRowSelected =
+              highlight?.type === 'category' &&
+              highlight.category === cat.category;
+
+            return (
+              <button
+                key={cat.category}
+                type="button"
+                data-highlight-keep="true"
+                onClick={() => onSelectCategory?.(cat.category)}
+                className={`group w-full rounded-xl border p-2.5 text-left transition-all ${
+                  isRowSelected
+                    ? 'border-indigo-500/60 bg-indigo-500/5 dark:border-indigo-400/60'
+                    : 'border-transparent hover:border-slate-200 hover:bg-slate-50/80 dark:hover:border-slate-800 dark:hover:bg-slate-800/40'
+                } ${isRowDimmed ? 'opacity-25' : 'opacity-100'}`}
+              >
+                <div className="mb-1.5 flex flex-wrap items-baseline justify-between gap-2">
+                  <span className="flex items-center gap-2 text-xs font-semibold text-slate-800 dark:text-slate-100">
+                    <span
+                      className="h-2.5 w-2.5 shrink-0 rounded-full"
+                      style={{ backgroundColor: cat.color }}
+                    />
+                    <span>{cat.shortLabel}</span>
+                  </span>
+
+                  <span className="tabular-nums-pro text-xs text-slate-600 dark:text-slate-300">
+                    <strong className="font-semibold text-slate-900 dark:text-white">
+                      {formatEur(cat.totalEur, privacyMode)}
+                    </strong>{' '}
+                    <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                      ({formatPercent(cat.percentOfTotal, 1)})
+                    </span>
+                  </span>
+                </div>
+
+                <div className="h-3 w-full overflow-hidden rounded-full bg-slate-100 dark:bg-slate-800/90">
+                  <div
+                    style={{
+                      width: `${widthPct}%`,
+                      backgroundColor: cat.color,
+                    }}
+                    className="h-full rounded-full transition-all duration-300"
+                  />
+                </div>
+              </button>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
 }
 
 export function CategoryVsCashBarChart({
   categories,
   totalWealthEur,
-  isDark,
   privacyMode,
+  highlight = null,
   onSelectCategory,
 }: CategoryVsCashBarChartProps) {
-  const activeCategories = useMemo(
-    () =>
-      [...categories]
-        .filter((c) => c.totalEur > 0)
-        // Orden ascendente para que en barras horizontales la mayor quede arriba
-        .sort((a, b) => a.totalEur - b.totalEur),
-    [categories],
-  );
+  const { investmentItems, cashItems, maxEur, investmentTotal, cashTotal } =
+    useMemo(() => {
+      const nonZero = categories.filter((c) => c.totalEur > 0);
+      const inv = nonZero
+        .filter((c) => c.group === 'investment')
+        .sort((a, b) => b.totalEur - a.totalEur);
+      const cash = nonZero
+        .filter((c) => c.group === 'cash')
+        .sort((a, b) => b.totalEur - a.totalEur);
 
-  const handleElementClick = useCallback(
-    (params: ECElementEvent) => {
-      if (!onSelectCategory) return;
-      const data = params.data as { categoryId?: AssetCategoryId } | undefined;
-      if (data?.categoryId) {
-        onSelectCategory(data.categoryId);
-      }
-    },
-    [onSelectCategory],
-  );
+      const globalMax = nonZero.reduce(
+        (max, c) => (c.totalEur > max ? c.totalEur : max),
+        0,
+      );
 
-  const option = useMemo<EChartsOption>(() => {
-    const textPrimary = isDark ? '#f8fafc' : '#0f172a';
-    const textSecondary = isDark ? '#94a3b8' : '#475569';
-    const gridLine = isDark ? 'rgba(148, 163, 184, 0.12)' : 'rgba(15, 23, 42, 0.08)';
-    const surfaceBg = isDark ? '#0f172a' : '#ffffff';
-    const borderCol = isDark ? '#1e293b' : '#e2e8f0';
+      return {
+        investmentItems: inv,
+        cashItems: cash,
+        maxEur: globalMax,
+        investmentTotal: inv.reduce((sum, c) => sum + c.totalEur, 0),
+        cashTotal: cash.reduce((sum, c) => sum + c.totalEur, 0),
+      };
+    }, [categories]);
 
-    const labels = activeCategories.map((c) => c.shortLabel);
-
-    const investmentSeriesData = activeCategories.map((c) => ({
-      value: c.group === 'investment' ? c.totalEur : 0,
-      categoryId: c.category,
-      percentOfTotal: c.percentOfTotal,
-    }));
-
-    const cashSeriesData = activeCategories.map((c) => ({
-      value: c.group === 'cash' ? c.totalEur : 0,
-      categoryId: c.category,
-      percentOfTotal: c.percentOfTotal,
-    }));
-
-    return {
-      backgroundColor: 'transparent',
-      tooltip: {
-        trigger: 'axis',
-        axisPointer: { type: 'shadow' },
-        backgroundColor: surfaceBg,
-        borderColor: borderCol,
-        borderWidth: 1,
-        textStyle: { color: textPrimary, fontSize: 12 },
-        formatter: (rawParams: unknown) => {
-          const list = Array.isArray(rawParams) ? rawParams : [rawParams];
-          const activePoint = list.find(
-            (p) => Number((p as { value?: number }).value ?? 0) > 0,
-          ) as
-            | {
-                name?: string;
-                seriesName?: string;
-                value?: number;
-                color?: string;
-                data?: { percentOfTotal?: number };
-              }
-            | undefined;
-
-          if (!activePoint) return '';
-
-          const amount = Number(activePoint.value ?? 0);
-          const pct =
-            activePoint.data?.percentOfTotal ??
-            (totalWealthEur > 0 ? (amount / totalWealthEur) * 100 : 0);
-
-          return `
-            <div style="min-width: 190px; padding: 2px 4px;">
-              <div style="font-weight:600;margin-bottom:4px;">${activePoint.name ?? ''}</div>
-              <div style="display:flex;align-items:center;gap:6px;margin-bottom:4px;font-size:11px;color:${textSecondary};">
-                <span style="display:inline-block;width:8px;height:8px;border-radius:9999px;background:${activePoint.color ?? '#6366f1'};"></span>
-                <span>${activePoint.seriesName ?? ''}</span>
-              </div>
-              <div style="display:flex;justify-content:space-between;gap:14px;font-family:JetBrains Mono,monospace;">
-                <span style="color:${textSecondary};">Importe</span>
-                <span>${formatEur(amount, privacyMode)}</span>
-              </div>
-              <div style="display:flex;justify-content:space-between;gap:14px;font-family:JetBrains Mono,monospace;">
-                <span style="color:${textSecondary};">Peso global</span>
-                <strong>${formatPercent(pct)}</strong>
-              </div>
-            </div>
-          `;
-        },
-      },
-      legend: {
-        top: 0,
-        right: 0,
-        icon: 'roundRect',
-        itemWidth: 10,
-        itemHeight: 10,
-        textStyle: { color: textSecondary, fontSize: 12 },
-      },
-      grid: {
-        left: 10,
-        right: privacyMode ? 58 : 112,
-        top: 34,
-        bottom: 8,
-        containLabel: true,
-      },
-      xAxis: {
-        type: 'value',
-        splitLine: { lineStyle: { color: gridLine, type: 'dashed' } },
-        axisLabel: {
-          color: textSecondary,
-          fontSize: 11,
-          formatter: (val: number) =>
-            privacyMode ? '••' : `${val.toLocaleString('es-ES')} €`,
-        },
-      },
-      yAxis: {
-        type: 'category',
-        data: labels,
-        axisLine: { show: false },
-        axisTick: { show: false },
-        axisLabel: {
-          color: textPrimary,
-          fontSize: 12,
-          fontWeight: 500,
-        },
-      },
-      series: [
-        {
-          name: 'Activos de Inversión',
-          type: 'bar',
-          stack: 'total',
-          barMaxWidth: 24,
-          itemStyle: {
-            color: '#6366f1',
-            borderRadius: [0, 6, 6, 0],
-          },
-          label: {
-            show: true,
-            position: 'right',
-            distance: 8,
-            color: textSecondary,
-            fontSize: 11,
-            fontFamily: 'JetBrains Mono, monospace',
-            formatter: (raw: unknown) => {
-              const p = raw as {
-                value?: number;
-                data?: { percentOfTotal?: number };
-              };
-              const val = Number(p.value ?? 0);
-              if (val <= 0) return '';
-              const pct = formatPercent(p.data?.percentOfTotal ?? 0, 1);
-              return privacyMode ? pct : `${formatEur(val, false)} (${pct})`;
-            },
-          },
-          data: investmentSeriesData,
-        },
-        {
-          name: 'Efectivo / Liquidez',
-          type: 'bar',
-          stack: 'total',
-          barMaxWidth: 24,
-          itemStyle: {
-            color: '#10b981',
-            borderRadius: [0, 6, 6, 0],
-          },
-          label: {
-            show: true,
-            position: 'right',
-            distance: 8,
-            color: textSecondary,
-            fontSize: 11,
-            fontFamily: 'JetBrains Mono, monospace',
-            formatter: (raw: unknown) => {
-              const p = raw as {
-                value?: number;
-                data?: { percentOfTotal?: number };
-              };
-              const val = Number(p.value ?? 0);
-              if (val <= 0) return '';
-              const pct = formatPercent(p.data?.percentOfTotal ?? 0, 1);
-              return privacyMode ? pct : `${formatEur(val, false)} (${pct})`;
-            },
-          },
-          data: cashSeriesData,
-        },
-      ],
-    };
-  }, [activeCategories, isDark, privacyMode, totalWealthEur]);
-
-  const dynamicHeight = Math.max(290, activeCategories.length * 44 + 64);
+  if (investmentItems.length === 0 && cashItems.length === 0) {
+    return (
+      <div className="rounded-2xl border border-slate-200/90 bg-white p-6 text-center text-xs text-slate-500 shadow-sm dark:border-slate-800/90 dark:bg-slate-900/70 dark:text-slate-400">
+        No hay categorías con saldo todavía.
+      </div>
+    );
+  }
 
   return (
-    <div className="flex h-full flex-col rounded-2xl border border-slate-200/90 bg-white p-5 shadow-sm dark:border-slate-800/90 dark:bg-slate-900/70">
-      <div className="mb-2 flex items-start justify-between gap-2">
-        <div>
-          <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
-            Importe por Categoría (€): Activos de Inversión vs. Efectivo
-          </h3>
-          <p className="text-xs text-slate-500 dark:text-slate-400">
-            Comparativa directa en euros y peso porcentual diferenciando capital invertido y liquidez
-          </p>
-        </div>
-      </div>
+    <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+      <BarTableBlock
+        title="Tabla de Inversión (€)"
+        group="investment"
+        items={investmentItems}
+        maxEur={maxEur}
+        groupTotalEur={investmentTotal}
+        totalWealthEur={totalWealthEur}
+        privacyMode={privacyMode}
+        highlight={highlight}
+        onSelectCategory={onSelectCategory}
+      />
 
-      {activeCategories.length === 0 ? (
-        <div className="flex flex-1 items-center justify-center py-16 text-xs text-slate-500 dark:text-slate-400">
-          No hay categorías con saldo todavía.
-        </div>
-      ) : (
-        <EChartCanvas
-          option={option}
-          height={dynamicHeight}
-          onElementClick={handleElementClick}
-        />
-      )}
+      <BarTableBlock
+        title="Tabla de Efectivo / Liquidez (€)"
+        group="cash"
+        items={cashItems}
+        maxEur={maxEur}
+        groupTotalEur={cashTotal}
+        totalWealthEur={totalWealthEur}
+        privacyMode={privacyMode}
+        highlight={highlight}
+        onSelectCategory={onSelectCategory}
+      />
     </div>
   );
 }

@@ -17,7 +17,10 @@ import type {
   PortfolioHolding,
 } from './domain/models/asset';
 import { AnalyticsHud } from './presentation/components/charts/AnalyticsHud';
-import { KpiBar } from './presentation/components/layout/KpiBar';
+import {
+  KpiBar,
+  type HudHighlight,
+} from './presentation/components/layout/KpiBar';
 import {
   TopNavbar,
   type HudSection,
@@ -38,6 +41,7 @@ export default function App() {
   const [activeSection, setActiveSection] = useState<HudSection>('overview');
   const [selectedCategory, setSelectedCategory] =
     useState<AssetCategoryId | null>(null);
+  const [hudHighlight, setHudHighlight] = useState<HudHighlight>(null);
   const [toast, setToast] = useState<ToastMessage | null>(null);
 
   // Estado del modal de alta / edición
@@ -60,15 +64,40 @@ export default function App() {
     return () => window.clearTimeout(timer);
   }, [toast]);
 
+  // Clic fuera de los elementos interactivos -> devuelve todos los gráficos a claro
+  useEffect(() => {
+    if (activeSection !== 'overview' || hudHighlight === null) return;
+
+    const handleDocumentClick = (event: MouseEvent) => {
+      const target = event.target as HTMLElement | null;
+      if (target?.closest('[data-highlight-keep="true"]')) {
+        return;
+      }
+      setHudHighlight(null);
+    };
+
+    document.addEventListener('click', handleDocumentClick);
+    return () => document.removeEventListener('click', handleDocumentClick);
+  }, [activeSection, hudHighlight]);
+
+  const handleSelectSection = useCallback((section: HudSection) => {
+    setActiveSection(section);
+    if (section !== 'overview') {
+      setHudHighlight(null);
+    }
+  }, []);
+
   const handleOpenAddAsset = useCallback(
     (defaultCategory?: AssetCategoryId) => {
       setEditingHolding(null);
-      setModalDefaultCategory(
-        defaultCategory ?? selectedCategory ?? 'equity_funds',
-      );
+      const fallbackCat =
+        hudHighlight?.type === 'category'
+          ? hudHighlight.category
+          : selectedCategory ?? 'equity_funds';
+      setModalDefaultCategory(defaultCategory ?? fallbackCat);
       setIsAssetModalOpen(true);
     },
-    [selectedCategory],
+    [hudHighlight, selectedCategory],
   );
 
   const handleEditHolding = useCallback((holding: PortfolioHolding) => {
@@ -112,6 +141,14 @@ export default function App() {
     );
   };
 
+  const handleGoToPortfolioFromHud = useCallback(() => {
+    if (hudHighlight?.type === 'category') {
+      setSelectedCategory(hudHighlight.category);
+    }
+    setHudHighlight(null);
+    setActiveSection('portfolio');
+  }, [hudHighlight]);
+
   const formattedLastUpdate = new Date(state.lastUpdatedAt).toLocaleString(
     'es-ES',
     {
@@ -126,14 +163,14 @@ export default function App() {
     <div className="min-h-screen bg-slate-50 text-slate-900 transition-colors dark:bg-slate-950 dark:text-slate-100">
       <TopNavbar
         activeSection={activeSection}
-        onSelectSection={setActiveSection}
+        onSelectSection={handleSelectSection}
         onOpenAddAsset={() => handleOpenAddAsset()}
         onNotify={notify}
       />
 
       {/* Notificación flotante (Toast) */}
       {toast && (
-        <div className="fixed right-4 bottom-4 z-50 max-w-md">
+        <div className="fixed right-3 bottom-3 left-3 z-50 sm:right-4 sm:bottom-4 sm:left-auto sm:max-w-md">
           <div
             className={`flex items-center gap-2.5 rounded-xl border px-4 py-3 text-xs font-medium shadow-xl backdrop-blur-md ${
               toast.tone === 'success'
@@ -157,13 +194,17 @@ export default function App() {
         </div>
       )}
 
-      <main className="mx-auto max-w-7xl space-y-6 px-4 py-6 sm:px-6">
-        {/* Barra superior de KPIs siempre visible */}
-        <KpiBar />
+      <main className="mx-auto max-w-7xl space-y-5 px-3 py-4 sm:space-y-6 sm:px-6 sm:py-6">
+        {/* Barra superior de KPIs interactiva en Gráficos */}
+        <KpiBar
+          highlight={activeSection === 'overview' ? hudHighlight : null}
+          onHighlightChange={setHudHighlight}
+          interactive={activeSection === 'overview'}
+        />
 
         {/* Banner de bienvenida cuando la cartera está vacía */}
         {state.holdings.length === 0 && activeSection === 'overview' && (
-          <section className="rounded-2xl border border-indigo-500/30 bg-gradient-to-br from-indigo-500/10 via-white to-cyan-500/10 p-6 shadow-sm dark:from-indigo-950/40 dark:via-slate-900 dark:to-cyan-950/30">
+          <section className="rounded-2xl border border-indigo-500/30 bg-gradient-to-br from-indigo-500/10 via-white to-cyan-500/10 p-5 shadow-sm sm:p-6 dark:from-indigo-950/40 dark:via-slate-900 dark:to-cyan-950/30">
             <div className="flex flex-col items-start justify-between gap-4 md:flex-row md:items-center">
               <div className="max-w-2xl">
                 <span className="inline-flex items-center gap-1.5 rounded-full bg-indigo-500/15 px-3 py-1 text-xs font-semibold text-indigo-600 dark:text-indigo-300">
@@ -174,17 +215,18 @@ export default function App() {
                   Empieza cargando la plantilla de ejemplo o añade tus activos
                 </h2>
                 <p className="mt-1 text-xs leading-relaxed text-slate-600 dark:text-slate-300">
-                  Todos tus datos se guardan exclusivamente en la caché local de tu navegador
-                  (sin servidores ni cuentas). Prueba el HUD interactivo en 1 clic con la
-                  plantilla inspirada en tu hoja de distribución.
+                  Todos tus datos se guardan exclusivamente en la caché local de
+                  tu navegador (sin servidores ni cuentas). Prueba el HUD
+                  interactivo en 1 clic con la plantilla inspirada en tu hoja de
+                  distribución.
                 </p>
               </div>
 
-              <div className="flex flex-wrap items-center gap-2.5">
+              <div className="flex w-full flex-wrap items-center gap-2.5 sm:w-auto">
                 <button
                   type="button"
                   onClick={handleLoadDemo}
-                  className="inline-flex items-center gap-2 rounded-xl bg-indigo-600 px-4 py-2.5 text-xs font-semibold text-white shadow-md shadow-indigo-600/25 transition-all hover:bg-indigo-500"
+                  className="inline-flex flex-1 items-center justify-center gap-2 rounded-xl bg-indigo-600 px-4 py-2.5 text-xs font-semibold text-white shadow-md shadow-indigo-600/25 transition-all hover:bg-indigo-500 sm:flex-initial"
                 >
                   <Sparkles className="h-4 w-4" />
                   Cargar plantilla demo
@@ -192,7 +234,7 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => handleOpenAddAsset()}
-                  className="inline-flex items-center gap-2 rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+                  className="inline-flex flex-1 items-center justify-center gap-2 rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-50 sm:flex-initial dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
                 >
                   <Plus className="h-4 w-4" />
                   Añadir activo
@@ -202,12 +244,12 @@ export default function App() {
           </section>
         )}
 
-        {/* Contenido según la pestaña activa del HUD */}
+        {/* Contenido según la pestaña activa */}
         {activeSection === 'overview' && (
           <AnalyticsHud
-            selectedCategory={selectedCategory}
-            onSelectCategory={setSelectedCategory}
-            onGoToPortfolio={() => setActiveSection('portfolio')}
+            highlight={hudHighlight}
+            onHighlightChange={setHudHighlight}
+            onGoToPortfolio={handleGoToPortfolioFromHud}
           />
         )}
 
@@ -232,7 +274,9 @@ export default function App() {
         <div className="mx-auto flex max-w-7xl flex-col items-center justify-between gap-2 px-4 text-xs text-slate-500 sm:flex-row sm:px-6 dark:text-slate-400">
           <div className="flex items-center gap-2">
             <Database className="h-3.5 w-3.5 text-emerald-500" />
-            <span>Persistencia local activa (localStorage) · Privacidad 100% cliente</span>
+            <span>
+              Persistencia local activa (localStorage) · Privacidad 100% cliente
+            </span>
           </div>
           <span>Última actualización: {formattedLastUpdate}</span>
         </div>

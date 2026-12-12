@@ -4,6 +4,12 @@ import type {
   CatalogProviderVariant,
 } from '../../domain/models/asset';
 import {
+  BROKER_NON_REMUNERATED_CASH_CATALOG,
+  BROKER_REMUNERATED_CASH_CATALOG,
+  PLATFORM_DIRECTORY,
+  type PlatformDirectoryEntry,
+} from './brokersCashCatalog';
+import {
   NON_REMUNERATED_ACCOUNT_CATALOG,
   OTHER_ASSETS_CATALOG,
   REMUNERATED_ACCOUNT_CATALOG,
@@ -20,6 +26,8 @@ import {
   STOCKS_CATALOG,
 } from './marketAssetsCatalog';
 
+export { PLATFORM_DIRECTORY, type PlatformDirectoryEntry };
+
 export const CATALOG_BY_CATEGORY: Record<
   AssetCategoryId,
   readonly CatalogProduct[]
@@ -31,8 +39,14 @@ export const CATALOG_BY_CATEGORY: Record<
   crypto: CRYPTO_CATALOG,
   gold: GOLD_CATALOG,
   stocks: STOCKS_CATALOG,
-  remunerated_account: REMUNERATED_ACCOUNT_CATALOG,
-  non_remunerated_account: NON_REMUNERATED_ACCOUNT_CATALOG,
+  remunerated_account: [
+    ...REMUNERATED_ACCOUNT_CATALOG,
+    ...BROKER_REMUNERATED_CASH_CATALOG,
+  ],
+  non_remunerated_account: [
+    ...NON_REMUNERATED_ACCOUNT_CATALOG,
+    ...BROKER_NON_REMUNERATED_CASH_CATALOG,
+  ],
   other: OTHER_ASSETS_CATALOG,
 };
 

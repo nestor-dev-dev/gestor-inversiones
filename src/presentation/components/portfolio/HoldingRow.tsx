@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
-import { Check, Copy, Pencil, Trash2, X } from 'lucide-react';
+import { Check, Copy, Pencil, Trash2, TrendingUp, X } from 'lucide-react';
 import {
   TAX_TREATMENT_LABELS,
   type PortfolioHolding,
@@ -14,7 +14,10 @@ interface HoldingRowProps {
   readonly onUpdateAmount: (id: string, amountEur: number) => void;
   readonly onEdit: (holding: PortfolioHolding) => void;
   readonly onDelete: (holding: PortfolioHolding) => void;
-  readonly onNotify: (message: string, tone?: 'success' | 'error' | 'info') => void;
+  readonly onNotify: (
+    message: string,
+    tone?: 'success' | 'error' | 'info',
+  ) => void;
 }
 
 const TAX_BADGE_STYLES: Record<TaxTreatment, string> = {
@@ -28,16 +31,19 @@ const TAX_BADGE_STYLES: Record<TaxTreatment, string> = {
     'border-slate-300/60 bg-slate-100 text-slate-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300',
 };
 
-export function HoldingRow({
-  metric,
+function useHoldingInlineActions({
+  holding,
   privacyMode,
   onUpdateAmount,
-  onEdit,
   onDelete,
   onNotify,
-}: HoldingRowProps) {
-  const { holding, percentOfCategory, percentOfTotal } = metric;
-
+}: {
+  holding: PortfolioHolding;
+  privacyMode: boolean;
+  onUpdateAmount: (id: string, amountEur: number) => void;
+  onDelete: (holding: PortfolioHolding) => void;
+  onNotify: (message: string, tone?: 'success' | 'error' | 'info') => void;
+}) {
   const [isEditingAmount, setIsEditingAmount] = useState(false);
   const [draftAmount, setDraftAmount] = useState(String(holding.amountEur));
   const [copiedIsin, setCopiedIsin] = useState(false);
@@ -105,6 +111,53 @@ export function HoldingRow({
     }
   };
 
+  return {
+    isEditingAmount,
+    draftAmount,
+    setDraftAmount,
+    copiedIsin,
+    inputRef,
+    startInlineEdit,
+    cancelInlineEdit,
+    commitInlineEdit,
+    handleKeyDown,
+    handleCopyIsin,
+    handleDeleteClick,
+  };
+}
+
+/**
+ * Fila de tabla para escritorio (md+).
+ */
+export function HoldingRow({
+  metric,
+  privacyMode,
+  onUpdateAmount,
+  onEdit,
+  onDelete,
+  onNotify,
+}: HoldingRowProps) {
+  const { holding, percentOfCategory, percentOfTotal } = metric;
+  const {
+    isEditingAmount,
+    draftAmount,
+    setDraftAmount,
+    copiedIsin,
+    inputRef,
+    startInlineEdit,
+    cancelInlineEdit,
+    commitInlineEdit,
+    handleKeyDown,
+    handleCopyIsin,
+    handleDeleteClick,
+  } = useHoldingInlineActions({
+    holding,
+    privacyMode,
+    onUpdateAmount,
+    onDelete,
+    onNotify,
+  });
+
   return (
     <tr className="group transition-colors hover:bg-slate-50/90 dark:hover:bg-slate-800/40">
       {/* Nombre, gestora, ISIN/ticker */}
@@ -117,6 +170,12 @@ export function HoldingRow({
             {holding.isCustom && (
               <span className="rounded bg-fuchsia-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-fuchsia-600 dark:text-fuchsia-300">
                 Personalizado
+              </span>
+            )}
+            {holding.expectedAnnualReturnPct !== undefined && (
+              <span className="tabular-nums-pro inline-flex items-center gap-0.5 rounded bg-indigo-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-600 dark:text-indigo-300">
+                <TrendingUp className="h-2.5 w-2.5" />
+                {formatPercent(holding.expectedAnnualReturnPct, 1)}/año
               </span>
             )}
           </div>
@@ -249,5 +308,169 @@ export function HoldingRow({
         </div>
       </td>
     </tr>
+  );
+}
+
+/**
+ * Tarjeta nativa para móvil (<md), evitando scroll horizontal.
+ */
+export function HoldingMobileCard({
+  metric,
+  privacyMode,
+  onUpdateAmount,
+  onEdit,
+  onDelete,
+  onNotify,
+}: HoldingRowProps) {
+  const { holding, percentOfCategory, percentOfTotal } = metric;
+  const {
+    isEditingAmount,
+    draftAmount,
+    setDraftAmount,
+    copiedIsin,
+    inputRef,
+    startInlineEdit,
+    cancelInlineEdit,
+    commitInlineEdit,
+    handleKeyDown,
+    handleCopyIsin,
+    handleDeleteClick,
+  } = useHoldingInlineActions({
+    holding,
+    privacyMode,
+    onUpdateAmount,
+    onDelete,
+    onNotify,
+  });
+
+  return (
+    <div className="space-y-2.5 p-3.5">
+      <div className="flex items-start justify-between gap-2.5">
+        <div className="min-w-0 space-y-1">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <p className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+              {holding.name}
+            </p>
+            {holding.isCustom && (
+              <span className="rounded bg-fuchsia-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-fuchsia-600 dark:text-fuchsia-300">
+                Personalizado
+              </span>
+            )}
+            {holding.expectedAnnualReturnPct !== undefined && (
+              <span className="tabular-nums-pro inline-flex items-center gap-0.5 rounded bg-indigo-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-600 dark:text-indigo-300">
+                <TrendingUp className="h-2.5 w-2.5" />
+                {formatPercent(holding.expectedAnnualReturnPct, 1)}/año
+              </span>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400">
+            <span className="font-medium text-slate-700 dark:text-slate-300">
+              {holding.platform}
+            </span>
+            {holding.provider && <span>· {holding.provider}</span>}
+          </div>
+        </div>
+
+        {/* Importe + edición inline */}
+        <div className="shrink-0 text-right">
+          {isEditingAmount ? (
+            <div className="inline-flex items-center gap-1">
+              <input
+                ref={inputRef}
+                type="text"
+                inputMode="decimal"
+                value={draftAmount}
+                onChange={(e) => setDraftAmount(e.target.value)}
+                onKeyDown={handleKeyDown}
+                aria-label={`Editar importe de ${holding.name}`}
+                className="tabular-nums-pro w-24 rounded-lg border border-indigo-500 bg-white px-2 py-1 text-right text-xs font-semibold text-slate-900 focus:outline-none dark:bg-slate-950 dark:text-white"
+              />
+              <button
+                type="button"
+                onClick={commitInlineEdit}
+                title="Guardar"
+                className="rounded-md bg-emerald-600 p-1 text-white"
+              >
+                <Check className="h-3.5 w-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={cancelInlineEdit}
+                title="Cancelar"
+                className="rounded-md bg-slate-200 p-1 text-slate-700 dark:bg-slate-800 dark:text-slate-300"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={startInlineEdit}
+              className="tabular-nums-pro rounded-lg bg-slate-100/80 px-2 py-1 text-xs font-bold text-slate-900 dark:bg-slate-800/80 dark:text-white"
+            >
+              {formatEur(holding.amountEur, privacyMode)}
+            </button>
+          )}
+          <p className="tabular-nums-pro mt-0.5 text-[11px] font-medium text-indigo-600 dark:text-indigo-300">
+            {formatPercent(percentOfTotal)} total ·{' '}
+            {formatPercent(percentOfCategory)} cat.
+          </p>
+        </div>
+      </div>
+
+      {/* Badges y acciones inferiores */}
+      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-2 dark:border-slate-800/70">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span
+            className={`inline-flex rounded-md border px-2 py-0.5 text-[10px] font-medium ${TAX_BADGE_STYLES[holding.taxTreatment]}`}
+          >
+            {TAX_TREATMENT_LABELS[holding.taxTreatment]}
+          </span>
+          <span className="tabular-nums-pro rounded-md bg-slate-100 px-1.5 py-0.5 text-[10px] text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+            TER {formatTer(holding.ter)}
+          </span>
+          {holding.isin && (
+            <button
+              type="button"
+              onClick={handleCopyIsin}
+              className="tabular-nums-pro inline-flex items-center gap-1 rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-slate-600 dark:bg-slate-800 dark:text-slate-300"
+            >
+              <span>{holding.isin}</span>
+              {copiedIsin ? (
+                <Check className="h-3 w-3 text-emerald-500" />
+              ) : (
+                <Copy className="h-3 w-3 opacity-70" />
+              )}
+            </button>
+          )}
+        </div>
+
+        <div className="inline-flex items-center gap-1">
+          <button
+            type="button"
+            onClick={() => onEdit(holding)}
+            title="Editar"
+            className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-indigo-600 dark:hover:bg-slate-800 dark:hover:text-indigo-300"
+          >
+            <Pencil className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={handleDeleteClick}
+            title="Eliminar"
+            className="rounded-lg p-1.5 text-slate-400 hover:bg-rose-500/10 hover:text-rose-500"
+          >
+            <Trash2 className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      </div>
+
+      {holding.notes && (
+        <p className="text-[11px] italic text-slate-400 dark:text-slate-500">
+          {holding.notes}
+        </p>
+      )}
+    </div>
   );
 }

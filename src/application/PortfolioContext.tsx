@@ -59,6 +59,7 @@ export interface PortfolioContextValue {
   readonly setEmergencyFundConfig: (config: EmergencyFundConfig) => void;
   readonly setPlatformLimitsConfig: (config: PlatformLimitsConfig) => void;
   readonly togglePrivacyMode: () => void;
+  readonly toggleHideEmptyCategories: () => void;
   readonly toggleTheme: () => void;
   readonly setTheme: (theme: UiPreferences['theme']) => void;
   readonly exportPortfolioJson: () => void;
@@ -156,6 +157,10 @@ export function PortfolioProvider({
     dispatch({ type: 'TOGGLE_PRIVACY_MODE' });
   }, []);
 
+  const toggleHideEmptyCategories = useCallback(() => {
+    dispatch({ type: 'TOGGLE_HIDE_EMPTY_CATEGORIES' });
+  }, []);
+
   const toggleTheme = useCallback(() => {
     dispatch({ type: 'TOGGLE_THEME' });
   }, []);
@@ -230,6 +235,7 @@ export function PortfolioProvider({
       setEmergencyFundConfig,
       setPlatformLimitsConfig,
       togglePrivacyMode,
+      toggleHideEmptyCategories,
       toggleTheme,
       setTheme,
       exportPortfolioJson,
@@ -252,6 +258,7 @@ export function PortfolioProvider({
       setEmergencyFundConfig,
       setPlatformLimitsConfig,
       togglePrivacyMode,
+      toggleHideEmptyCategories,
       toggleTheme,
       setTheme,
       exportPortfolioJson,

@@ -183,6 +183,8 @@ export interface PortfolioHolding {
   readonly isin?: string;
   readonly ticker?: string;
   readonly ter?: number;
+  /** Rentabilidad anual media estimada (%) — preparada para el Gráfico Variable */
+  readonly expectedAnnualReturnPct?: number;
   readonly taxTreatment: TaxTreatment;
   readonly platform: string;
   readonly platformRegion: PlatformRegion;

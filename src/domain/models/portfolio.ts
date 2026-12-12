@@ -31,6 +31,7 @@ export interface PlatformLimitsConfig {
 export interface UiPreferences {
   readonly theme: 'dark' | 'light';
   readonly privacyMode: boolean;
+  readonly hideEmptyCategories: boolean;
 }
 
 export interface PortfolioState {
@@ -60,4 +61,5 @@ export const DEFAULT_PLATFORM_LIMITS_CONFIG: PlatformLimitsConfig = {
 export const DEFAULT_UI_PREFERENCES: UiPreferences = {
   theme: 'dark',
   privacyMode: false,
+  hideEmptyCategories: false,
 };

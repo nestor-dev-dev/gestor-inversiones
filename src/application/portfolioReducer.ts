@@ -36,6 +36,7 @@ export type PortfolioAction =
       readonly payload: PlatformLimitsConfig;
     }
   | { readonly type: 'TOGGLE_PRIVACY_MODE' }
+  | { readonly type: 'TOGGLE_HIDE_EMPTY_CATEGORIES' }
   | { readonly type: 'SET_THEME'; readonly payload: UiPreferences['theme'] }
   | { readonly type: 'TOGGLE_THEME' }
   | { readonly type: 'REPLACE_STATE'; readonly payload: PortfolioState };
@@ -50,6 +51,12 @@ export function generateHoldingId(): string {
 function sanitizeAmount(value: number): number {
   if (!Number.isFinite(value) || value < 0) return 0;
   return Math.round((value + Number.EPSILON) * 100) / 100;
+}
+
+function sanitizeOptionalReturnPct(value?: number): number | undefined {
+  if (value === undefined || !Number.isFinite(value)) return undefined;
+  const clamped = Math.max(-100, Math.min(1000, value));
+  return Math.round((clamped + Number.EPSILON) * 100) / 100;
 }
 
 /**
@@ -67,6 +74,9 @@ export function portfolioReducer(
         ...action.payload,
         id: action.payload.id ?? generateHoldingId(),
         amountEur: sanitizeAmount(action.payload.amountEur),
+        expectedAnnualReturnPct: sanitizeOptionalReturnPct(
+          action.payload.expectedAnnualReturnPct,
+        ),
         updatedAt: now,
       };
       return {
@@ -89,6 +99,10 @@ export function portfolioReducer(
               patch.amountEur !== undefined
                 ? sanitizeAmount(patch.amountEur)
                 : h.amountEur,
+            expectedAnnualReturnPct:
+              'expectedAnnualReturnPct' in patch
+                ? sanitizeOptionalReturnPct(patch.expectedAnnualReturnPct)
+                : h.expectedAnnualReturnPct,
             updatedAt: now,
           };
         }),
@@ -153,6 +167,15 @@ export function portfolioReducer(
         uiPreferences: {
           ...state.uiPreferences,
           privacyMode: !state.uiPreferences.privacyMode,
+        },
+      };
+
+    case 'TOGGLE_HIDE_EMPTY_CATEGORIES':
+      return {
+        ...state,
+        uiPreferences: {
+          ...state.uiPreferences,
+          hideEmptyCategories: !state.uiPreferences.hideEmptyCategories,
         },
       };
 

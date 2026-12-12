@@ -87,6 +87,7 @@ export function serializeHoldingsToCsv(
     'ISIN',
     'Ticker',
     'TER_Pct',
+    'Rentabilidad_Anual_Pct',
     'Fiscalidad',
     'Plataforma',
     'Region_Plataforma',
@@ -105,6 +106,9 @@ export function serializeHoldingsToCsv(
       h.isin ?? '',
       h.ticker ?? '',
       h.ter !== undefined ? h.ter.toFixed(2) : '',
+      h.expectedAnnualReturnPct !== undefined
+        ? h.expectedAnnualReturnPct.toFixed(2)
+        : '',
       TAX_TREATMENT_LABELS[h.taxTreatment],
       h.platform,
       h.platformRegion,

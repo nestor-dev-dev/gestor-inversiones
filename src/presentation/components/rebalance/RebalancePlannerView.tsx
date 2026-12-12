@@ -17,7 +17,10 @@ import { EChartCanvas } from '../charts/EChartCanvas';
 import { RebalanceTargetEditor } from './RebalanceTargetEditor';
 
 interface RebalancePlannerViewProps {
-  readonly onNotify: (message: string, tone?: 'success' | 'error' | 'info') => void;
+  readonly onNotify: (
+    message: string,
+    tone?: 'success' | 'error' | 'info',
+  ) => void;
 }
 
 const QUICK_CONTRIBUTIONS = [100, 250, 500, 1000, 2000] as const;
@@ -105,13 +108,14 @@ export function RebalancePlannerView({ onNotify }: RebalancePlannerViewProps) {
     const borderCol = isDark ? '#1e293b' : '#e2e8f0';
 
     const labels = plan.items.map((i) =>
-      i.label.length > 26 ? `${i.label.slice(0, 24)}…` : i.label,
+      i.label.length > 20 ? `${i.label.slice(0, 18)}…` : i.label,
     );
 
     return {
       backgroundColor: 'transparent',
       tooltip: {
         trigger: 'axis',
+        confine: true,
         axisPointer: { type: 'shadow' },
         backgroundColor: surfaceBg,
         borderColor: borderCol,
@@ -122,11 +126,11 @@ export function RebalancePlannerView({ onNotify }: RebalancePlannerViewProps) {
       legend: {
         top: 0,
         right: 0,
-        textStyle: { color: textSecondary, fontSize: 12 },
+        textStyle: { color: textSecondary, fontSize: 11 },
       },
       grid: {
-        left: 10,
-        right: 16,
+        left: 6,
+        right: 12,
         top: 36,
         bottom: 8,
         containLabel: true,
@@ -138,9 +142,9 @@ export function RebalancePlannerView({ onNotify }: RebalancePlannerViewProps) {
         axisTick: { show: false },
         axisLabel: {
           color: textSecondary,
-          fontSize: 11,
+          fontSize: 10,
           interval: 0,
-          rotate: plan.items.length > 4 ? 14 : 0,
+          rotate: plan.items.length > 3 ? 18 : 0,
         },
       },
       yAxis: {
@@ -157,21 +161,21 @@ export function RebalancePlannerView({ onNotify }: RebalancePlannerViewProps) {
         {
           name: 'Peso Actual',
           type: 'bar',
-          barMaxWidth: 24,
+          barMaxWidth: 22,
           itemStyle: { color: '#64748b', borderRadius: [4, 4, 0, 0] },
           data: plan.items.map((i) => Number(i.currentPercent.toFixed(2))),
         },
         {
           name: 'Tras Aportación',
           type: 'bar',
-          barMaxWidth: 24,
+          barMaxWidth: 22,
           itemStyle: { color: '#6366f1', borderRadius: [4, 4, 0, 0] },
           data: plan.items.map((i) => Number(i.projectedPercent.toFixed(2))),
         },
         {
           name: 'Objetivo',
           type: 'bar',
-          barMaxWidth: 24,
+          barMaxWidth: 22,
           itemStyle: { color: '#10b981', borderRadius: [4, 4, 0, 0] },
           data: plan.items.map((i) => Number(i.targetPercent.toFixed(2))),
         },
@@ -191,7 +195,8 @@ export function RebalancePlannerView({ onNotify }: RebalancePlannerViewProps) {
             Planificador de Aportación y Rebalanceo sin Ventas
           </h2>
           <p className="text-xs text-slate-500 dark:text-slate-400">
-            Dirige tu dinero nuevo hacia los activos infraponderados para acercarte a tus pesos objetivo con 0 € en impuestos
+            Dirige tu dinero nuevo hacia los activos infraponderados para
+            acercarte a tus pesos objetivo con 0 € en impuestos
           </p>
         </div>
 
@@ -201,8 +206,8 @@ export function RebalancePlannerView({ onNotify }: RebalancePlannerViewProps) {
         </span>
       </div>
 
-      {/* Tarjeta de importe a aportar */}
-      <div className="rounded-2xl border border-indigo-500/30 bg-gradient-to-br from-indigo-500/10 via-white to-cyan-500/5 p-5 shadow-sm dark:from-indigo-950/35 dark:via-slate-900/90 dark:to-cyan-950/20">
+      {/* 1. Tarjeta de importe a aportar */}
+      <div className="rounded-2xl border border-indigo-500/30 bg-gradient-to-br from-indigo-500/10 via-white to-cyan-500/5 p-4 shadow-sm sm:p-5 dark:from-indigo-950/35 dark:via-slate-900/90 dark:to-cyan-950/20">
         <div className="flex flex-col justify-between gap-4 lg:flex-row lg:items-end">
           <div className="space-y-2">
             <label
@@ -214,7 +219,7 @@ export function RebalancePlannerView({ onNotify }: RebalancePlannerViewProps) {
             </label>
 
             <div className="flex flex-wrap items-center gap-2">
-              <div className="relative w-44">
+              <div className="relative w-full sm:w-44">
                 <input
                   id="rebalance-contribution"
                   type="text"
@@ -249,8 +254,8 @@ export function RebalancePlannerView({ onNotify }: RebalancePlannerViewProps) {
           </div>
 
           {/* Resumen numérico Base Actual -> Base Proyectada */}
-          <div className="flex flex-wrap items-center gap-4">
-            <div className="rounded-xl border border-slate-200/80 bg-white/80 px-3.5 py-2 dark:border-slate-800 dark:bg-slate-950/60">
+          <div className="flex flex-wrap items-center gap-2.5 sm:gap-4">
+            <div className="flex-1 rounded-xl border border-slate-200/80 bg-white/80 px-3.5 py-2 sm:flex-initial dark:border-slate-800 dark:bg-slate-950/60">
               <p className="text-[10px] font-medium tracking-wider text-slate-500 uppercase dark:text-slate-400">
                 Base evaluada
               </p>
@@ -261,7 +266,7 @@ export function RebalancePlannerView({ onNotify }: RebalancePlannerViewProps) {
 
             <ArrowRight className="hidden h-4 w-4 text-slate-400 sm:block" />
 
-            <div className="rounded-xl border border-indigo-500/30 bg-indigo-500/10 px-3.5 py-2">
+            <div className="flex-1 rounded-xl border border-indigo-500/30 bg-indigo-500/10 px-3.5 py-2 sm:flex-initial">
               <p className="text-[10px] font-medium tracking-wider text-indigo-600 uppercase dark:text-indigo-300">
                 Base proyectada
               </p>
@@ -274,7 +279,7 @@ export function RebalancePlannerView({ onNotify }: RebalancePlannerViewProps) {
               <button
                 type="button"
                 onClick={handleApplyContribution}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2.5 text-xs font-semibold text-white shadow-md shadow-emerald-600/20 transition-all hover:bg-emerald-500"
+                className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2.5 text-xs font-semibold text-white shadow-md shadow-emerald-600/20 transition-all hover:bg-emerald-500 sm:w-auto"
               >
                 <CheckCircle2 className="h-4 w-4" />
                 <span>Aplicar aportación</span>
@@ -284,11 +289,20 @@ export function RebalancePlannerView({ onNotify }: RebalancePlannerViewProps) {
         </div>
       </div>
 
-      {/* Tabla de reparto sugerido + Gráfico comparativo */}
+      {/* 2. Pesos Objetivo y Horquillas justo debajo de la aportación */}
+      <RebalanceTargetEditor
+        holdings={state.holdings}
+        config={state.rebalanceConfig}
+        projectedBaseEur={plan.projectedBaseEur}
+        privacyMode={privacyMode}
+        onChangeConfig={setRebalanceConfig}
+      />
+
+      {/* 3. Reparto sugerido + Gráfico comparativo */}
       {plan.items.length > 0 && (
         <div className="space-y-4">
           <div className="overflow-hidden rounded-2xl border border-slate-200/90 bg-white shadow-sm dark:border-slate-800/90 dark:bg-slate-900/70">
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 px-5 py-3.5 dark:border-slate-800">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 px-4 py-3.5 sm:px-5 dark:border-slate-800">
               <div className="flex items-center gap-2">
                 <Scale className="h-4 w-4 text-indigo-500" />
                 <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
@@ -298,21 +312,125 @@ export function RebalancePlannerView({ onNotify }: RebalancePlannerViewProps) {
 
               {!plan.isTargetSumValid && (
                 <span className="text-xs font-medium text-amber-600 dark:text-amber-400">
-                  Ajusta la suma de objetivos al 100% para obtener un reparto exacto.
+                  Ajusta la suma de objetivos al 100% para obtener un reparto
+                  exacto.
                 </span>
               )}
             </div>
 
-            <div className="overflow-x-auto">
+            {/* Tarjetas nativas en móvil */}
+            <div className="divide-y divide-slate-100 md:hidden dark:divide-slate-800/70">
+              {plan.items.map((item) => {
+                const hasBands =
+                  item.minBandPercent !== undefined ||
+                  item.maxBandPercent !== undefined;
+                const badge = BAND_BADGE[item.bandStatus];
+
+                return (
+                  <div key={item.targetId} className="space-y-2.5 p-4">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="flex min-w-0 items-center gap-2">
+                        <span
+                          className="h-2.5 w-2.5 shrink-0 rounded-full"
+                          style={{ backgroundColor: item.color ?? '#6366f1' }}
+                        />
+                        <div className="min-w-0">
+                          <p className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                            {item.label}
+                          </p>
+                          {item.subtitle && (
+                            <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                              {item.subtitle}
+                            </p>
+                          )}
+                        </div>
+                      </div>
+
+                      <span
+                        className={`tabular-nums-pro shrink-0 rounded-lg px-2.5 py-1 text-xs font-bold ${
+                          item.suggestedContributionEur > 0
+                            ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                            : 'bg-slate-100 text-slate-400 dark:bg-slate-800 dark:text-slate-500'
+                        }`}
+                      >
+                        +{formatEur(item.suggestedContributionEur, privacyMode)}
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-3 gap-2 rounded-xl bg-slate-50/80 p-2.5 text-center text-[11px] dark:bg-slate-950/50">
+                      <div>
+                        <p className="text-[10px] text-slate-500 dark:text-slate-400">
+                          Actual
+                        </p>
+                        <p className="tabular-nums-pro font-semibold text-slate-900 dark:text-white">
+                          {formatPercent(item.currentPercent, 1)}
+                        </p>
+                        <p className="tabular-nums-pro text-[10px] text-slate-400">
+                          {formatEur(item.currentEur, privacyMode)}
+                        </p>
+                      </div>
+                      <div>
+                        <p className="text-[10px] text-slate-500 dark:text-slate-400">
+                          Objetivo
+                        </p>
+                        <p className="tabular-nums-pro font-semibold text-indigo-600 dark:text-indigo-300">
+                          {formatPercent(item.targetPercent, 1)}
+                        </p>
+                        <p className="tabular-nums-pro text-[10px] text-slate-400">
+                          {item.driftPercent > 0 ? '+' : ''}
+                          {formatPercent(item.driftPercent, 1)}
+                        </p>
+                      </div>
+                      <div>
+                        <p className="text-[10px] text-slate-500 dark:text-slate-400">
+                          Tras aportar
+                        </p>
+                        <p className="tabular-nums-pro font-semibold text-slate-900 dark:text-white">
+                          {formatPercent(item.projectedPercent, 1)}
+                        </p>
+                        <p className="tabular-nums-pro text-[10px] text-slate-400">
+                          {formatEur(item.projectedEur, privacyMode)}
+                        </p>
+                      </div>
+                    </div>
+
+                    {hasBands && (
+                      <div className="flex items-center justify-between text-[11px]">
+                        <span className="text-slate-400">
+                          Horquilla [{item.minBandPercent ?? '0'}% –{' '}
+                          {item.maxBandPercent ?? '100'}%]
+                        </span>
+                        <span
+                          className={`inline-flex rounded-md border px-2 py-0.5 text-[10px] font-semibold ${badge.className}`}
+                        >
+                          {badge.label}
+                        </span>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+
+            {/* Tabla completa en escritorio */}
+            <div className="hidden overflow-x-auto md:block">
               <table className="w-full text-left text-xs">
                 <thead>
                   <tr className="border-b border-slate-100 bg-slate-50/70 text-[10px] uppercase tracking-wider text-slate-500 dark:border-slate-800 dark:bg-slate-950/40 dark:text-slate-400">
                     <th className="py-2.5 pr-3 pl-5 font-medium">Elemento</th>
-                    <th className="px-3 py-2.5 text-right font-medium">Actual</th>
-                    <th className="px-3 py-2.5 text-right font-medium">Objetivo</th>
-                    <th className="px-3 py-2.5 text-right font-medium">Desvío</th>
+                    <th className="px-3 py-2.5 text-right font-medium">
+                      Actual
+                    </th>
+                    <th className="px-3 py-2.5 text-right font-medium">
+                      Objetivo
+                    </th>
+                    <th className="px-3 py-2.5 text-right font-medium">
+                      Desvío
+                    </th>
                     <th className="px-3 py-2.5 font-medium">Estado</th>
-                    <th className="px-3 py-2.5 text-right font-medium">Aportar (€)</th>
+                    <th className="px-3 py-2.5 text-right font-medium">
+                      Aportar (€)
+                    </th>
                     <th className="py-2.5 pr-5 pl-3 text-right font-medium">
                       Tras aportar
                     </th>
@@ -438,24 +556,18 @@ export function RebalancePlannerView({ onNotify }: RebalancePlannerViewProps) {
           </div>
 
           {/* Gráfico comparativo Actual vs Tras Aportación vs Objetivo */}
-          <div className="rounded-2xl border border-slate-200/90 bg-white p-5 shadow-sm dark:border-slate-800/90 dark:bg-slate-900/70">
+          <div className="rounded-2xl border border-slate-200/90 bg-white p-4 shadow-sm sm:p-5 dark:border-slate-800/90 dark:bg-slate-900/70">
             <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
               Convergencia hacia tu Distribución Objetivo (%)
             </h3>
             <p className="mb-2 text-xs text-slate-500 dark:text-slate-400">
-              Compara tu peso actual frente al resultado inmediato tras aplicar la aportación sugerida
+              Compara tu peso actual frente al resultado inmediato tras aplicar
+              la aportación sugerida
             </p>
-            <EChartCanvas option={chartOption} height={270} />
+            <EChartCanvas option={chartOption} height={260} />
           </div>
         </div>
       )}
-
-      {/* Editor de objetivos */}
-      <RebalanceTargetEditor
-        holdings={state.holdings}
-        config={state.rebalanceConfig}
-        onChangeConfig={setRebalanceConfig}
-      />
     </section>
   );
 }

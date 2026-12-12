@@ -21,10 +21,6 @@ import {
 
 export const PORTFOLIO_STORAGE_KEY = 'patrimonio_pro_portfolio_v1';
 
-/**
- * Contrato mínimo de almacenamiento clave-valor (Dependency Inversion Principle).
- * Permite inyectar mocks en tests o cambiar localStorage por IndexedDB sin tocar el resto.
- */
 export interface KeyValueStorage {
   getItem(key: string): string | null;
   setItem(key: string, value: string): void;
@@ -77,7 +73,12 @@ function sanitizeHolding(raw: unknown): PortfolioHolding | null {
   const name = asOptionalString(raw.name);
   const rawCategory = raw.category;
 
-  if (!id || !name || typeof rawCategory !== 'string' || !VALID_CATEGORIES.has(rawCategory)) {
+  if (
+    !id ||
+    !name ||
+    typeof rawCategory !== 'string' ||
+    !VALID_CATEGORIES.has(rawCategory)
+  ) {
     return null;
   }
 
@@ -101,6 +102,14 @@ function sanitizeHolding(raw: unknown): PortfolioHolding | null {
       ? raw.ter
       : undefined;
 
+  const expectedAnnualReturnPct =
+    typeof raw.expectedAnnualReturnPct === 'number' &&
+    Number.isFinite(raw.expectedAnnualReturnPct) &&
+    raw.expectedAnnualReturnPct >= -100 &&
+    raw.expectedAnnualReturnPct <= 1000
+      ? raw.expectedAnnualReturnPct
+      : undefined;
+
   return {
     id,
     category,
@@ -114,6 +123,7 @@ function sanitizeHolding(raw: unknown): PortfolioHolding | null {
     isin: asOptionalString(raw.isin),
     ticker: asOptionalString(raw.ticker),
     ter,
+    expectedAnnualReturnPct,
     taxTreatment,
     platform: asOptionalString(raw.platform) ?? 'Sin plataforma',
     platformRegion,
@@ -152,10 +162,6 @@ function sanitizeTarget(raw: unknown): TargetAllocation | null {
   };
 }
 
-/**
- * Valida y sanea un objeto desconocido para convertirlo en un PortfolioState seguro.
- * Devuelve null si la estructura raíz no es reconocible.
- */
 export function parseAndSanitizePortfolioState(
   raw: unknown,
 ): PortfolioState | null {
@@ -223,6 +229,10 @@ export function parseAndSanitizePortfolioState(
       typeof rawUi.privacyMode === 'boolean'
         ? rawUi.privacyMode
         : DEFAULT_UI_PREFERENCES.privacyMode,
+    hideEmptyCategories:
+      typeof rawUi.hideEmptyCategories === 'boolean'
+        ? rawUi.hideEmptyCategories
+        : DEFAULT_UI_PREFERENCES.hideEmptyCategories,
   };
 
   return {
@@ -232,7 +242,8 @@ export function parseAndSanitizePortfolioState(
     emergencyFundConfig,
     platformLimitsConfig,
     uiPreferences,
-    lastUpdatedAt: asOptionalString(raw.lastUpdatedAt) ?? new Date().toISOString(),
+    lastUpdatedAt:
+      asOptionalString(raw.lastUpdatedAt) ?? new Date().toISOString(),
   };
 }
 
