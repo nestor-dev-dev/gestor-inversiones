@@ -1,0 +1,176 @@
+import { useMemo } from 'react';
+import type { EChartsOption } from 'echarts';
+import type { InvestmentVsCashSummary } from '../../../domain/models/metrics';
+import { formatEur, formatPercent } from '../../utils/formatters';
+import { EChartCanvas } from './EChartCanvas';
+
+interface InvestmentVsCashDonutChartProps {
+  readonly data: InvestmentVsCashSummary;
+  readonly isDark: boolean;
+  readonly privacyMode: boolean;
+}
+
+export function InvestmentVsCashDonutChart({
+  data,
+  isDark,
+  privacyMode,
+}: InvestmentVsCashDonutChartProps) {
+  const hasData = data.investedEur > 0 || data.cashEur > 0;
+
+  const option = useMemo<EChartsOption>(() => {
+    const textPrimary = isDark ? '#f8fafc' : '#0f172a';
+    const textSecondary = isDark ? '#94a3b8' : '#475569';
+    const surfaceBg = isDark ? '#0f172a' : '#ffffff';
+    const borderCol = isDark ? '#1e293b' : '#e2e8f0';
+
+    return {
+      backgroundColor: 'transparent',
+      tooltip: {
+        trigger: 'item',
+        backgroundColor: surfaceBg,
+        borderColor: borderCol,
+        borderWidth: 1,
+        textStyle: { color: textPrimary, fontSize: 12 },
+        formatter: (rawParams: unknown) => {
+          const item = rawParams as {
+            name?: string;
+            value?: number;
+            percent?: number;
+            color?: string;
+          };
+          return `
+            <div style="min-width: 165px; padding: 2px 4px;">
+              <div style="display:flex;align-items:center;gap:6px;margin-bottom:4px;">
+                <span style="display:inline-block;width:8px;height:8px;border-radius:9999px;background:${item.color ?? '#6366f1'};"></span>
+                <strong style="font-weight:600;">${item.name ?? ''}</strong>
+              </div>
+              <div style="display:flex;justify-content:space-between;gap:14px;font-family:JetBrains Mono,monospace;">
+                <span style="color:${textSecondary};">Importe</span>
+                <span>${formatEur(Number(item.value ?? 0), privacyMode)}</span>
+              </div>
+              <div style="display:flex;justify-content:space-between;gap:14px;font-family:JetBrains Mono,monospace;">
+                <span style="color:${textSecondary};">Ratio</span>
+                <strong>${formatPercent(Number(item.percent ?? 0))}</strong>
+              </div>
+            </div>
+          `;
+        },
+      },
+      graphic: [
+        {
+          type: 'group',
+          left: 'center',
+          top: '39%',
+          children: [
+            {
+              type: 'text',
+              style: {
+                text: 'INVERTIDO',
+                textAlign: 'center',
+                fill: textSecondary,
+                fontSize: 10,
+                fontWeight: 600,
+                fontFamily: 'Inter, sans-serif',
+              },
+              top: 0,
+              left: 'center',
+            },
+            {
+              type: 'text',
+              style: {
+                text: formatPercent(data.investedPercent, 1),
+                textAlign: 'center',
+                fill: textPrimary,
+                fontSize: 22,
+                fontWeight: 700,
+                fontFamily: 'JetBrains Mono, monospace',
+              },
+              top: 17,
+              left: 'center',
+            },
+          ],
+        },
+      ],
+      series: [
+        {
+          name: 'Inversión vs. Efectivo',
+          type: 'pie',
+          radius: ['58%', '78%'],
+          center: ['50%', '46%'],
+          padAngle: 3,
+          itemStyle: {
+            borderRadius: 6,
+            borderColor: isDark ? '#020617' : '#ffffff',
+            borderWidth: 2,
+          },
+          label: { show: false },
+          emphasis: { scale: true, scaleSize: 5 },
+          data: [
+            {
+              value: data.investedEur,
+              name: 'Inversión',
+              itemStyle: { color: '#6366f1' },
+            },
+            {
+              value: data.cashEur,
+              name: 'Efectivo',
+              itemStyle: { color: '#10b981' },
+            },
+          ],
+        },
+      ],
+    };
+  }, [data.cashEur, data.investedEur, data.investedPercent, isDark, privacyMode]);
+
+  return (
+    <div className="flex h-full flex-col rounded-2xl border border-slate-200/90 bg-white p-5 shadow-sm dark:border-slate-800/90 dark:bg-slate-900/70">
+      <div className="mb-1">
+        <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
+          Inversión vs. Efectivo
+        </h3>
+        <p className="text-xs text-slate-500 dark:text-slate-400">
+          Proporción global entre activos invertidos y liquidez disponible
+        </p>
+      </div>
+
+      {!hasData ? (
+        <div className="flex flex-1 items-center justify-center py-16 text-xs text-slate-500 dark:text-slate-400">
+          Sin datos para calcular el ratio inversión / efectivo.
+        </div>
+      ) : (
+        <>
+          <EChartCanvas option={option} height={240} />
+
+          {/* Leyenda tabular inferior de alta precisión */}
+          <div className="mt-auto grid grid-cols-2 gap-2.5 pt-2">
+            <div className="rounded-xl border border-indigo-500/20 bg-indigo-500/5 p-3">
+              <div className="flex items-center gap-2 text-xs font-medium text-indigo-600 dark:text-indigo-300">
+                <span className="h-2.5 w-2.5 rounded-full bg-indigo-500" />
+                Inversión
+              </div>
+              <p className="tabular-nums-pro mt-1 text-sm font-bold text-slate-900 dark:text-white">
+                {formatEur(data.investedEur, privacyMode)}
+              </p>
+              <p className="tabular-nums-pro text-xs text-slate-500 dark:text-slate-400">
+                {formatPercent(data.investedPercent)}
+              </p>
+            </div>
+
+            <div className="rounded-xl border border-emerald-500/20 bg-emerald-500/5 p-3">
+              <div className="flex items-center gap-2 text-xs font-medium text-emerald-600 dark:text-emerald-300">
+                <span className="h-2.5 w-2.5 rounded-full bg-emerald-500" />
+                Efectivo
+              </div>
+              <p className="tabular-nums-pro mt-1 text-sm font-bold text-slate-900 dark:text-white">
+                {formatEur(data.cashEur, privacyMode)}
+              </p>
+              <p className="tabular-nums-pro text-xs text-slate-500 dark:text-slate-400">
+                {formatPercent(data.cashPercent)}
+              </p>
+            </div>
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
