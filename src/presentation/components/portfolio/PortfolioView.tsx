@@ -125,7 +125,7 @@ export function PortfolioView({
               <Eye className="h-3.5 w-3.5" />
             )}
             <span>
-              {showEmptyCategories ? 'Ocultar vacías' : 'Mostrar las 9 categorías'}
+              {showEmptyCategories ? 'Ocultar vacías' : 'Mostrar las 10 categorías'}
             </span>
           </button>
 

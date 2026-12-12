@@ -9,6 +9,7 @@ import {
   REMUNERATED_ACCOUNT_CATALOG,
 } from './cashAndOtherCatalog';
 import { EQUITY_FUNDS_CATALOG } from './equityFundsCatalog';
+import { ETFS_CATALOG } from './etfsCatalog';
 import {
   DIRECT_FIXED_INCOME_CATALOG,
   FIXED_INCOME_FUNDS_CATALOG,
@@ -25,6 +26,7 @@ export const CATALOG_BY_CATEGORY: Record<
 > = {
   equity_funds: EQUITY_FUNDS_CATALOG,
   fixed_income_funds: FIXED_INCOME_FUNDS_CATALOG,
+  etfs: ETFS_CATALOG,
   fixed_income: DIRECT_FIXED_INCOME_CATALOG,
   crypto: CRYPTO_CATALOG,
   gold: GOLD_CATALOG,
@@ -91,6 +93,17 @@ export function findCatalogProductById(
   productId: string,
 ): CatalogProduct | undefined {
   return FULL_CATALOG.find((p) => p.id === productId);
+}
+
+/**
+ * Devuelve el producto equivalente en el otro vehículo (Fondo Indexado <-> ETF)
+ * cuando el índice dispone de ambas versiones con sus TER separados.
+ */
+export function findLinkedCatalogProduct(
+  product: CatalogProduct,
+): CatalogProduct | undefined {
+  if (!product.linkedProductId) return undefined;
+  return findCatalogProductById(product.linkedProductId);
 }
 
 export function findCatalogVariant(

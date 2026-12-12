@@ -1,6 +1,7 @@
 export const ASSET_CATEGORIES = [
   'equity_funds',
   'fixed_income_funds',
+  'etfs',
   'fixed_income',
   'crypto',
   'gold',
@@ -13,6 +14,8 @@ export const ASSET_CATEGORIES = [
 export type AssetCategoryId = (typeof ASSET_CATEGORIES)[number];
 
 export type LiquidityGroup = 'investment' | 'cash';
+
+export type InstrumentType = 'fund' | 'etf';
 
 export type TaxTreatment =
   | 'traspasable'
@@ -37,7 +40,7 @@ export const CATEGORY_METADATA: Record<AssetCategoryId, CategoryMeta> = {
     id: 'equity_funds',
     label: 'Fondos de Renta Variable',
     shortLabel: 'Fondos RV',
-    description: 'Fondos indexados y ETFs de renta variable global, regional o sectorial.',
+    description: 'Fondos indexados y activos de renta variable (traspasables en España).',
     group: 'investment',
     color: '#6366f1', // Indigo
     defaultTaxTreatment: 'traspasable',
@@ -46,10 +49,19 @@ export const CATEGORY_METADATA: Record<AssetCategoryId, CategoryMeta> = {
     id: 'fixed_income_funds',
     label: 'Fondos de Renta Fija',
     shortLabel: 'Fondos RF',
-    description: 'Fondos indexados de bonos gubernamentales, corporativos y monetarios.',
+    description: 'Fondos indexados de bonos soberanos, corporativos y monetarios (traspasables).',
     group: 'investment',
     color: '#06b6d4', // Cyan
     defaultTaxTreatment: 'traspasable',
+  },
+  etfs: {
+    id: 'etfs',
+    label: 'ETFs',
+    shortLabel: 'ETFs',
+    description: 'Fondos cotizados en bolsa de renta variable, renta fija y sectoriales (no traspasables).',
+    group: 'investment',
+    color: '#8b5cf6', // Violet
+    defaultTaxTreatment: 'no_traspasable',
   },
   fixed_income: {
     id: 'fixed_income',
@@ -64,7 +76,7 @@ export const CATEGORY_METADATA: Record<AssetCategoryId, CategoryMeta> = {
     id: 'crypto',
     label: 'Criptomonedas',
     shortLabel: 'Cripto',
-    description: 'Activos digitales nativos y stablecoins en exchange o autocustodia.',
+    description: 'Criptomonedas nativas, stablecoins y activos RWA de renta fija tokenizada.',
     group: 'investment',
     color: '#f97316', // Orange
     defaultTaxTreatment: 'no_traspasable',
@@ -73,7 +85,7 @@ export const CATEGORY_METADATA: Record<AssetCategoryId, CategoryMeta> = {
     id: 'gold',
     label: 'Oro',
     shortLabel: 'Oro',
-    description: 'ETCs respaldados por oro físico y oro físico en lingotes o monedas.',
+    description: 'ETCs respaldados por oro físico, oro en lingotes/monedas, mineras y oro tokenizado.',
     group: 'investment',
     color: '#eab308', // Amber/Gold
     defaultTaxTreatment: 'no_traspasable',
@@ -91,7 +103,7 @@ export const CATEGORY_METADATA: Record<AssetCategoryId, CategoryMeta> = {
     id: 'remunerated_account',
     label: 'Cuenta Remunerada',
     shortLabel: 'Cta. Remunerada',
-    description: 'Liquidez con intereses diarios o mensuales y garantía FGD.',
+    description: 'Liquidez con intereses diarios o mensuales y cobertura bancaria.',
     group: 'cash',
     color: '#10b981', // Emerald
     defaultTaxTreatment: 'retencion_origen',
@@ -100,7 +112,7 @@ export const CATEGORY_METADATA: Record<AssetCategoryId, CategoryMeta> = {
     id: 'non_remunerated_account',
     label: 'Cuenta No Remunerada',
     shortLabel: 'Efectivo',
-    description: 'Cuentas corrientes operativas, neobancos sin interés y efectivo físico.',
+    description: 'Cuentas corrientes operativas, bancos tradicionales/neobancos y efectivo físico.',
     group: 'cash',
     color: '#64748b', // Slate
     defaultTaxTreatment: 'exento_o_na',
@@ -109,7 +121,7 @@ export const CATEGORY_METADATA: Record<AssetCategoryId, CategoryMeta> = {
     id: 'other',
     label: 'Otros',
     shortLabel: 'Otros',
-    description: 'Inmuebles, planes de pensiones, crowdfunding, materias primas o activos propios.',
+    description: 'Planes de pensiones, inmuebles, crowdfunding, materias primas o activos propios.',
     group: 'investment',
     color: '#ec4899', // Pink
     defaultTaxTreatment: 'no_traspasable',
@@ -131,6 +143,7 @@ export interface CatalogProviderVariant {
   readonly id: string;
   readonly provider: string;
   readonly officialName: string;
+  readonly instrumentType?: InstrumentType;
   readonly isin?: string;
   readonly ticker?: string;
   readonly ter?: number; // En porcentaje anual (ej: 0.16 significa 0,16%)
@@ -142,6 +155,7 @@ export interface CatalogProviderVariant {
 
 /**
  * Producto base del catálogo (ej: "MSCI World", "Oro Físico (ETC)", "Bitcoin").
+ * `linkedProductId` conecta un Fondo Indexado con su ETF homólogo (y viceversa).
  */
 export interface CatalogProduct {
   readonly id: string;
@@ -149,6 +163,7 @@ export interface CatalogProduct {
   readonly name: string;
   readonly shortDescription: string;
   readonly tags?: readonly string[];
+  readonly linkedProductId?: string;
   readonly variants: readonly CatalogProviderVariant[];
 }
 

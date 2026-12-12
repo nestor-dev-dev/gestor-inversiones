@@ -3,6 +3,9 @@ import { portfolioReducer } from '../../../application/portfolioReducer';
 import {
   CATALOG_BY_CATEGORY,
   FULL_CATALOG,
+  findCatalogProductById,
+  findCatalogVariant,
+  findLinkedCatalogProduct,
   getCatalogStats,
   searchCatalogProducts,
 } from '../../../data/catalog';
@@ -34,18 +37,20 @@ function createInMemoryStorage(): KeyValueStorage {
   };
 }
 
-describe('Catálogo maestro de activos', () => {
-  it('cubre las 9 categorías con un catálogo amplio y los activos clave de estrategia', () => {
+describe('Catálogo maestro de activos (10 categorías + Fondo/ETF + RWA)', () => {
+  it('cubre las 10 categorías con >= 20 opciones en todas salvo Oro', () => {
     const stats = getCatalogStats();
-    expect(stats.totalProducts).toBeGreaterThanOrEqual(80);
-    expect(stats.totalVariants).toBeGreaterThanOrEqual(120);
+    expect(ASSET_CATEGORIES).toHaveLength(10);
+    expect(stats.totalProducts).toBeGreaterThanOrEqual(200);
+    expect(stats.totalVariants).toBeGreaterThanOrEqual(270);
 
     for (const cat of ASSET_CATEGORIES) {
-      expect(CATALOG_BY_CATEGORY[cat].length).toBeGreaterThan(0);
+      if (cat === 'gold') {
+        expect(CATALOG_BY_CATEGORY[cat].length).toBeGreaterThanOrEqual(4);
+      } else {
+        expect(CATALOG_BY_CATEGORY[cat].length).toBeGreaterThanOrEqual(20);
+      }
     }
-
-    // Fondos RV tiene al menos 20 índices base con múltiples gestoras
-    expect(CATALOG_BY_CATEGORY.equity_funds.length).toBeGreaterThanOrEqual(20);
 
     // Verifica que están los ISIN clave
     const allIsins = new Set(
@@ -57,7 +62,29 @@ describe('Catálogo maestro de activos', () => {
     expect(allIsins.has('IE00B4ND3602')).toBe(true); // iShares Physical Gold ETC
   });
 
-  it('busca sin distinguir tildes ni mayúsculas por nombre, gestora o ISIN', () => {
+  it('separa los TER de Fondo Indexado y de ETF y enlaza ambos vehículos', () => {
+    const worldFund = findCatalogProductById('eq-msci-world');
+    expect(worldFund).toBeDefined();
+    expect(findLinkedCatalogProduct(worldFund!)?.id).toBe('etf-msci-world');
+
+    const sp500Etf = findCatalogProductById('etf-sp500');
+    expect(sp500Etf).toBeDefined();
+    expect(findLinkedCatalogProduct(sp500Etf!)?.id).toBe('eq-sp500');
+
+    // TER verificados separados entre Fondo y ETF
+    expect(findCatalogVariant('eq-msci-acwi-imi', 'lg-acwi-imi')?.variant.ter).toBe(0.16);
+    expect(findCatalogVariant('etf-msci-acwi', 'etf-amundi-acwi')?.variant.ter).toBe(0.09);
+    expect(findCatalogVariant('eq-sp500', 'ishares-us-class-s')?.variant.ter).toBe(0.05);
+    expect(findCatalogVariant('etf-sp500', 'etf-spdr-sp500')?.variant.ter).toBe(0.03);
+    expect(findCatalogVariant('rf-global-aggregate', 'vanguard-global-bond')?.variant.ter).toBe(0.15);
+    expect(findCatalogVariant('etf-global-agg-bond', 'etf-vanguard-vagf')?.variant.ter).toBe(0.08);
+  });
+
+  it('incluye criptos de renta fija (RWA Treasuries) y busca sin tildes por ISIN o ticker', () => {
+    expect(searchCatalogProducts('crypto', 'usdy').some((p) => p.id === 'crypto-rwa-usdy')).toBe(true);
+    expect(searchCatalogProducts('crypto', 'buidl').some((p) => p.id === 'crypto-rwa-buidl')).toBe(true);
+    expect(searchCatalogProducts('crypto', 'susds').some((p) => p.id === 'crypto-rwa-susds')).toBe(true);
+
     const byIsin = searchCatalogProducts('all', 'ie0003p15332');
     expect(byIsin).toHaveLength(1);
     expect(byIsin[0].id).toBe('eq-msci-acwi-imi');

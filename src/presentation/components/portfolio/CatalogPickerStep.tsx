@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import {
   ArrowLeft,
+  ArrowLeftRight,
   Building2,
   ChevronRight,
   Layers,
@@ -10,6 +11,7 @@ import {
   X,
 } from 'lucide-react';
 import {
+  findLinkedCatalogProduct,
   getCatalogByCategory,
   searchCatalogProducts,
 } from '../../../data/catalog';
@@ -68,9 +70,10 @@ export function CatalogPickerStep({
   const activeCategoryMeta = CATEGORY_METADATA[category];
 
   const handleProductClick = (product: CatalogProduct) => {
-    // Si tiene varias gestoras/emisores -> Paso 2: elegir gestora
-    // Si solo tiene 1 variante -> pasa directamente al formulario de importe
-    if (product.variants.length > 1) {
+    const hasLinkedVehicle = Boolean(findLinkedCatalogProduct(product));
+
+    // Entra al Paso 2 si tiene varias gestoras O si permite alternar entre Fondo Indexado y ETF
+    if (product.variants.length > 1 || hasLinkedVehicle) {
       onSelectProduct(product);
       return;
     }
@@ -82,9 +85,14 @@ export function CatalogPickerStep({
   };
 
   // =========================================================================
-  // PASO 2: Selección de Gestora / Emisor para el activo elegido
+  // PASO 2: Selección de Gestora / Emisor + Interruptor Fondo Indexado <-> ETF
   // =========================================================================
   if (selectedProduct) {
+    const linkedProduct = findLinkedCatalogProduct(selectedProduct);
+    const isCurrentlyEtf = selectedProduct.category === 'etfs';
+    const fundProduct = isCurrentlyEtf ? linkedProduct : selectedProduct;
+    const etfProduct = isCurrentlyEtf ? selectedProduct : linkedProduct;
+
     return (
       <div className="space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-indigo-500/30 bg-indigo-500/5 p-3.5">
@@ -106,15 +114,61 @@ export function CatalogPickerStep({
           </div>
           <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-indigo-500/15 px-2.5 py-1 text-[11px] font-semibold text-indigo-600 dark:text-indigo-300">
             <Building2 className="h-3.5 w-3.5" />
-            {selectedProduct.variants.length} opciones
+            {selectedProduct.variants.length}{' '}
+            {selectedProduct.variants.length === 1 ? 'opción' : 'opciones'}
           </span>
         </div>
 
+        {/* Selector dual Fondo Indexado <-> ETF con TER separados */}
+        {fundProduct && etfProduct && (
+          <div className="rounded-xl border border-slate-200 bg-slate-50/80 p-2.5 dark:border-slate-800 dark:bg-slate-950/50">
+            <div className="mb-2 flex items-center gap-1.5 text-[11px] font-medium text-slate-500 dark:text-slate-400">
+              <ArrowLeftRight className="h-3.5 w-3.5 text-indigo-400" />
+              <span>Elige vehículo (compara TER y fiscalidad por separado):</span>
+            </div>
+            <div className="grid grid-cols-2 gap-1.5">
+              <button
+                type="button"
+                onClick={() => onSelectProduct(fundProduct)}
+                className={`flex items-center justify-between rounded-lg border px-3 py-2 text-xs font-semibold transition-all ${
+                  !isCurrentlyEtf
+                    ? 'border-emerald-500/50 bg-emerald-500/10 text-emerald-700 shadow-sm dark:text-emerald-300'
+                    : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-100 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800'
+                }`}
+              >
+                <span>Fondo Indexado</span>
+                <span className="tabular-nums-pro rounded bg-black/10 px-1.5 py-0.5 text-[10px]">
+                  {fundProduct.variants.length}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => onSelectProduct(etfProduct)}
+                className={`flex items-center justify-between rounded-lg border px-3 py-2 text-xs font-semibold transition-all ${
+                  isCurrentlyEtf
+                    ? 'border-violet-500/50 bg-violet-500/10 text-violet-700 shadow-sm dark:text-violet-300'
+                    : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-100 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800'
+                }`}
+              >
+                <span>ETF Cotizado</span>
+                <span className="tabular-nums-pro rounded bg-black/10 px-1.5 py-0.5 text-[10px]">
+                  {etfProduct.variants.length}
+                </span>
+              </button>
+            </div>
+          </div>
+        )}
+
         <p className="text-xs font-medium text-slate-600 dark:text-slate-300">
-          Elige la gestora, emisor o plataforma concreta:
+          Elige la gestora, emisor o plataforma concreta (se guardará en{' '}
+          <strong className="text-slate-900 dark:text-white">
+            {CATEGORY_METADATA[selectedProduct.category].label}
+          </strong>
+          ):
         </p>
 
-        <div className="grid max-h-[340px] grid-cols-1 gap-2.5 overflow-y-auto pr-1">
+        <div className="grid max-h-[320px] grid-cols-1 gap-2.5 overflow-y-auto pr-1">
           {selectedProduct.variants.map((variant) => (
             <button
               key={variant.id}
@@ -127,6 +181,17 @@ export function CatalogPickerStep({
                   <span className="text-sm font-semibold text-slate-900 group-hover:text-indigo-600 dark:text-white dark:group-hover:text-indigo-300">
                     {variant.provider}
                   </span>
+                  {variant.instrumentType && (
+                    <span
+                      className={`rounded-md px-1.5 py-0.5 text-[10px] font-bold uppercase ${
+                        variant.instrumentType === 'etf'
+                          ? 'bg-violet-500/15 text-violet-700 dark:text-violet-300'
+                          : 'bg-indigo-500/15 text-indigo-700 dark:text-indigo-300'
+                      }`}
+                    >
+                      {variant.instrumentType === 'etf' ? 'ETF' : 'Fondo'}
+                    </span>
+                  )}
                   <span
                     className={`rounded-md border px-2 py-0.5 text-[10px] font-semibold ${TAX_PILL_CLASSES[variant.taxTreatment]}`}
                   >
@@ -177,7 +242,9 @@ export function CatalogPickerStep({
           </span>
           <button
             type="button"
-            onClick={() => onCreateCustom(category, selectedProduct.name)}
+            onClick={() =>
+              onCreateCustom(selectedProduct.category, selectedProduct.name)
+            }
             className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:border-indigo-500 hover:text-indigo-600 dark:border-slate-700 dark:text-slate-200 dark:hover:text-indigo-300"
           >
             <PlusCircle className="h-3.5 w-3.5" />
@@ -189,11 +256,10 @@ export function CatalogPickerStep({
   }
 
   // =========================================================================
-  // PASO 1: Elegir Categoría + Producto del Catálogo (o Personalizado)
+  // PASO 1: Elegir Categoría (10 bloques) + Producto del Catálogo
   // =========================================================================
   return (
     <div className="space-y-4">
-      {/* Selector de las 9 categorías */}
       <div>
         <p className="mb-2 text-xs font-medium text-slate-600 dark:text-slate-300">
           1. Selecciona el tipo de activo
@@ -299,9 +365,10 @@ export function CatalogPickerStep({
             </button>
           </div>
         ) : (
-          <div className="grid max-h-[300px] grid-cols-1 gap-2 overflow-y-auto pr-1">
+          <div className="grid max-h-[290px] grid-cols-1 gap-2 overflow-y-auto pr-1">
             {filteredProducts.map((product) => {
               const hasMultipleProviders = product.variants.length > 1;
+              const hasLinkedVehicle = Boolean(product.linkedProductId);
               const firstVariant = product.variants[0];
 
               return (
@@ -312,10 +379,17 @@ export function CatalogPickerStep({
                   className="group flex w-full items-start justify-between gap-3 rounded-xl border border-slate-200 bg-white p-3 text-left transition-all hover:border-indigo-500/60 hover:bg-indigo-50/40 dark:border-slate-800 dark:bg-slate-900/70 dark:hover:border-indigo-500/50 dark:hover:bg-slate-800/80"
                 >
                   <div className="min-w-0 space-y-1">
-                    <div className="flex flex-wrap items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-1.5">
                       <span className="text-xs font-semibold text-slate-900 group-hover:text-indigo-600 sm:text-sm dark:text-white dark:group-hover:text-indigo-300">
                         {product.name}
                       </span>
+
+                      {hasLinkedVehicle && (
+                        <span className="inline-flex items-center gap-1 rounded-md bg-violet-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-violet-700 dark:text-violet-300">
+                          <ArrowLeftRight className="h-2.5 w-2.5" />
+                          Fondo / ETF
+                        </span>
+                      )}
 
                       {hasMultipleProviders ? (
                         <span className="inline-flex items-center gap-1 rounded-md bg-indigo-500/15 px-2 py-0.5 text-[10px] font-semibold text-indigo-600 dark:text-indigo-300">
@@ -337,7 +411,7 @@ export function CatalogPickerStep({
 
                     {hasMultipleProviders && (
                       <p className="truncate text-[10px] text-slate-400 dark:text-slate-500">
-                        Gestoras:{' '}
+                        Opciones:{' '}
                         {product.variants.map((v) => v.provider).join(' · ')}
                       </p>
                     )}

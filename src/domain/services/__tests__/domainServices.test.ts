@@ -77,7 +77,7 @@ describe('portfolioCalculator', () => {
     expect(summary.kpis.investedPercent).toBe(0);
     expect(summary.kpis.weightedTerOnInvested).toBe(0);
     expect(summary.nonEmptyCategories).toHaveLength(0);
-    expect(summary.categories).toHaveLength(9);
+    expect(summary.categories).toHaveLength(10);
   });
 
   it('calcula totales, inversión vs efectivo, pesos y TER medio ponderado', () => {
