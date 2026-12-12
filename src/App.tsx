@@ -5,7 +5,6 @@ import {
   Info,
   Plus,
   Sparkles,
-  Wrench,
   XCircle,
 } from 'lucide-react';
 import { usePortfolio } from './application/PortfolioContext';
@@ -23,8 +22,10 @@ import {
   TopNavbar,
   type HudSection,
 } from './presentation/components/layout/TopNavbar';
+import { PlatformsAndSafetyView } from './presentation/components/platforms/PlatformsAndSafetyView';
 import { AssetFormModal } from './presentation/components/portfolio/AssetFormModal';
 import { PortfolioView } from './presentation/components/portfolio/PortfolioView';
+import { RebalancePlannerView } from './presentation/components/rebalance/RebalancePlannerView';
 
 interface ToastMessage {
   readonly text: string;
@@ -105,7 +106,10 @@ export default function App() {
 
   const handleLoadDemo = () => {
     loadDemoPortfolio();
-    notify('Plantilla demo cargada. ¡Explora los gráficos interactivos!', 'success');
+    notify(
+      'Plantilla demo cargada. ¡Explora los gráficos, el rebalanceo y las plataformas!',
+      'success',
+    );
   };
 
   const formattedLastUpdate = new Date(state.lastUpdatedAt).toLocaleString(
@@ -218,20 +222,10 @@ export default function App() {
         )}
 
         {activeSection === 'rebalance' && (
-          <SectionComingSoon
-            title="Planificador de Aportación y Rebalanceo sin Ventas"
-            iteration="Iteración 5"
-            description="Define pesos objetivo y horquillas (como 80% / 18% / 2%) e introduce tu nueva aportación mensual para saber exactamente cuánto asignar a cada activo con 0 € en impuestos."
-          />
+          <RebalancePlannerView onNotify={notify} />
         )}
 
-        {activeSection === 'platforms' && (
-          <SectionComingSoon
-            title="Exposición por Plataformas, Alertas y Colchón de Emergencia"
-            iteration="Iteración 5"
-            description="Agrupación automática por bróker/banco, alertas configurables (FGD 100k €, concentración de bróker y umbral Modelo 721) más tu barra de progreso del colchón de emergencia."
-          />
-        )}
+        {activeSection === 'platforms' && <PlatformsAndSafetyView />}
       </main>
 
       <footer className="mt-10 border-t border-slate-200/80 py-5 dark:border-slate-800/80">
@@ -254,34 +248,5 @@ export default function App() {
         onSaveEdit={handleSaveEditedHolding}
       />
     </div>
-  );
-}
-
-interface SectionComingSoonProps {
-  readonly title: string;
-  readonly iteration: string;
-  readonly description: string;
-}
-
-function SectionComingSoon({
-  title,
-  iteration,
-  description,
-}: SectionComingSoonProps) {
-  return (
-    <section className="flex min-h-[280px] flex-col items-center justify-center rounded-2xl border border-dashed border-slate-300 bg-white/70 p-8 text-center dark:border-slate-800 dark:bg-slate-900/50">
-      <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-indigo-500/10 text-indigo-500 dark:text-indigo-400">
-        <Wrench className="h-5 w-5" />
-      </div>
-      <span className="mt-3 rounded-full bg-indigo-500/15 px-3 py-0.5 text-[11px] font-semibold text-indigo-600 dark:text-indigo-300">
-        Disponible en {iteration}
-      </span>
-      <h2 className="mt-2.5 text-base font-semibold text-slate-900 dark:text-white">
-        {title}
-      </h2>
-      <p className="mt-1.5 max-w-lg text-xs leading-relaxed text-slate-500 dark:text-slate-400">
-        {description}
-      </p>
-    </section>
   );
 }
