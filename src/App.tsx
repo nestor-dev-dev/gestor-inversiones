@@ -9,13 +9,22 @@ import {
   XCircle,
 } from 'lucide-react';
 import { usePortfolio } from './application/PortfolioContext';
-import type { AssetCategoryId } from './domain/models/asset';
+import type {
+  NewHoldingInput,
+  UpdateHoldingInput,
+} from './application/portfolioReducer';
+import type {
+  AssetCategoryId,
+  PortfolioHolding,
+} from './domain/models/asset';
 import { AnalyticsHud } from './presentation/components/charts/AnalyticsHud';
 import { KpiBar } from './presentation/components/layout/KpiBar';
 import {
   TopNavbar,
   type HudSection,
 } from './presentation/components/layout/TopNavbar';
+import { AssetFormModal } from './presentation/components/portfolio/AssetFormModal';
+import { PortfolioView } from './presentation/components/portfolio/PortfolioView';
 
 interface ToastMessage {
   readonly text: string;
@@ -23,11 +32,19 @@ interface ToastMessage {
 }
 
 export default function App() {
-  const { state, loadDemoPortfolio } = usePortfolio();
+  const { state, addHolding, updateHolding, loadDemoPortfolio } = usePortfolio();
+
   const [activeSection, setActiveSection] = useState<HudSection>('overview');
   const [selectedCategory, setSelectedCategory] =
     useState<AssetCategoryId | null>(null);
   const [toast, setToast] = useState<ToastMessage | null>(null);
+
+  // Estado del modal de alta / edición
+  const [isAssetModalOpen, setIsAssetModalOpen] = useState(false);
+  const [modalDefaultCategory, setModalDefaultCategory] =
+    useState<AssetCategoryId>('equity_funds');
+  const [editingHolding, setEditingHolding] =
+    useState<PortfolioHolding | null>(null);
 
   const notify = useCallback(
     (text: string, tone: ToastMessage['tone'] = 'info') => {
@@ -42,13 +59,49 @@ export default function App() {
     return () => window.clearTimeout(timer);
   }, [toast]);
 
-  const handleOpenAddAsset = () => {
-    // En la Iteración 4 conectaremos aquí el modal del Catálogo en 2 pasos (Activo -> Gestora)
-    notify(
-      'El selector de catálogo en 2 pasos (Activo → Gestora) se activará en la Iteración 4.',
-      'info',
-    );
-  };
+  const handleOpenAddAsset = useCallback(
+    (defaultCategory?: AssetCategoryId) => {
+      setEditingHolding(null);
+      setModalDefaultCategory(
+        defaultCategory ?? selectedCategory ?? 'equity_funds',
+      );
+      setIsAssetModalOpen(true);
+    },
+    [selectedCategory],
+  );
+
+  const handleEditHolding = useCallback((holding: PortfolioHolding) => {
+    setEditingHolding(holding);
+    setModalDefaultCategory(holding.category);
+    setIsAssetModalOpen(true);
+  }, []);
+
+  const handleCloseAssetModal = useCallback(() => {
+    setIsAssetModalOpen(false);
+    setEditingHolding(null);
+  }, []);
+
+  const handleSaveNewHolding = useCallback(
+    (input: NewHoldingInput) => {
+      addHolding(input);
+      setIsAssetModalOpen(false);
+      notify(`"${input.name}" añadido a tu cartera.`, 'success');
+    },
+    [addHolding, notify],
+  );
+
+  const handleSaveEditedHolding = useCallback(
+    (id: string, patch: UpdateHoldingInput) => {
+      updateHolding(id, patch);
+      setIsAssetModalOpen(false);
+      setEditingHolding(null);
+      notify(
+        `Cambios guardados en "${patch.name ?? 'la posición'}".`,
+        'success',
+      );
+    },
+    [notify, updateHolding],
+  );
 
   const handleLoadDemo = () => {
     loadDemoPortfolio();
@@ -70,13 +123,13 @@ export default function App() {
       <TopNavbar
         activeSection={activeSection}
         onSelectSection={setActiveSection}
-        onOpenAddAsset={handleOpenAddAsset}
+        onOpenAddAsset={() => handleOpenAddAsset()}
         onNotify={notify}
       />
 
       {/* Notificación flotante (Toast) */}
       {toast && (
-        <div className="fixed right-4 bottom-4 z-50 max-w-md animate-fade-in">
+        <div className="fixed right-4 bottom-4 z-50 max-w-md">
           <div
             className={`flex items-center gap-2.5 rounded-xl border px-4 py-3 text-xs font-medium shadow-xl backdrop-blur-md ${
               toast.tone === 'success'
@@ -134,7 +187,7 @@ export default function App() {
                 </button>
                 <button
                   type="button"
-                  onClick={handleOpenAddAsset}
+                  onClick={() => handleOpenAddAsset()}
                   className="inline-flex items-center gap-2 rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
                 >
                   <Plus className="h-4 w-4" />
@@ -155,10 +208,12 @@ export default function App() {
         )}
 
         {activeSection === 'portfolio' && (
-          <SectionComingSoon
-            title="Gestión de Cartera y Catálogo en 2 Pasos"
-            iteration="Iteración 4"
-            description="Aquí irá la tabla interactiva agrupada por las 9 categorías, edición rápida de importes, copia de ISIN en 1 clic y el modal selector en cascada (Activo → Gestora + Personalizado)."
+          <PortfolioView
+            selectedCategory={selectedCategory}
+            onSelectCategory={setSelectedCategory}
+            onOpenAddAsset={handleOpenAddAsset}
+            onEditHolding={handleEditHolding}
+            onNotify={notify}
           />
         )}
 
@@ -188,6 +243,16 @@ export default function App() {
           <span>Última actualización: {formattedLastUpdate}</span>
         </div>
       </footer>
+
+      {/* Modal de Catálogo en 2 pasos / Personalizado / Edición */}
+      <AssetFormModal
+        isOpen={isAssetModalOpen}
+        defaultCategory={modalDefaultCategory}
+        editingHolding={editingHolding}
+        onClose={handleCloseAssetModal}
+        onSaveNew={handleSaveNewHolding}
+        onSaveEdit={handleSaveEditedHolding}
+      />
     </div>
   );
 }
