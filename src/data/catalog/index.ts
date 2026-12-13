@@ -20,11 +20,8 @@ import {
   DIRECT_FIXED_INCOME_CATALOG,
   FIXED_INCOME_FUNDS_CATALOG,
 } from './fixedIncomeCatalog';
-import {
-  CRYPTO_CATALOG,
-  GOLD_CATALOG,
-  STOCKS_CATALOG,
-} from './marketAssetsCatalog';
+import { CRYPTO_CATALOG, GOLD_CATALOG } from './marketAssetsCatalog';
+import { STOCKS_CATALOG } from './stocksCatalog';
 
 export { PLATFORM_DIRECTORY, type PlatformDirectoryEntry };
 
