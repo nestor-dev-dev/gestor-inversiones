@@ -5,6 +5,8 @@ import type { HistoricalReturnsDatabase } from '../../models/historical';
 import {
   buildSeriesFreshnessSummary,
   calculateCagrFromAnnualReturns,
+  calculateFutureProjection,
+  calculateHistoricalStackedProjection,
   evaluatePortfolioHistoricalPerformance,
 } from '../historicalCalculator';
 
@@ -27,7 +29,6 @@ function createHolding(
 
 describe('historicalCalculator', () => {
   it('calcula CAGR compuesto real (no media aritmética) en un rango de años', () => {
-    // +100% y luego -50% deja el capital exactamente igual (0% compuesto, no +25%)
     const res = calculateCagrFromAnnualReturns(
       { '2020': 100, '2021': -50 },
       { startYear: 2020, endYear: 2021 },
@@ -43,15 +44,23 @@ describe('historicalCalculator', () => {
     ]);
   });
 
-  it('aplica el arrastre anual del TER correctamente', () => {
-    const res = calculateCagrFromAnnualReturns(
+  it('aplica comisiones (TER) y ajuste real por inflación (fórmula de Fisher)', () => {
+    const netFeesOnly = calculateCagrFromAnnualReturns(
       { '2023': 10, '2024': 10 },
       { startYear: 2023, endYear: 2024 },
       0.5,
+      0,
     );
+    expect(netFeesOnly.cagrPct).toBe(9.45);
 
-    // (1.10 * 0.995) - 1 = 0.0945 -> 9.45%
-    expect(res.cagrPct).toBe(9.45);
+    // 0% nominal con 2,5% de inflación -> (1 / 1.025) - 1 = -2,44% real
+    const cashReal = calculateCagrFromAnnualReturns(
+      { '2023': 0, '2024': 0 },
+      { startYear: 2023, endYear: 2024 },
+      0,
+      2.5,
+    );
+    expect(cashReal.cagrPct).toBe(-2.44);
   });
 
   it('marca rango parcial cuando el activo nace después del año de inicio', () => {
@@ -67,7 +76,7 @@ describe('historicalCalculator', () => {
     expect(res.cagrPct).toBe(20);
   });
 
-  it('unifica fondos/ETFs del S&P 500, cuentas al 0% y respeta rentabilidades manuales', () => {
+  it('respeta overrides de comisión, inflación y rentabilidad personalizada en cuentas remuneradas', () => {
     const holdings: PortfolioHolding[] = [
       createHolding({
         id: 'sp-fund',
@@ -78,50 +87,134 @@ describe('historicalCalculator', () => {
         ter: 0.06,
       }),
       createHolding({
-        id: 'sp-etf',
-        category: 'etfs',
-        catalogProductId: 'etf-sp500',
-        name: 'iShares Core S&P 500 ETF',
-        amountEur: 5000,
-        ter: 0.07,
-        taxTreatment: 'no_traspasable',
-      }),
-      createHolding({
-        id: 'cash-0',
-        category: 'non_remunerated_account',
-        name: 'Cuenta Corriente',
+        id: 'rem-custom',
+        category: 'remunerated_account',
+        name: 'Cuenta Remunerada 3%',
         amountEur: 2000,
-        taxTreatment: 'exento_o_na',
-      }),
-      createHolding({
-        id: 'custom-1',
-        category: 'other',
-        name: 'Proyecto Privado',
-        isCustom: true,
-        amountEur: 1000,
-        expectedAnnualReturnPct: 8,
-        taxTreatment: 'no_traspasable',
+        expectedAnnualReturnPct: 3,
+        taxTreatment: 'retencion_origen',
       }),
     ];
 
-    const summary = evaluatePortfolioHistoricalPerformance(
+    const noFees = evaluatePortfolioHistoricalPerformance(
       holdings,
       BASELINE_RETURNS_DATABASE,
       { startYear: 2020, endYear: 2025 },
+      { applyFees: false, applyInflation: false },
     );
 
-    const fund = summary.items.find((i) => i.holding.id === 'sp-fund');
-    const etf = summary.items.find((i) => i.holding.id === 'sp-etf');
-    const cash = summary.items.find((i) => i.holding.id === 'cash-0');
-    const custom = summary.items.find((i) => i.holding.id === 'custom-1');
+    const withOverrideAndInflation = evaluatePortfolioHistoricalPerformance(
+      holdings,
+      BASELINE_RETURNS_DATABASE,
+      { startYear: 2020, endYear: 2025 },
+      {
+        applyFees: true,
+        feeOverrides: { 'sp-fund': 1.0 },
+        applyInflation: true,
+        inflationRatePct: 3,
+      },
+    );
 
-    expect(fund?.seriesId).toBe('idx-sp500');
-    expect(etf?.seriesId).toBe('idx-sp500');
-    expect(cash?.result.cagrPct).toBe(0);
-    expect(custom?.usesCustomReturn).toBe(true);
-    expect(custom?.result.cagrPct).toBe(8);
-    expect(summary.weightedCagrAllPct).not.toBeNull();
-    expect(summary.weightedCagrInvestedPct).not.toBeNull();
+    const remNoInf = noFees.items.find((i) => i.holding.id === 'rem-custom');
+    const remWithInf = withOverrideAndInflation.items.find(
+      (i) => i.holding.id === 'rem-custom',
+    );
+    const spNoFees = noFees.items.find((i) => i.holding.id === 'sp-fund');
+    const spWithFees = withOverrideAndInflation.items.find(
+      (i) => i.holding.id === 'sp-fund',
+    );
+
+    expect(remNoInf?.usesCustomReturn).toBe(true);
+    expect(remNoInf?.result.cagrPct).toBe(3);
+    // 3% nominal con 3% de inflación -> 0% real exacto
+    expect(remWithInf?.result.cagrPct).toBe(0);
+    expect(spWithFees?.terAppliedPct).toBe(1);
+    expect((spWithFees?.result.cagrPct ?? 0)).toBeLessThan(
+      spNoFees?.result.cagrPct ?? 0,
+    );
+  });
+
+  it('proyecta a 50 años ordenando de menor a mayor rentabilidad y calculando el Total exacto', () => {
+    const holdings: PortfolioHolding[] = [
+      createHolding({
+        id: 'high',
+        name: 'Alto Retorno',
+        amountEur: 1000,
+        expectedAnnualReturnPct: 10,
+      }),
+      createHolding({
+        id: 'low',
+        name: 'Bajo Retorno',
+        amountEur: 1000,
+        expectedAnnualReturnPct: 2,
+      }),
+      createHolding({
+        id: 'cash-off',
+        category: 'non_remunerated_account',
+        name: 'Efectivo Apagado',
+        amountEur: 5000,
+      }),
+    ];
+
+    const evalSummary = evaluatePortfolioHistoricalPerformance(
+      holdings,
+      BASELINE_RETURNS_DATABASE,
+      { startYear: 2020, endYear: 2025 },
+      { applyFees: false, applyInflation: false },
+    );
+
+    const proj = calculateFutureProjection(
+      evalSummary.items,
+      new Set(['high', 'low']),
+      { startYear: 2026, horizonYears: 50 },
+    );
+
+    expect(proj.years).toHaveLength(51);
+    expect(proj.years[0]).toBe(2026);
+    expect(proj.years[50]).toBe(2076);
+    // Menor rentabilidad abajo (índice 0), mayor arriba (índice 1)
+    expect(proj.assetSeries[0].holdingId).toBe('low');
+    expect(proj.assetSeries[1].holdingId).toBe('high');
+    expect(proj.initialTotalEur).toBe(2000);
+    expect(proj.finalTotalEur).toBeCloseTo(
+      proj.assetSeries[0].finalValueEur + proj.assetSeries[1].finalValueEur,
+      1,
+    );
+  });
+
+  it('genera series apiladas históricas en EUR respetando el orden ascendente de CAGR', () => {
+    const holdings: PortfolioHolding[] = [
+      createHolding({
+        id: 'a',
+        name: 'Activo 10%',
+        amountEur: 1000,
+        expectedAnnualReturnPct: 10,
+      }),
+      createHolding({
+        id: 'b',
+        name: 'Activo 0%',
+        category: 'non_remunerated_account',
+        amountEur: 1000,
+      }),
+    ];
+
+    const evalSummary = evaluatePortfolioHistoricalPerformance(
+      holdings,
+      BASELINE_RETURNS_DATABASE,
+      { startYear: 2024, endYear: 2025 },
+      { applyFees: false, applyInflation: false },
+    );
+
+    const histStack = calculateHistoricalStackedProjection(
+      evalSummary.items,
+      new Set(['a', 'b']),
+      { startYear: 2024, endYear: 2025 },
+    );
+
+    expect(histStack.assetSeries[0].holdingId).toBe('b');
+    expect(histStack.assetSeries[1].holdingId).toBe('a');
+    // 2024: 1000 + 1100 = 2100 | 2025: 1000 + 1210 = 2210
+    expect(histStack.totalValuesEur).toEqual([2100, 2210]);
   });
 
   it('ordena las series por fecha de última actualización en el resumen de frescura', () => {

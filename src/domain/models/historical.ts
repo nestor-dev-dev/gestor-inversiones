@@ -9,6 +9,8 @@ export type HistoricalDataSource =
   | 'derived'
   | 'custom';
 
+export type VariableChartMode = 'future' | 'past';
+
 export interface HistoricalSeries {
   readonly id: string;
   readonly label: string;
@@ -40,9 +42,20 @@ export interface YearRange {
   readonly endYear: number;
 }
 
+export interface ReturnAdjustmentOptions {
+  /** Si es true, descuenta las comisiones anuales (TER o override por activo) */
+  readonly applyFees?: boolean;
+  /** Comisiones personalizadas por holdingId (% anual) que sobrescriben el TER */
+  readonly feeOverrides?: Readonly<Record<string, number>>;
+  /** Si es true, descuenta la inflación para mostrar poder adquisitivo real */
+  readonly applyInflation?: boolean;
+  /** Tasa anual de inflación asumida (%) — ej: 2.5 */
+  readonly inflationRatePct?: number;
+}
+
 export interface YearlyGrowthPoint {
   readonly year: number;
-  /** Rentabilidad anual en % tras descontar TER si aplica */
+  /** Rentabilidad anual efectiva en % (tras comisiones e inflación si aplican) */
   readonly returnPct: number;
   /** Índice acumulado partiendo de 100 antes del primer año efectivo */
   readonly indexValue: number;
@@ -65,7 +78,12 @@ export interface HoldingHistoricalPerformance {
   readonly source: HistoricalDataSource;
   readonly lastUpdatedAt: string | null;
   readonly usesCustomReturn: boolean;
+  /** Comisión anual configurada para este activo (override o TER de cartera) */
+  readonly configuredFeePct: number;
+  /** Comisión realmente descontada en el cálculo actual (0 si el check está desactivado) */
   readonly terAppliedPct: number;
+  /** Inflación realmente descontada en el cálculo actual (0 si el check está desactivado) */
+  readonly inflationAppliedPct: number;
   readonly result: CagrCalculationResult;
 }
 
@@ -78,6 +96,27 @@ export interface PortfolioHistoricalSummary {
   readonly weightedCagrInvestedPct: number | null;
   readonly coveredAmountEur: number;
   readonly totalAmountEur: number;
+}
+
+export interface StackedAssetCurve {
+  readonly holdingId: string;
+  readonly name: string;
+  readonly category: AssetCategoryId;
+  readonly initialAmountEur: number;
+  readonly annualRatePct: number;
+  /** Valor individual del activo en EUR para cada año del eje X */
+  readonly valuesEur: readonly number[];
+  readonly finalValueEur: number;
+}
+
+export interface StackedProjectionResult {
+  readonly years: readonly number[];
+  /** Ordenadas de MENOR rentabilidad (abajo) a MAYOR rentabilidad (arriba) */
+  readonly assetSeries: readonly StackedAssetCurve[];
+  /** Suma acumulada de todos los activos habilitados en cada año */
+  readonly totalValuesEur: readonly number[];
+  readonly initialTotalEur: number;
+  readonly finalTotalEur: number;
 }
 
 export type FreshnessStatus = 'fresh' | 'stale' | 'baseline';
@@ -105,4 +144,6 @@ export interface SeriesFreshnessSummary {
 
 export const HISTORICAL_MIN_YEAR = 1990;
 export const HISTORICAL_MAX_YEAR = 2026;
+export const DEFAULT_FUTURE_HORIZON_YEARS = 50;
+export const DEFAULT_INFLATION_RATE_PCT = 2.5;
 export const MONTHLY_REFRESH_WINDOW_DAYS = 30;
