@@ -238,8 +238,8 @@ export function TopNavbar({
             )}
           </button>
 
-          {/* Menú de Datos / Backup (z-50 para flotar siempre por delante de los KPIs) */}
-          <div className="relative z-50" ref={menuRef}>
+          {/* Menú de Datos / Backup: ancho completo con margen en móvil, alineado a la derecha en sm+ */}
+          <div className="z-50 sm:relative" ref={menuRef}>
             <button
               type="button"
               onClick={() => setMenuOpen((prev) => !prev)}
@@ -252,7 +252,7 @@ export function TopNavbar({
             </button>
 
             {menuOpen && (
-              <div className="absolute right-0 z-50 mt-2 w-56 max-w-[calc(100vw-1.5rem)] rounded-xl border border-slate-200 bg-white p-1.5 shadow-2xl sm:w-60 dark:border-slate-700 dark:bg-slate-900">
+              <div className="absolute inset-x-3 z-50 mt-2 rounded-xl border border-slate-200 bg-white p-1.5 shadow-2xl sm:inset-x-auto sm:right-0 sm:w-60 dark:border-slate-700 dark:bg-slate-900">
                 <button
                   type="button"
                   onClick={() => {
