@@ -62,7 +62,10 @@ export interface YearlyGrowthPoint {
 }
 
 export interface CagrCalculationResult {
+  /** CAGR redondeado a 2 decimales para visualización */
   readonly cagrPct: number | null;
+  /** CAGR exacto sin redondeo intermedio para proyecciones compuestas largas */
+  readonly exactCagrPct: number | null;
   readonly totalReturnPct: number | null;
   readonly effectiveStartYear: number | null;
   readonly effectiveEndYear: number | null;
@@ -117,6 +120,8 @@ export interface StackedProjectionResult {
   readonly totalValuesEur: readonly number[];
   readonly initialTotalEur: number;
   readonly finalTotalEur: number;
+  /** CAGR compuesto real del conjunto de activos a lo largo del horizonte */
+  readonly effectivePortfolioCagrPct: number | null;
 }
 
 export type FreshnessStatus = 'fresh' | 'stale' | 'baseline';

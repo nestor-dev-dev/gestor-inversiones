@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { EChartsOption } from 'echarts';
 import {
   History,
@@ -164,6 +164,10 @@ export function VariableWorkspaceView({
       : true,
   );
 
+  // Mide dinámicamente la altura del bloque sticky del gráfico para congelar debajo la cabecera de la lista
+  const chartStickyWrapperRef = useRef<HTMLDivElement | null>(null);
+  const [stickyChartHeight, setStickyChartHeight] = useState(0);
+
   const minYear = Math.min(HISTORICAL_MIN_YEAR, database.minYear);
   const maxYear = Math.max(HISTORICAL_MAX_YEAR, database.maxYear);
   const futureStartYear = new Date().getFullYear();
@@ -188,6 +192,27 @@ export function VariableWorkspaceView({
     mq.addEventListener('change', handleChange);
     return () => mq.removeEventListener('change', handleChange);
   }, []);
+
+  // Observa la altura real del bloque sticky del gráfico (PC y móvil)
+  useEffect(() => {
+    const el = chartStickyWrapperRef.current;
+    if (!el) return;
+
+    const updateHeight = () => {
+      setStickyChartHeight(Math.round(el.getBoundingClientRect().height));
+    };
+
+    updateHeight();
+
+    if (typeof ResizeObserver !== 'undefined') {
+      const observer = new ResizeObserver(updateHeight);
+      observer.observe(el);
+      return () => observer.disconnect();
+    }
+
+    window.addEventListener('resize', updateHeight);
+    return () => window.removeEventListener('resize', updateHeight);
+  }, [isDesktop, chartMode, isAccumulated, state.holdings.length]);
 
   // Comprobación automática mensual en segundo plano (máximo 1 vez cada 30 días)
   useEffect(() => {
@@ -487,7 +512,7 @@ export function VariableWorkspaceView({
         grid: {
           left: 8,
           right: 12,
-          top: isDesktop && projection.assetSeries.length <= 7 ? 32 : 12,
+          top: isDesktop && projection.assetSeries.length <= 7 ? 30 : 12,
           bottom: 4,
           containLabel: true,
         },
@@ -554,7 +579,7 @@ export function VariableWorkspaceView({
         grid: {
           left: 8,
           right: 12,
-          top: isDesktop && series.length <= 7 ? 32 : 12,
+          top: isDesktop && series.length <= 7 ? 30 : 12,
           bottom: 4,
           containLabel: true,
         },
@@ -637,7 +662,7 @@ export function VariableWorkspaceView({
       grid: {
         left: 8,
         right: 12,
-        top: isDesktop && series.length <= 7 ? 32 : 12,
+        top: isDesktop && series.length <= 7 ? 30 : 12,
         bottom: 4,
         containLabel: true,
       },
@@ -690,18 +715,51 @@ export function VariableWorkspaceView({
       ? futureProjection.finalTotalEur
       : pastStackedProjection.finalTotalEur;
 
-  // CAGR ponderado solo sobre los activos que el usuario tiene activados en la lista
-  const activeSelectionCagr = useMemo(() => {
+  // Media ponderada de crecimiento + % del patrimonio total actualmente seleccionado
+  const {
+    activeSelectionWeightedCagr,
+    selectedAmountEur,
+    selectedShareOfTotalPct,
+  } = useMemo(() => {
     let weightedSum = 0;
-    let totalAmount = 0;
+    let coveredAmount = 0;
+    let totalSelected = 0;
+
     for (const item of performanceSummary.items) {
       if (!enabledHoldingIds.has(item.holding.id)) continue;
-      if (item.result.cagrPct === null || item.holding.amountEur <= 0) continue;
-      totalAmount += item.holding.amountEur;
-      weightedSum += item.holding.amountEur * item.result.cagrPct;
+      const amount = Math.max(0, item.holding.amountEur);
+      totalSelected += amount;
+
+      const exactRate = item.result.exactCagrPct;
+      if (exactRate !== null && amount > 0) {
+        coveredAmount += amount;
+        weightedSum += amount * exactRate;
+      }
     }
-    return totalAmount > 0 ? weightedSum / totalAmount : null;
-  }, [enabledHoldingIds, performanceSummary.items]);
+
+    return {
+      activeSelectionWeightedCagr:
+        coveredAmount > 0 ? weightedSum / coveredAmount : null,
+      selectedAmountEur: totalSelected,
+      selectedShareOfTotalPct:
+        performanceSummary.totalAmountEur > 0
+          ? (totalSelected / performanceSummary.totalAmountEur) * 100
+          : 0,
+    };
+  }, [
+    enabledHoldingIds,
+    performanceSummary.items,
+    performanceSummary.totalAmountEur,
+  ]);
+
+  const selectionCagrBadgeTone =
+    activeSelectionWeightedCagr === null
+      ? 'border-slate-200 bg-slate-100 text-slate-500 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-400'
+      : activeSelectionWeightedCagr > 0.05
+        ? 'border-emerald-500/35 bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'
+        : activeSelectionWeightedCagr < -0.05
+          ? 'border-rose-500/35 bg-rose-500/12 text-rose-700 dark:text-rose-300'
+          : 'border-slate-200 bg-slate-100 text-slate-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300';
 
   const reservedParametersPanel = (
     <aside
@@ -714,7 +772,7 @@ export function VariableWorkspaceView({
         </div>
         <div className="min-w-0">
           <span className="inline-flex rounded-full bg-indigo-500/15 px-2 py-0.5 text-[10px] font-semibold text-indigo-600 dark:text-indigo-300">
-            Zona reservada · Próximos parámetros
+            Zona reservada · Simulador
           </span>
           <h3 className="mt-1.5 text-sm font-semibold text-slate-900 dark:text-white">
             Simulador de Aportaciones y Horizonte
@@ -727,17 +785,17 @@ export function VariableWorkspaceView({
         </div>
       </div>
 
-      {/* Resumen de los activos activos en el gráfico */}
+      {/* Resumen matemático de la selección actual */}
       <div className="mt-4 grid grid-cols-2 gap-2.5 border-t border-slate-200/80 pt-4 dark:border-slate-800">
         <div className="rounded-xl border border-slate-200/80 bg-slate-50/80 p-3 dark:border-slate-800 dark:bg-slate-950/50">
           <p className="text-[10px] font-medium tracking-wider text-slate-500 uppercase dark:text-slate-400">
-            CAGR Selección
+            CAGR Ponderado
           </p>
           <p className="tabular-nums-pro mt-1 text-base font-bold text-slate-900 dark:text-white">
-            {formatSignedPct(activeSelectionCagr)}
+            {formatSignedPct(activeSelectionWeightedCagr)}
           </p>
           <p className="text-[10px] text-slate-400 dark:text-slate-500">
-            {enabledHoldingIds.size} activos marcados
+            Media inicial ({enabledHoldingIds.size} activos)
           </p>
         </div>
 
@@ -748,8 +806,12 @@ export function VariableWorkspaceView({
           <p className="tabular-nums-pro mt-1 truncate text-base font-bold text-violet-700 dark:text-violet-200">
             {formatCompactEur(futureProjection.finalTotalEur, privacyMode)}
           </p>
-          <p className="text-[10px] text-slate-400 dark:text-slate-500">
-            {applyInflation ? 'En € reales de hoy' : 'En € nominales'}
+          <p className="tabular-nums-pro text-[10px] text-slate-400 dark:text-slate-500">
+            {futureProjection.effectivePortfolioCagrPct !== null
+              ? `Comp. ${formatSignedPct(futureProjection.effectivePortfolioCagrPct, 1)}/año`
+              : applyInflation
+                ? 'En € reales de hoy'
+                : 'En € nominales'}
           </p>
         </div>
       </div>
@@ -775,134 +837,139 @@ export function VariableWorkspaceView({
       </div>
 
       {/* Layout 3 zonas:
-          - PC (lg+): Izquierda (4 cols) = Datos reservados | Derecha (8 cols) = Gráfica + Controles + Slider + Lista con checks
-          - Móvil (<lg): Gráfica fija arriba (sticky) -> Controles -> Slider -> Lista con checks -> Datos reservados */}
+          - PC (lg+): Izquierda sticky (4 cols) | Derecha (8 cols) con Gráfica sticky + Controles + Slider + Lista con cabecera congelada
+          - Móvil (<lg): Gráfica sticky -> Controles -> Slider -> Lista con cabecera congelada -> Datos reservados */}
       <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-12">
-        {/* Columna izquierda en PC */}
-        <div className="hidden lg:col-span-4 lg:block">
+        {/* Columna izquierda fija en PC */}
+        <div
+          style={{
+            top: 'calc(var(--sticky-header-height, 0px) + 0.5rem)',
+          }}
+          className="hidden lg:sticky lg:col-span-4 lg:block"
+        >
           {reservedParametersPanel}
         </div>
 
         {/* Columna derecha en PC / Flujo principal en móvil */}
         <div className="space-y-4 lg:col-span-8">
-          {/* ZONA PRINCIPAL: GRÁFICA (sticky en móvil justo debajo del header) */}
+          {/* ZONA PRINCIPAL: GRÁFICA FIJA ARRIBA (fondo opaco para evitar filtraciones al scrollear) */}
           <div
-            style={
-              !isDesktop
-                ? { top: 'var(--sticky-header-height, 0px)' }
-                : undefined
-            }
-            className="z-20 rounded-2xl border border-slate-200/90 bg-white/95 p-3.5 shadow-sm backdrop-blur-md max-lg:sticky sm:p-4 dark:border-slate-800/90 dark:bg-slate-900/95"
+            ref={chartStickyWrapperRef}
+            style={{ top: 'var(--sticky-header-height, 0px)' }}
+            className="sticky z-20 -mx-1 -mt-1 bg-slate-50 px-1 pt-1 pb-2 dark:bg-slate-950"
           >
-            {/* HUD alternador Futuro / Pasado + Puntito de frescura arriba a la derecha */}
-            <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-              <div
-                role="tablist"
-                aria-label="Selector de modo de gráfico"
-                className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-slate-100/80 p-0.5 dark:border-slate-800 dark:bg-slate-950/70"
-              >
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={chartMode === 'future'}
-                  onClick={() => setChartMode('future')}
-                  className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[11px] font-semibold transition-all sm:px-3 sm:text-xs ${
-                    chartMode === 'future'
-                      ? 'bg-white text-indigo-600 shadow-sm dark:bg-slate-800 dark:text-indigo-300'
-                      : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
-                  }`}
+            <div className="rounded-2xl border border-slate-200/90 bg-white p-3.5 shadow-sm sm:p-4 dark:border-slate-800/90 dark:bg-slate-900">
+              {/* HUD alternador Futuro / Pasado + Puntito de frescura arriba a la derecha */}
+              <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+                <div
+                  role="tablist"
+                  aria-label="Selector de modo de gráfico"
+                  className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-slate-100/80 p-0.5 dark:border-slate-800 dark:bg-slate-950/70"
                 >
-                  <TrendingUp className="h-3.5 w-3.5 shrink-0" />
-                  <span>Futuro ({futureHorizonYears}a)</span>
-                </button>
-
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={chartMode === 'past'}
-                  onClick={() => setChartMode('past')}
-                  className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[11px] font-semibold transition-all sm:px-3 sm:text-xs ${
-                    chartMode === 'past'
-                      ? 'bg-white text-indigo-600 shadow-sm dark:bg-slate-800 dark:text-indigo-300'
-                      : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
-                  }`}
-                >
-                  <History className="h-3.5 w-3.5 shrink-0" />
-                  <span>Pasado</span>
-                </button>
-              </div>
-
-              <div className="flex items-center gap-2">
-                {hasEnabledAssets && isAccumulated && (
-                  <span className="tabular-nums-pro hidden rounded-lg border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] font-semibold text-slate-700 sm:inline-flex dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100">
-                    Total{' '}
-                    {chartMode === 'future'
-                      ? futureStartYear + futureHorizonYears
-                      : yearRange.endYear}
-                    : {formatCompactEur(activeFinalTotalEur, privacyMode)}
-                  </span>
-                )}
-
-                <DataFreshnessPopover
-                  summary={freshnessSummary}
-                  isSyncing={isSyncing}
-                  onForceRefresh={handleForceRefresh}
-                />
-              </div>
-            </div>
-
-            <p className="mb-1.5 hidden text-[11px] text-slate-500 sm:block dark:text-slate-400">
-              {chartMode === 'future'
-                ? isAccumulated
-                  ? `Capital acumulado desde hoy (${futureStartYear}–${futureStartYear + futureHorizonYears}) ordenado de menor a mayor rentabilidad + Total`
-                  : `Evolución individual esperada en EUR desde hoy (${futureStartYear}–${futureStartYear + futureHorizonYears})`
-                : isAccumulated
-                  ? `Simulación acumulada en EUR sobre tu capital actual (${yearRange.startYear}–${yearRange.endYear})`
-                  : `Comparativa histórica Base 100 (${yearRange.startYear}–${yearRange.endYear})`}
-              {applyFees ? ' · Netas de comisiones' : ''}
-              {applyInflation
-                ? ` · Ajustado a inflación (${inflationRatePct}%)`
-                : ''}
-            </p>
-
-            {state.holdings.length === 0 ? (
-              <div className="flex h-[170px] flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-slate-200 bg-slate-50/60 px-4 text-center lg:h-[310px] dark:border-slate-800 dark:bg-slate-950/40">
-                <Sparkles className="h-6 w-6 text-indigo-400" />
-                <p className="text-xs font-semibold text-slate-700 dark:text-slate-200">
-                  Añade activos a tu cartera para proyectar su evolución en EUR
-                </p>
-                {onOpenAddAsset && (
                   <button
                     type="button"
-                    onClick={onOpenAddAsset}
+                    role="tab"
+                    aria-selected={chartMode === 'future'}
+                    onClick={() => setChartMode('future')}
+                    className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[11px] font-semibold transition-all sm:px-3 sm:text-xs ${
+                      chartMode === 'future'
+                        ? 'bg-white text-indigo-600 shadow-sm dark:bg-slate-800 dark:text-indigo-300'
+                        : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
+                    }`}
+                  >
+                    <TrendingUp className="h-3.5 w-3.5 shrink-0" />
+                    <span>Futuro ({futureHorizonYears}a)</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={chartMode === 'past'}
+                    onClick={() => setChartMode('past')}
+                    className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[11px] font-semibold transition-all sm:px-3 sm:text-xs ${
+                      chartMode === 'past'
+                        ? 'bg-white text-indigo-600 shadow-sm dark:bg-slate-800 dark:text-indigo-300'
+                        : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
+                    }`}
+                  >
+                    <History className="h-3.5 w-3.5 shrink-0" />
+                    <span>Pasado</span>
+                  </button>
+                </div>
+
+                <div className="flex items-center gap-2">
+                  {hasEnabledAssets && isAccumulated && (
+                    <span className="tabular-nums-pro hidden rounded-lg border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] font-semibold text-slate-700 sm:inline-flex dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100">
+                      Total{' '}
+                      {chartMode === 'future'
+                        ? futureStartYear + futureHorizonYears
+                        : yearRange.endYear}
+                      : {formatCompactEur(activeFinalTotalEur, privacyMode)}
+                    </span>
+                  )}
+
+                  <DataFreshnessPopover
+                    summary={freshnessSummary}
+                    isSyncing={isSyncing}
+                    onForceRefresh={handleForceRefresh}
+                  />
+                </div>
+              </div>
+
+              <p className="mb-1.5 hidden text-[11px] text-slate-500 sm:block dark:text-slate-400">
+                {chartMode === 'future'
+                  ? isAccumulated
+                    ? `Capital acumulado desde hoy (${futureStartYear}–${futureStartYear + futureHorizonYears}) ordenado de menor a mayor rentabilidad + Total`
+                    : `Evolución individual esperada en EUR desde hoy (${futureStartYear}–${futureStartYear + futureHorizonYears})`
+                  : isAccumulated
+                    ? `Simulación acumulada en EUR sobre tu capital actual (${yearRange.startYear}–${yearRange.endYear})`
+                    : `Comparativa histórica Base 100 (${yearRange.startYear}–${yearRange.endYear})`}
+                {applyFees ? ' · Netas de comisiones' : ''}
+                {applyInflation
+                  ? ` · Ajustado a inflación (${inflationRatePct}%)`
+                  : ''}
+              </p>
+
+              {state.holdings.length === 0 ? (
+                <div className="flex h-[170px] flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-slate-200 bg-slate-50/60 px-4 text-center lg:h-[260px] dark:border-slate-800 dark:bg-slate-950/40">
+                  <Sparkles className="h-6 w-6 text-indigo-400" />
+                  <p className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+                    Añade activos a tu cartera para proyectar su evolución en
+                    EUR
+                  </p>
+                  {onOpenAddAsset && (
+                    <button
+                      type="button"
+                      onClick={onOpenAddAsset}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-500"
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                      <span>Añadir activo</span>
+                    </button>
+                  )}
+                </div>
+              ) : !hasEnabledAssets ? (
+                <div className="flex h-[170px] flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-slate-200 bg-slate-50/60 px-4 text-center lg:h-[260px] dark:border-slate-800 dark:bg-slate-950/40">
+                  <p className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+                    Activa al menos un activo en la lista inferior para verlo en
+                    el gráfico
+                  </p>
+                  <button
+                    type="button"
+                    onClick={handleSelectInvestmentsOnly}
                     className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-500"
                   >
-                    <Plus className="h-3.5 w-3.5" />
-                    <span>Añadir activo</span>
+                    <span>Activar inversiones</span>
                   </button>
-                )}
-              </div>
-            ) : !hasEnabledAssets ? (
-              <div className="flex h-[170px] flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-slate-200 bg-slate-50/60 px-4 text-center lg:h-[310px] dark:border-slate-800 dark:bg-slate-950/40">
-                <p className="text-xs font-semibold text-slate-700 dark:text-slate-200">
-                  Activa al menos un activo en la lista inferior para verlo en el
-                  gráfico
-                </p>
-                <button
-                  type="button"
-                  onClick={handleSelectInvestmentsOnly}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-500"
-                >
-                  <span>Activar inversiones</span>
-                </button>
-              </div>
-            ) : (
-              <EChartCanvas
-                key={chartRenderKey}
-                option={chartOption}
-                height={isDesktop ? 320 : 175}
-              />
-            )}
+                </div>
+              ) : (
+                <EChartCanvas
+                  key={chartRenderKey}
+                  option={chartOption}
+                  height={isDesktop ? 260 : 170}
+                />
+              )}
+            </div>
           </div>
 
           {/* Barra de casillas debajo del gráfico: Acumular, Quitar comisiones (+⚙️), Inflación (+⚙️) */}
@@ -929,53 +996,100 @@ export function VariableWorkspaceView({
             onChange={setYearRange}
           />
 
-          {/* ZONA INFERIOR: LISTA DE ACTIVOS CON CHECKBOXES + RENTABILIDAD ANUAL MEDIA */}
-          <div className="overflow-hidden rounded-2xl border border-slate-200/90 bg-white shadow-sm dark:border-slate-800/90 dark:bg-slate-900/75">
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 px-4 py-3 dark:border-slate-800">
-              <div>
-                <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
-                  Activos en los Gráficos y Rentabilidad Media (
-                  {yearRange.startYear}–{yearRange.endYear})
-                </h3>
-                <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                  Marca o desmarca cada activo para incluirlo en ambos gráficos
-                  (efectivo desactivado por defecto)
-                </p>
-              </div>
+          {/* ZONA INFERIOR: LISTA DE ACTIVOS CON BANNER CONGELADO DE ESQUINAS SIEMPRE REDONDEADAS */}
+          <div>
+            {/* Máscara sticky del color de fondo: evita que los bordes/filas sobresalgan por las esquinas redondeadas */}
+            <div
+              style={{
+                top: `calc(var(--sticky-header-height, 0px) + ${Math.max(0, stickyChartHeight - 1)}px)`,
+              }}
+              className="sticky z-10 bg-slate-50 dark:bg-slate-950"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-t-2xl border border-slate-200/90 bg-white px-4 py-3 shadow-xs dark:border-slate-800/90 dark:bg-slate-900">
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
+                      Activos en los Gráficos y Rentabilidad Media (
+                      {yearRange.startYear}–{yearRange.endYear})
+                    </h3>
 
-              {performanceSummary.items.length > 0 && (
-                <div className="flex flex-wrap items-center gap-1">
-                  <button
-                    type="button"
-                    onClick={handleSelectInvestmentsOnly}
-                    className="rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-[10px] font-semibold text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700"
-                  >
-                    Solo inversiones
-                  </button>
-                  <button
-                    type="button"
-                    onClick={handleSelectAllHoldings}
-                    className="rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-[10px] font-semibold text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700"
-                  >
-                    Todos
-                  </button>
-                  <button
-                    type="button"
-                    onClick={handleClearAllHoldings}
-                    className="rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-[10px] font-semibold text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700"
-                  >
-                    Ninguno
-                  </button>
+                    {/* Pastillas en vivo: Media ponderada + % de cartera seleccionado */}
+                    {performanceSummary.items.length > 0 && (
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span
+                          title="Media anual ponderada (CAGR) de los activos marcados"
+                          className={`tabular-nums-pro inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-bold ${selectionCagrBadgeTone}`}
+                        >
+                          {activeSelectionWeightedCagr !== null &&
+                            activeSelectionWeightedCagr > 0.05 && (
+                              <TrendingUp className="h-3 w-3 shrink-0" />
+                            )}
+                          {activeSelectionWeightedCagr !== null &&
+                            activeSelectionWeightedCagr < -0.05 && (
+                              <TrendingDown className="h-3 w-3 shrink-0" />
+                            )}
+                          <span>
+                            Media:{' '}
+                            {activeSelectionWeightedCagr !== null
+                              ? `${formatSignedPct(activeSelectionWeightedCagr)}/año`
+                              : '—'}
+                          </span>
+                        </span>
+
+                        <span
+                          title={`${formatEur(selectedAmountEur, privacyMode)} de ${formatEur(performanceSummary.totalAmountEur, privacyMode)}`}
+                          className={`tabular-nums-pro inline-flex items-center rounded-full border px-2 py-0.5 text-[11px] font-semibold ${
+                            selectedShareOfTotalPct > 0
+                              ? 'border-indigo-500/35 bg-indigo-500/12 text-indigo-700 dark:text-indigo-300'
+                              : 'border-slate-200 bg-slate-100 text-slate-500 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-400'
+                          }`}
+                        >
+                          {formatPercent(selectedShareOfTotalPct, 1)} del total
+                        </span>
+                      </div>
+                    )}
+                  </div>
+
+                  <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+                    Marca o desmarca cada activo para incluirlo en ambos
+                    gráficos (efectivo desactivado por defecto)
+                  </p>
                 </div>
-              )}
+
+                {performanceSummary.items.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={handleSelectInvestmentsOnly}
+                      className="rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-[10px] font-semibold text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700"
+                    >
+                      Solo inversiones
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleSelectAllHoldings}
+                      className="rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-[10px] font-semibold text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700"
+                    >
+                      Todos
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleClearAllHoldings}
+                      className="rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-[10px] font-semibold text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700"
+                    >
+                      Ninguno
+                    </button>
+                  </div>
+                )}
+              </div>
             </div>
 
             {performanceSummary.items.length === 0 ? (
-              <div className="p-6 text-center text-xs text-slate-500 dark:text-slate-400">
+              <div className="rounded-b-2xl border-x border-b border-slate-200/90 bg-white p-6 text-center text-xs text-slate-500 shadow-sm dark:border-slate-800/90 dark:bg-slate-900/75 dark:text-slate-400">
                 Aún no tienes posiciones en tu cartera.
               </div>
             ) : (
-              <div className="divide-y divide-slate-100 dark:divide-slate-800/70">
+              <div className="divide-y divide-slate-100 overflow-hidden rounded-b-2xl border-x border-b border-slate-200/90 bg-white shadow-sm dark:divide-slate-800/70 dark:border-slate-800/90 dark:bg-slate-900/75">
                 {performanceSummary.items.map((item) => {
                   const catMeta = CATEGORY_METADATA[item.holding.category];
                   const lineColor =

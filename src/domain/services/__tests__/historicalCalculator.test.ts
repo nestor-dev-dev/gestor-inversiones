@@ -35,6 +35,7 @@ describe('historicalCalculator', () => {
     );
 
     expect(res.cagrPct).toBe(0);
+    expect(res.exactCagrPct).toBe(0);
     expect(res.totalReturnPct).toBe(0);
     expect(res.yearsCount).toBe(2);
     expect(res.isPartialRange).toBe(false);
@@ -129,12 +130,12 @@ describe('historicalCalculator', () => {
     // 3% nominal con 3% de inflación -> 0% real exacto
     expect(remWithInf?.result.cagrPct).toBe(0);
     expect(spWithFees?.terAppliedPct).toBe(1);
-    expect((spWithFees?.result.cagrPct ?? 0)).toBeLessThan(
+    expect(spWithFees?.result.cagrPct ?? 0).toBeLessThan(
       spNoFees?.result.cagrPct ?? 0,
     );
   });
 
-  it('proyecta a 50 años ordenando de menor a mayor rentabilidad y calculando el Total exacto', () => {
+  it('proyecta a 50 años ordenando de menor a mayor rentabilidad y calculando el CAGR efectivo compuesto', () => {
     const holdings: PortfolioHolding[] = [
       createHolding({
         id: 'high',
@@ -180,9 +181,11 @@ describe('historicalCalculator', () => {
       proj.assetSeries[0].finalValueEur + proj.assetSeries[1].finalValueEur,
       1,
     );
+    // 1000*1.10^50 + 1000*1.02^50 = 120082.44 -> CAGR efectivo compuesto 50a = 8.53%
+    expect(proj.effectivePortfolioCagrPct).toBe(8.53);
   });
 
-  it('genera series apiladas históricas en EUR respetando el orden ascendente de CAGR', () => {
+  it('genera series apiladas históricas en EUR sin deriva de redondeo', () => {
     const holdings: PortfolioHolding[] = [
       createHolding({
         id: 'a',
@@ -215,6 +218,7 @@ describe('historicalCalculator', () => {
     expect(histStack.assetSeries[1].holdingId).toBe('a');
     // 2024: 1000 + 1100 = 2100 | 2025: 1000 + 1210 = 2210
     expect(histStack.totalValuesEur).toEqual([2100, 2210]);
+    expect(histStack.effectivePortfolioCagrPct).toBe(5.12);
   });
 
   it('ordena las series por fecha de última actualización en el resumen de frescura', () => {

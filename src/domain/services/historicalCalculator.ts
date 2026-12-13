@@ -94,6 +94,7 @@ export function calculateCagrFromAnnualReturns(
   if (yearsCount === 0) {
     return {
       cagrPct: null,
+      exactCagrPct: null,
       totalReturnPct: null,
       effectiveStartYear: null,
       effectiveEndYear: null,
@@ -105,13 +106,14 @@ export function calculateCagrFromAnnualReturns(
 
   const requestedYears = endYear - startYear + 1;
   const totalReturnPct = (compoundFactor - 1) * 100;
-  const cagrPct =
+  const exactCagrPct =
     compoundFactor <= 0
       ? -100
       : (Math.pow(compoundFactor, 1 / yearsCount) - 1) * 100;
 
   return {
-    cagrPct: roundTo2(cagrPct),
+    cagrPct: roundTo2(exactCagrPct),
+    exactCagrPct,
     totalReturnPct: roundTo2(totalReturnPct),
     effectiveStartYear,
     effectiveEndYear,
@@ -145,7 +147,11 @@ export function resolveConfiguredFeePct(
   feeOverrides?: Readonly<Record<string, number>>,
 ): number {
   const override = feeOverrides?.[holding.id];
-  if (typeof override === 'number' && Number.isFinite(override) && override >= 0) {
+  if (
+    typeof override === 'number' &&
+    Number.isFinite(override) &&
+    override >= 0
+  ) {
     return override;
   }
   return sanitizeNonNegative(holding.ter);
@@ -228,6 +234,7 @@ export function evaluatePortfolioHistoricalPerformance(
         inflationAppliedPct: inflationRatePct,
         result: {
           cagrPct: null,
+          exactCagrPct: null,
           totalReturnPct: null,
           effectiveStartYear: null,
           effectiveEndYear: null,
@@ -274,13 +281,14 @@ export function evaluatePortfolioHistoricalPerformance(
     const amount = Math.max(0, item.holding.amountEur);
     totalAmountEur += amount;
 
-    if (item.result.cagrPct !== null && amount > 0) {
+    const rate = item.result.exactCagrPct;
+    if (rate !== null && amount > 0) {
       coveredAmountEur += amount;
-      weightedAllNumerator += amount * item.result.cagrPct;
+      weightedAllNumerator += amount * rate;
 
       if (CATEGORY_METADATA[item.holding.category].group === 'investment') {
         coveredInvestedEur += amount;
-        weightedInvestedNumerator += amount * item.result.cagrPct;
+        weightedInvestedNumerator += amount * rate;
       }
     }
   }
@@ -301,9 +309,19 @@ export function evaluatePortfolioHistoricalPerformance(
   };
 }
 
+function computeEffectivePortfolioCagr(
+  initialEur: number,
+  finalEur: number,
+  periods: number,
+): number | null {
+  if (initialEur <= 0 || periods <= 0) return null;
+  if (finalEur <= 0) return -100;
+  return roundTo2((Math.pow(finalEur / initialEur, 1 / periods) - 1) * 100);
+}
+
 /**
  * Proyecta hacia el futuro (desde `startYear` durante `horizonYears`) el capital en EUR
- * de cada activo habilitado usando su CAGR efectivo (ya neto de comisiones/inflación si aplican).
+ * de cada activo habilitado usando su CAGR exacto sin redondeo intermedio.
  *
  * Ordena las series de MENOR a MAYOR rentabilidad anual para que en el gráfico apilado
  * las de menor rentabilidad queden abajo y las de mayor rentabilidad arriba, cerrando con el Total.
@@ -334,8 +352,9 @@ export function calculateFutureProjection(
   const assetSeries: StackedAssetCurve[] = enabled
     .map((item) => {
       const initialAmountEur = sanitizeNonNegative(item.holding.amountEur);
-      const annualRatePct = item.result.cagrPct ?? 0;
-      const annualFactor = Math.max(0, 1 + annualRatePct / 100);
+      const exactRatePct =
+        item.result.exactCagrPct ?? item.result.cagrPct ?? 0;
+      const annualFactor = Math.max(0, 1 + exactRatePct / 100);
 
       const valuesEur: number[] = [];
       for (let step = 0; step <= horizonYears; step += 1) {
@@ -348,7 +367,7 @@ export function calculateFutureProjection(
         name: item.holding.name,
         category: item.holding.category,
         initialAmountEur: roundTo2(initialAmountEur),
-        annualRatePct: roundTo2(annualRatePct),
+        annualRatePct: roundTo2(exactRatePct),
         valuesEur,
         finalValueEur: valuesEur[valuesEur.length - 1] ?? 0,
       };
@@ -367,19 +386,27 @@ export function calculateFutureProjection(
     ),
   );
 
+  const initialTotalEur = totalValuesEur[0] ?? 0;
+  const finalTotalEur = totalValuesEur[totalValuesEur.length - 1] ?? 0;
+
   return {
     years,
     assetSeries,
     totalValuesEur,
-    initialTotalEur: totalValuesEur[0] ?? 0,
-    finalTotalEur: totalValuesEur[totalValuesEur.length - 1] ?? 0,
+    initialTotalEur,
+    finalTotalEur,
+    effectivePortfolioCagrPct: computeEffectivePortfolioCagr(
+      initialTotalEur,
+      finalTotalEur,
+      horizonYears,
+    ),
   };
 }
 
 /**
  * Construye la evolución acumulada en EUR para el gráfico histórico pasado cuando el usuario
- * activa el check `Acumular`, partiendo del importe actual de cada posición habilitada.
- * Ordena de menor a mayor CAGR para mantener la misma lectura visual por capas.
+ * activa el check `Acumular`, usando el factor compuesto exacto (`indexValue / 100`)
+ * para evitar deriva por redondeos anuales.
  */
 export function calculateHistoricalStackedProjection(
   performances: readonly HoldingHistoricalPerformance[],
@@ -399,19 +426,20 @@ export function calculateHistoricalStackedProjection(
   const assetSeries: StackedAssetCurve[] = enabled
     .map((item) => {
       const initialAmountEur = sanitizeNonNegative(item.holding.amountEur);
-      const returnByYear = new Map(
-        item.result.yearlyPoints.map((pt) => [pt.year, pt.returnPct]),
+      const indexByYear = new Map(
+        item.result.yearlyPoints.map((pt) => [pt.year, pt.indexValue]),
       );
 
-      let runningCapital = initialAmountEur;
+      let lastIndexValue = 100;
       const valuesEur: number[] = [];
 
       for (const year of years) {
-        const yearRet = returnByYear.get(year);
-        if (typeof yearRet === 'number' && Number.isFinite(yearRet)) {
-          runningCapital = Math.max(0, runningCapital * (1 + yearRet / 100));
+        const idxVal = indexByYear.get(year);
+        if (typeof idxVal === 'number' && Number.isFinite(idxVal)) {
+          lastIndexValue = idxVal;
         }
-        valuesEur.push(roundTo2(runningCapital));
+        const capital = Math.max(0, initialAmountEur * (lastIndexValue / 100));
+        valuesEur.push(roundTo2(capital));
       }
 
       return {
@@ -435,14 +463,22 @@ export function calculateHistoricalStackedProjection(
     roundTo2(assetSeries.reduce((sum, s) => sum + (s.valuesEur[idx] ?? 0), 0)),
   );
 
+  const initialTotalEur = roundTo2(
+    assetSeries.reduce((sum, s) => sum + s.initialAmountEur, 0),
+  );
+  const finalTotalEur = totalValuesEur[totalValuesEur.length - 1] ?? 0;
+
   return {
     years,
     assetSeries,
     totalValuesEur,
-    initialTotalEur: roundTo2(
-      assetSeries.reduce((sum, s) => sum + s.initialAmountEur, 0),
+    initialTotalEur,
+    finalTotalEur,
+    effectivePortfolioCagrPct: computeEffectivePortfolioCagr(
+      initialTotalEur,
+      finalTotalEur,
+      years.length,
     ),
-    finalTotalEur: totalValuesEur[totalValuesEur.length - 1] ?? 0,
   };
 }
 
