@@ -33,6 +33,7 @@ import {
   type OperationDateSpec,
   type OperationFrequency,
   type OperationKind,
+  type OperationTaxMode,
   type SalaryRoutingRule,
   type SimulationPlan,
 } from '../../domain/models/simulation';
@@ -344,6 +345,30 @@ function sanitizeFutureOperation(raw: unknown): FutureOperation | null {
       ? raw.expenseAmountEur
       : undefined;
 
+  const applyTaxes =
+    typeof raw.applyTaxes === 'boolean'
+      ? raw.applyTaxes
+      : safeKind === 'sell'
+        ? true
+        : safeKind === 'transfer'
+          ? false
+          : undefined;
+
+  const taxMode: OperationTaxMode | undefined =
+    raw.taxMode === 'custom_flat'
+      ? 'custom_flat'
+      : raw.taxMode === 'spain_brackets'
+        ? 'spain_brackets'
+        : undefined;
+
+  const customTaxRatePct =
+    typeof raw.customTaxRatePct === 'number' &&
+    Number.isFinite(raw.customTaxRatePct) &&
+    raw.customTaxRatePct >= 0 &&
+    raw.customTaxRatePct <= 100
+      ? raw.customTaxRatePct
+      : undefined;
+
   return {
     id,
     name,
@@ -357,6 +382,9 @@ function sanitizeFutureOperation(raw: unknown): FutureOperation | null {
       typeof raw.adjustForInflation === 'boolean'
         ? raw.adjustForInflation
         : true,
+    ...(applyTaxes !== undefined ? { applyTaxes } : {}),
+    ...(taxMode !== undefined ? { taxMode } : {}),
+    ...(customTaxRatePct !== undefined ? { customTaxRatePct } : {}),
     lines,
     ...(sourceAsset ? { sourceAsset } : {}),
     ...(cashAccount ? { cashAccount } : {}),

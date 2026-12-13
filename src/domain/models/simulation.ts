@@ -54,6 +54,8 @@ export type DateAnchorMode =
   | 'last_operation'
   | 'next_operation';
 
+export type OperationTaxMode = 'spain_brackets' | 'custom_flat';
+
 export interface OperationDateSpec {
   readonly mode: DateAnchorMode;
   /** Fecha exacta YYYY-MM-DD (cuando mode === 'exact') */
@@ -97,6 +99,15 @@ export interface FutureOperation {
   readonly end?: OperationDateSpec;
   /** Si es true, el importe crece con la inflación anual configurada */
   readonly adjustForInflation: boolean;
+  /**
+   * Fiscalidad sobre plusvalías en Ventas y Transferencias:
+   * - En 'sell': true por defecto (siempre tributa salvo que se desmarque).
+   * - En 'transfer': false por defecto (traspaso exento entre fondos en España), activable si hay peaje fiscal.
+   */
+  readonly applyTaxes?: boolean;
+  readonly taxMode?: OperationTaxMode;
+  /** Porcentaje fijo sobre plusvalías cuando taxMode === 'custom_flat' (ej. 19) */
+  readonly customTaxRatePct?: number;
   /** Líneas multi-activo (para buy, sell y destinos de transfer) */
   readonly lines: readonly OperationAssetLine[];
   /** Origen en transferencias únicas (activo o cuenta) */
@@ -188,6 +199,7 @@ export interface SimulatedTimelinePointMeta extends TimelinePointMeta {
   readonly hasDeficit?: boolean;
   readonly deficitEur?: number;
   readonly deficitLabels?: readonly string[];
+  readonly cumulativeTaxesEur?: number;
 }
 
 export interface SimulatedTimelineProjection
@@ -200,6 +212,8 @@ export interface SimulatedTimelineProjection
   readonly saleMetricsByOpId: Readonly<Record<string, SaleOperationMetrics>>;
   readonly deficits: readonly DeficitEvent[];
   readonly hasAnyDeficit: boolean;
+  /** Suma total de impuestos pagados en ventas y transferencias tributables a lo largo del horizonte */
+  readonly totalTaxesPaidEur: number;
   readonly monthlyInvertibleTodayEur: number;
   readonly annualInvertibleTodayEur: number;
 }
@@ -209,6 +223,7 @@ export const SALARY_CASH_NAME = 'Efectivo (Sueldo · 0%)';
 export const MIN_HORIZON_YEARS = 5;
 export const MAX_HORIZON_YEARS = 80;
 export const DEFAULT_CHAIN_OFFSET_YEARS = 10;
+export const DEFAULT_CUSTOM_TAX_RATE_PCT = 19;
 
 export const DEFAULT_EXPENSE_ITEMS: readonly ExpenseCategoryItem[] = [
   { id: 'exp-basic', name: 'Gastos básicos', monthlyAmountEur: 900 },

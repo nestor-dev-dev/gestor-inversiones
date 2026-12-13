@@ -286,10 +286,8 @@ export function VariableWorkspaceView({
   const [futureZoom, setFutureZoom] = useState<ChartZoomWindow>(FULL_ZOOM);
   const [pastZoom, setPastZoom] = useState<ChartZoomWindow>(FULL_ZOOM);
 
-  // Candado: abierto (false) = arrastrar desplaza el gráfico; cerrado (true) = deslizar recorre puntos
   const [isPanLocked, setIsPanLocked] = useState(false);
 
-  // Previsualización (hover) + punto fijado al clicar (para interactuar con los 2 donuts sin que desaparezca)
   const [hoveredAxisValue, setHoveredAxisValue] = useState<
     number | string | null
   >(null);
@@ -307,7 +305,6 @@ export function VariableWorkspaceView({
     DEFAULT_INFLATION_RATE_PCT,
   );
 
-  // Toggles explícitos por activo (inversiones ON por defecto; efectivo y Efectivo Sueldo OFF por defecto)
   const [enabledOverrides, setEnabledOverrides] = useState<
     Readonly<Record<string, boolean>>
   >({});
@@ -362,7 +359,6 @@ export function VariableWorkspaceView({
     setHoveredAxisValue(val);
   }, []);
 
-  // Cierra el inspector fijado al clicar/tocar fuera del bloque del gráfico + donuts
   useEffect(() => {
     if (activeAxisValue === null) return;
 
@@ -584,10 +580,32 @@ export function VariableWorkspaceView({
     setFeeOverrides({});
   }, []);
 
-  const scrollToElement = useCallback((id: string) => {
-    const el = document.getElementById(id);
-    el?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-  }, []);
+  // Scroll compensado en móvil para aterrizar siempre debajo del header + gráfico sticky
+  const scrollToElement = useCallback(
+    (id: string) => {
+      const el = document.getElementById(id);
+      if (!el) return;
+      if (isDesktop) {
+        el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        return;
+      }
+      const headerHeight =
+        parseFloat(
+          getComputedStyle(el).getPropertyValue('--sticky-header-height'),
+        ) || 0;
+      const desiredTop =
+        el.getBoundingClientRect().top +
+        window.scrollY -
+        headerHeight -
+        stickyChartHeight -
+        12;
+      window.scrollTo({
+        top: Math.max(0, desiredTop),
+        behavior: 'smooth',
+      });
+    },
+    [isDesktop, stickyChartHeight],
+  );
 
   const freshnessSummary = useMemo(
     () => buildSeriesFreshnessSummary(database),
@@ -618,7 +636,6 @@ export function VariableWorkspaceView({
     ],
   );
 
-  // Motor mensual completo: Checkpoints -> Hoy -> Sueldo/Gastos + Operaciones hasta el horizonte dinámico
   const simulatedProjection = useMemo(
     () =>
       buildSimulatedTimelineProjection({
@@ -753,7 +770,6 @@ export function VariableWorkspaceView({
     return map;
   }, [simulatedProjection.timeline]);
 
-  // Datos recortados exactamente a la ventana de zoom visible (elimina overflow SVG)
   const visibleFutureWindow = useMemo(() => {
     const { firstTs, spanMs } = futureTimeBounds;
     const winStartTs = firstTs + (futureZoom.start / 100) * spanMs;
@@ -798,7 +814,6 @@ export function VariableWorkspaceView({
       (ts, idx) => [ts, totalValues[idx]] as [number, number],
     );
 
-    // Tramos rojos de déficit visibles en la ventana actual
     const deficitRanges: Array<[{ xAxis: number }, { xAxis: number }]> = [];
     const monthPadMs = 16 * 24 * 60 * 60 * 1000;
     let openStart: number | null = null;
@@ -937,7 +952,6 @@ export function VariableWorkspaceView({
     yearRange.startYear,
   ]);
 
-  // Datos estructurados del punto inspeccionado (incluye categoría + importe EUR para ambos donuts)
   const inspectedPoint = useMemo<InspectedPointData | null>(() => {
     if (activeAxisValue === null) return null;
 
@@ -985,19 +999,26 @@ export function VariableWorkspaceView({
 
       const deficitWarning =
         meta?.hasDeficit && meta.deficitLabels && meta.deficitLabels.length > 0
-          ? `Saldo insuficiente (mostrado a 0 €): ${meta.deficitLabels.join(' · ')}`
+          ? meta.deficitLabels.join(' · ')
           : undefined;
+
+      const taxesNote =
+        meta?.cumulativeTaxesEur && meta.cumulativeTaxesEur > 0
+          ? `Impuestos acum.: ${formatCompactEur(meta.cumulativeTaxesEur, privacyMode)}`
+          : undefined;
+
+      const combinedNote = [meta?.note, taxesNote].filter(Boolean).join(' · ');
 
       return {
         title: formatTimestampShortEs(ts, showDay),
         badge: meta?.hasDeficit
-          ? { label: 'Déficit', tone: 'deficit' }
+          ? { label: 'Sin efectivo', tone: 'deficit' }
           : meta?.isToday
             ? { label: 'Hoy', tone: 'today' }
             : meta?.isCheckpoint
               ? { label: 'Checkpoint', tone: 'checkpoint' }
               : undefined,
-        note: meta?.note,
+        ...(combinedNote ? { note: combinedNote } : {}),
         deficitWarning,
         totalEur: totalVal,
         totalText: formatEur(totalVal, privacyMode),
@@ -1082,7 +1103,6 @@ export function VariableWorkspaceView({
     visiblePastWindow,
   ]);
 
-  // Opciones de ECharts con líneas verticales en Hoy + en cada Operación Futura + marcador si está fijado
   const chartOption = useMemo<EChartsOption>((): EChartsOption => {
     const textSecondary = isDark ? '#94a3b8' : '#475569';
     const gridLine = isDark
@@ -1192,7 +1212,7 @@ export function VariableWorkspaceView({
         });
       }
 
-      // 2. Raya vertical en el inicio de CADA operación futura (coloreada por tipo y con etiquetas escalonadas)
+      // 2. Raya vertical en el inicio de CADA operación futura
       const futureOpMarkers = simulationPlan.operations
         .map((op) => {
           const resolved = simulatedProjection.resolvedOperations[op.id];
@@ -1255,7 +1275,7 @@ export function VariableWorkspaceView({
         });
       }
 
-      // 3. Línea de referencia fija cuando el usuario ha clicado un punto en PC/móvil
+      // 3. Línea de referencia fija cuando el usuario ha clicado un punto
       if (pinnedAxisValue !== null) {
         const pinnedTs = Number(pinnedAxisValue);
         if (
@@ -1471,7 +1491,6 @@ export function VariableWorkspaceView({
       return option;
     }
 
-    // MODO HISTÓRICO MERCADO
     const { years, stackedSeries, totalValues, base100Series } =
       visiblePastWindow;
 
@@ -1715,6 +1734,7 @@ export function VariableWorkspaceView({
       <CashflowPanel privacyMode={privacyMode} />
       <OperationsTimelinePanel
         privacyMode={privacyMode}
+        isDesktop={isDesktop}
         effectiveHorizonYears={effectiveHorizonYears}
         minRequiredHorizonYears={simulatedProjection.minRequiredHorizonYears}
         resolvedOperations={simulatedProjection.resolvedOperations}
@@ -1724,8 +1744,6 @@ export function VariableWorkspaceView({
     </div>
   );
 
-  // En PC (scroll independiente por columna), sticky se ancla al tope del panel derecho (0px);
-  // en móvil (scroll global de página), sticky se ancla debajo de la cabecera fija global.
   const chartStickyTop = isDesktop
     ? '0px'
     : 'var(--sticky-header-height, 0px)';
@@ -1735,6 +1753,11 @@ export function VariableWorkspaceView({
 
   return (
     <section
+      style={
+        {
+          '--sticky-chart-height': `${stickyChartHeight}px`,
+        } as React.CSSProperties
+      }
       aria-label="Espacio de trabajo del Gráfico Variable"
       className="space-y-3 sm:space-y-3.5"
     >
@@ -1746,7 +1769,8 @@ export function VariableWorkspaceView({
           </h2>
           <p className="hidden text-xs text-slate-500 sm:block dark:text-slate-400">
             Evolución real con checkpoints hasta Hoy, sueldo y gastos,
-            operaciones futuras y proyección a {effectiveHorizonYears} años
+            operaciones futuras con impuestos y proyección a{' '}
+            {effectiveHorizonYears} años
           </p>
         </div>
 
@@ -1770,10 +1794,7 @@ export function VariableWorkspaceView({
         </div>
       </div>
 
-      {/* Layout 2 columnas con SCROLL INDEPENDIENTE en PC (lg+):
-          - Izquierda (4 cols): Checkpoints -> Sueldo y Gastos -> Operaciones (scroll propio)
-          - Derecha (8 cols): Gráfica sticky + Controles + Slider + Lista de activos (scroll propio)
-          - Móvil (<lg): flujo vertical único con gráfica fija arriba */}
+      {/* Layout 2 columnas con SCROLL INDEPENDIENTE en PC (lg+) */}
       <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-12">
         {/* Columna izquierda en PC con scroll independiente */}
         <div
@@ -1909,29 +1930,33 @@ export function VariableWorkspaceView({
               <p className="mb-1.5 hidden text-[11px] text-slate-500 sm:block dark:text-slate-400">
                 {chartMode === 'future'
                   ? isAccumulated
-                    ? `${simulatedProjection.pastCheckpointsCount > 0 ? `${simulatedProjection.pastCheckpointsCount} checkpoints → ` : ''}Hoy → ${futureStartYear + effectiveHorizonYears} · ${simulationPlan.operations.length} operaciones (clic para fijar y ver ruedas)`
+                    ? `${simulatedProjection.pastCheckpointsCount > 0 ? `${simulatedProjection.pastCheckpointsCount} checkpoints → ` : ''}Hoy → ${futureStartYear + effectiveHorizonYears} · ${simulationPlan.operations.length} operaciones`
                     : `Evolución individual en EUR (${simulatedProjection.pastCheckpointsCount > 0 ? 'checkpoints → ' : ''}Hoy → ${futureStartYear + effectiveHorizonYears})`
                   : isAccumulated
                     ? `Simulación acumulada en EUR sobre tu capital actual (${yearRange.startYear}–${yearRange.endYear})`
                     : `Comparativa histórica Base 100 (${yearRange.startYear}–${yearRange.endYear})`}
+                {chartMode === 'future' &&
+                simulatedProjection.totalTaxesPaidEur > 0
+                  ? ` · Impuestos: ${formatCompactEur(simulatedProjection.totalTaxesPaidEur, privacyMode)}`
+                  : ''}
                 {applyFees ? ' · Netas de comisiones' : ''}
                 {applyInflation
-                  ? ` · Ajustado a inflación (${inflationRatePct}%)`
+                  ? ` · Inflación (${inflationRatePct}%)`
                   : ''}
               </p>
 
-              {/* Aviso rojo si alguna operación deja algún activo o cuenta en saldo negativo */}
+              {/* Aviso rojo estricto: SOLO aparece si la suma total del efectivo llega a 0 € */}
               {chartMode === 'future' &&
                 simulatedProjection.hasAnyDeficit &&
                 firstDeficit && (
                   <div className="mb-1.5 flex items-center gap-1.5 rounded-lg border border-rose-500/45 bg-rose-500/12 px-2.5 py-1 text-[10px] font-semibold text-rose-700 sm:text-[11px] dark:text-rose-300">
                     <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-rose-500" />
                     <span className="truncate">
-                      Saldo negativo detectado en{' '}
-                      <strong>{firstDeficit.assetName}</strong> (
-                      {firstDeficit.date.slice(0, 7)}, faltan{' '}
+                      Efectivo total agotado (0 €) en{' '}
+                      <strong>{firstDeficit.date.slice(0, 7)}</strong> (
+                      {firstDeficit.operationName ?? 'operación'}, faltan{' '}
                       {formatEur(firstDeficit.shortfallEur, privacyMode)}) —
-                      mostrado a 0 € y marcado en rojo.
+                      marcado en rojo.
                     </span>
                   </div>
                 )}

@@ -7,6 +7,7 @@ import {
   Check,
   Clock,
   Flame,
+  Landmark,
   Pencil,
   Plus,
   ShoppingBag,
@@ -22,6 +23,7 @@ import {
   type AssetCategoryId,
 } from '../../../domain/models/asset';
 import {
+  DEFAULT_CUSTOM_TAX_RATE_PCT,
   MAX_HORIZON_YEARS,
   SALARY_CASH_ID,
   SALARY_CASH_NAME,
@@ -32,6 +34,7 @@ import {
   type OperationDateSpec,
   type OperationFrequency,
   type OperationKind,
+  type OperationTaxMode,
   type ResolvedOperationWindow,
   type SaleOperationMetrics,
 } from '../../../domain/models/simulation';
@@ -39,6 +42,7 @@ import { getLocalTodayDateKey } from '../../../domain/services/checkpointService
 import {
   buildTimelineLayoutLanes,
   computeCashflowTotals,
+  doesOperationPayTaxes,
   getDefaultStartSpecForNewOperation,
   getOperationTotalAmountEur,
   validatePeriodicBuyBudget,
@@ -51,6 +55,7 @@ import {
 
 interface OperationsTimelinePanelProps {
   readonly privacyMode: boolean;
+  readonly isDesktop?: boolean;
   readonly effectiveHorizonYears: number;
   readonly minRequiredHorizonYears: number;
   readonly resolvedOperations: Readonly<Record<string, ResolvedOperationWindow>>;
@@ -89,6 +94,9 @@ interface OperationEditorState {
   readonly endExactDate: string;
   readonly endRelativeYears: string;
   readonly adjustForInflation: boolean;
+  readonly applyTaxes: boolean;
+  readonly taxMode: OperationTaxMode;
+  readonly customTaxRateText: string;
   readonly lines: readonly DraftLine[];
   readonly sourceSelectionKey: string;
   readonly sourceCustomName: string;
@@ -179,6 +187,7 @@ function rgbToRgba(rgb: string, alpha: number): string {
 
 export function OperationsTimelinePanel({
   privacyMode,
+  isDesktop = false,
   effectiveHorizonYears,
   minRequiredHorizonYears,
   resolvedOperations,
@@ -206,7 +215,6 @@ export function OperationsTimelinePanel({
   const [expandedOpId, setExpandedOpId] = useState<string | null>(null);
   const detailRowRefs = useRef<Record<string, HTMLDivElement | null>>({});
 
-  // Cerrar modal con Escape
   useEffect(() => {
     if (!editor) return;
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -306,6 +314,9 @@ export function OperationsTimelinePanel({
       endExactDate: `${Number(todayKey.slice(0, 4)) + 10}${todayKey.slice(4)}`,
       endRelativeYears: '10',
       adjustForInflation: true,
+      applyTaxes: true,
+      taxMode: 'spain_brackets',
+      customTaxRateText: String(DEFAULT_CUSTOM_TAX_RATE_PCT),
       lines: [buildDefaultLine(String(suggestedBuy))],
       sourceSelectionKey: state.holdings[0]?.id ?? SALARY_CASH_ID,
       sourceCustomName: '',
@@ -388,6 +399,11 @@ export function OperationsTimelinePanel({
         `${Number(todayKey.slice(0, 4)) + 10}${todayKey.slice(4)}`,
       endRelativeYears: String(op.end?.relativeYears ?? 10),
       adjustForInflation: op.adjustForInflation,
+      applyTaxes: doesOperationPayTaxes(op),
+      taxMode: op.taxMode ?? 'spain_brackets',
+      customTaxRateText: String(
+        op.customTaxRatePct ?? DEFAULT_CUSTOM_TAX_RATE_PCT,
+      ),
       lines:
         op.lines.length > 0 ? op.lines.map(mapLineToDraft) : [buildDefaultLine()],
       sourceSelectionKey: op.sourceAsset
@@ -404,12 +420,33 @@ export function OperationsTimelinePanel({
     });
   };
 
+  // En PC centra dentro del scroll izquierdo; en móvil descuenta header + gráfico sticky para que nunca lo tape
   const handleSelectGanttBlock = (opId: string) => {
     setExpandedOpId(opId);
     const targetRow = detailRowRefs.current[opId];
-    if (targetRow) {
+    if (!targetRow) return;
+
+    if (isDesktop) {
       targetRow.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      return;
     }
+
+    const styles = getComputedStyle(targetRow);
+    const headerHeight =
+      parseFloat(styles.getPropertyValue('--sticky-header-height')) || 0;
+    const chartHeight =
+      parseFloat(styles.getPropertyValue('--sticky-chart-height')) || 0;
+    const desiredTop =
+      targetRow.getBoundingClientRect().top +
+      window.scrollY -
+      headerHeight -
+      chartHeight -
+      14;
+
+    window.scrollTo({
+      top: Math.max(0, desiredTop),
+      behavior: 'smooth',
+    });
   };
 
   const handleFrequencyChange = (freq: OperationFrequency) => {
@@ -421,6 +458,24 @@ export function OperationsTimelinePanel({
         ...prev,
         frequency: freq,
         kind: nextKind,
+        applyTaxes:
+          nextKind === 'sell'
+            ? true
+            : nextKind === 'transfer'
+              ? false
+              : prev.applyTaxes,
+      };
+    });
+  };
+
+  const handleKindChange = (kind: OperationKind) => {
+    setEditor((prev) => {
+      if (!prev) return null;
+      return {
+        ...prev,
+        kind,
+        applyTaxes:
+          kind === 'sell' ? true : kind === 'transfer' ? false : prev.applyTaxes,
       };
     });
   };
@@ -607,6 +662,12 @@ export function OperationsTimelinePanel({
       editor.kind === 'expense' ||
       (editor.kind === 'buy' && editor.frequency === 'once');
 
+    const supportsTax = editor.kind === 'sell' || editor.kind === 'transfer';
+    const parsedCustomTax = Math.min(
+      100,
+      parsePositiveNumber(editor.customTaxRateText),
+    );
+
     const defaultTitle = `${KIND_META[editor.kind].label} ${FREQUENCY_LABELS[editor.frequency].toLowerCase()}`;
     const builtOp: FutureOperation = {
       id: editor.operationId ?? createId('op'),
@@ -616,6 +677,19 @@ export function OperationsTimelinePanel({
       start: startSpec,
       ...(endSpec ? { end: endSpec } : {}),
       adjustForInflation: editor.adjustForInflation,
+      ...(supportsTax
+        ? {
+            applyTaxes: editor.applyTaxes,
+            ...(editor.applyTaxes
+              ? {
+                  taxMode: editor.taxMode,
+                  ...(editor.taxMode === 'custom_flat'
+                    ? { customTaxRatePct: parsedCustomTax }
+                    : {}),
+                }
+              : {}),
+          }
+        : {}),
       lines: domainLines,
       ...(sourceAsset ? { sourceAsset } : {}),
       ...(needsCashAccount
@@ -685,7 +759,7 @@ export function OperationsTimelinePanel({
   const editorMonthlyBuyEq =
     editor?.frequency === 'annual' ? editorTotalEur / 12 : editorTotalEur;
 
-  // Ventana modal flotante centrada (siempre visible delante del usuario, fuera del scroll izquierdo)
+  // Ventana modal flotante centrada
   const editorModal =
     editor && typeof document !== 'undefined'
       ? createPortal(
@@ -775,9 +849,7 @@ export function OperationsTimelinePanel({
                       <button
                         key={kind}
                         type="button"
-                        onClick={() =>
-                          setEditor((prev) => (prev ? { ...prev, kind } : null))
-                        }
+                        onClick={() => handleKindChange(kind)}
                         className={`rounded-lg border px-1.5 py-1.5 text-xs font-semibold transition-all ${
                           editor.kind === kind
                             ? 'border-indigo-500 bg-indigo-500/15 text-indigo-700 dark:text-indigo-200'
@@ -1287,7 +1359,91 @@ export function OperationsTimelinePanel({
                   </div>
                 )}
 
-                {/* 8. Ajuste por inflación */}
+                {/* 8. Impuestos sobre plusvalías (Ventas y Transferencias) */}
+                {(editor.kind === 'sell' || editor.kind === 'transfer') && (
+                  <div className="space-y-2 rounded-xl border border-amber-500/35 bg-amber-500/8 p-2.5">
+                    <label className="flex cursor-pointer items-center gap-2 text-xs font-semibold text-slate-800 select-none dark:text-slate-100">
+                      <input
+                        type="checkbox"
+                        checked={editor.applyTaxes}
+                        onChange={(e) =>
+                          setEditor((prev) =>
+                            prev
+                              ? { ...prev, applyTaxes: e.target.checked }
+                              : null,
+                          )
+                        }
+                        className="h-3.5 w-3.5 rounded accent-amber-500"
+                      />
+                      <Landmark className="h-3.5 w-3.5 shrink-0 text-amber-500" />
+                      <span>
+                        {editor.kind === 'transfer'
+                          ? 'Pagar impuestos sobre plusvalías en este cambio (no es traspaso exento)'
+                          : 'Pagar impuestos sobre plusvalías en la retirada'}
+                      </span>
+                    </label>
+
+                    {editor.applyTaxes ? (
+                      <div className="flex flex-wrap items-center gap-2 pl-5">
+                        <select
+                          value={editor.taxMode}
+                          aria-label="Régimen fiscal de la operación"
+                          onChange={(e) =>
+                            setEditor((prev) =>
+                              prev
+                                ? {
+                                    ...prev,
+                                    taxMode: e.target.value as OperationTaxMode,
+                                  }
+                                : null,
+                            )
+                          }
+                          className="min-w-0 flex-1 rounded-md border border-slate-300 bg-white px-2 py-1 text-xs font-medium text-slate-900 focus:border-amber-500 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-white"
+                        >
+                          <option value="spain_brackets">
+                            IRPF Ahorro España (19%–30% progresivo)
+                          </option>
+                          <option value="custom_flat">
+                            Porcentaje fijo sobre plusvalía
+                          </option>
+                        </select>
+
+                        {editor.taxMode === 'custom_flat' && (
+                          <div className="relative w-20 shrink-0">
+                            <input
+                              type="text"
+                              inputMode="decimal"
+                              value={editor.customTaxRateText}
+                              aria-label="Tipo impositivo fijo en porcentaje"
+                              onChange={(e) =>
+                                setEditor((prev) =>
+                                  prev
+                                    ? {
+                                        ...prev,
+                                        customTaxRateText: e.target.value,
+                                      }
+                                    : null,
+                                )
+                              }
+                              className="tabular-nums-pro w-full rounded-md border border-slate-300 bg-white py-1 pr-5 pl-2 text-right text-xs font-semibold text-slate-900 focus:border-amber-500 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-white"
+                            />
+                            <span className="pointer-events-none absolute top-1/2 right-1.5 -translate-y-1/2 text-[10px] text-slate-400">
+                              %
+                            </span>
+                          </div>
+                        )}
+                      </div>
+                    ) : (
+                      <p className="pl-5 text-[10px] text-slate-500 dark:text-slate-400">
+                        {editor.kind === 'transfer'
+                          ? 'Traspaso fiscalmente exento (0 €): mantiene el coste de adquisición original diferido.'
+                          : 'Sin retención fiscal aplicada en esta simulación.'}
+                      </p>
+                    )}
+                  </div>
+                )}
+
+                {/* 9. Ajuste por inflación */}
                 <label className="flex cursor-pointer items-center gap-2 rounded-xl border border-slate-200/80 bg-slate-50/70 px-3 py-2 text-xs font-medium text-slate-700 select-none dark:border-slate-800 dark:bg-slate-950/60 dark:text-slate-200">
                   <input
                     type="checkbox"
@@ -1583,7 +1739,7 @@ export function OperationsTimelinePanel({
             </div>
           </div>
 
-          {/* Desglose compacto con acciones (editar/borrar) y destino del scroll al clicar en Gantt */}
+          {/* Desglose compacto con acciones (editar/borrar) y etiquetas fiscales */}
           <div className="divide-y divide-slate-100 rounded-xl border border-slate-200/80 dark:divide-slate-800/70 dark:border-slate-800">
             {ganttItems.map((item) => {
               const op = item.operation;
@@ -1591,6 +1747,7 @@ export function OperationsTimelinePanel({
               const saleMetric = saleMetricsByOpId[op.id];
               const opTotalEur = getOperationTotalAmountEur(op);
               const isHighlighted = expandedOpId === op.id;
+              const paysTax = doesOperationPayTaxes(op);
 
               return (
                 <div
@@ -1628,6 +1785,23 @@ export function OperationsTimelinePanel({
                             className="rounded bg-amber-500/15 px-1 py-0 text-[9px] font-semibold text-amber-700 dark:text-amber-300"
                           >
                             +IPC
+                          </span>
+                        )}
+                        {(op.kind === 'sell' || op.kind === 'transfer') && (
+                          <span
+                            className={`rounded px-1.5 py-0 text-[9px] font-semibold ${
+                              paysTax
+                                ? 'bg-rose-500/15 text-rose-700 dark:text-rose-300'
+                                : 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                            }`}
+                          >
+                            {paysTax
+                              ? op.taxMode === 'custom_flat'
+                                ? `Imp. ${op.customTaxRatePct ?? DEFAULT_CUSTOM_TAX_RATE_PCT}%`
+                                : 'IRPF 19–30%'
+                              : op.kind === 'transfer'
+                                ? 'Traspaso 0%'
+                                : 'Sin imp.'}
                           </span>
                         )}
                       </div>

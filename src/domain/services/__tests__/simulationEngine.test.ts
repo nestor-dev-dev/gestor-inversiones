@@ -13,6 +13,7 @@ import {
   buildSimulatedTimelineProjection,
   buildTimelineLayoutLanes,
   computeCashflowTotals,
+  computeMarginalCapitalGainsTax,
   computeMinRequiredHorizonYears,
   interpolateWithdrawalColor,
   resolveAllOperationWindows,
@@ -68,6 +69,16 @@ describe('simulationEngine', () => {
     expect(at45.severity).toBe('caution');
     expect(at55.severity).toBe('danger');
     expect(at55.rgbColor).toBe('rgb(239, 68, 68)');
+  });
+
+  it('calcula tramos progresivos IRPF del ahorro España (19%–30%) y tipo fijo personalizado', () => {
+    // 10.000 € de plusvalía: 6.000 * 19% (1.140 €) + 4.000 * 21% (840 €) = 1.980 €
+    expect(computeMarginalCapitalGainsTax(10000, 0, 'spain_brackets')).toBeCloseTo(
+      1980,
+      2,
+    );
+    // Tipo fijo 25% sobre 10.000 € = 2.500 €
+    expect(computeMarginalCapitalGainsTax(10000, 0, 'custom_flat', 25)).toBe(2500);
   });
 
   it('encadena operaciones con fin = Próxima operación sumando 10 años por defecto y cerrando la anterior', () => {
@@ -206,13 +217,13 @@ describe('simulationEngine', () => {
     expect(layout[0].heightPct).toBeGreaterThan(layout[1].heightPct);
   });
 
-  it('no crea dinero de la nada al vender un activo agotado y marca el déficit en rojo', () => {
+  it('aplica impuestos solo sobre plusvalías en ventas y solo marca en rojo si el efectivo total llega a 0 €', () => {
     const holdings: PortfolioHolding[] = [
       createHolding({
         id: 'h-acwi',
         name: 'ACWI',
         amountEur: 10000,
-        expectedAnnualReturnPct: 0,
+        expectedAnnualReturnPct: 100, // En 1 año pasa de 10.000 € a 20.000 € (+10.000 € plusvalía)
       }),
     ];
 
@@ -232,20 +243,21 @@ describe('simulationEngine', () => {
       },
       operations: [
         {
-          id: 'sell-heavy',
-          name: 'Retirada agresiva',
-          frequency: 'annual',
+          id: 'sell-all',
+          name: 'Venta total año 1',
+          frequency: 'once',
           kind: 'sell',
           start: { mode: 'relative_years', relativeYears: 1 },
-          end: { mode: 'relative_years', relativeYears: 5 },
           adjustForInflation: false,
+          applyTaxes: true,
+          taxMode: 'spain_brackets',
           lines: [
             {
               id: 'ls-1',
               assetId: 'h-acwi',
               assetName: 'ACWI',
               category: 'equity_funds',
-              amountEur: 6000,
+              amountEur: 25000, // Pide más que los 20k disponibles -> vende solo 20k, NO salta rojo porque hay efectivo
             },
           ],
           cashAccount: {
@@ -270,19 +282,75 @@ describe('simulationEngine', () => {
       includeSalaryCashBucket: true,
     });
 
-    expect(result.hasAnyDeficit).toBe(true);
-    const acwiSeries = result.assetSeries.find((s) => s.holdingId === 'h-acwi');
+    // No salta rojo porque el efectivo recibido es 18.020 € (> 0 €)
+    expect(result.hasAnyDeficit).toBe(false);
+    // Impuestos IRPF sobre 10.000 € de plusvalía = 1.980 € -> quedan 18.020 € netos
+    expect(result.totalTaxesPaidEur).toBeCloseTo(1980, 0);
     const cashSeries = result.assetSeries.find(
       (s) => s.holdingId === SALARY_CASH_ID,
     );
-    expect(acwiSeries?.points.every(([, val]) => val >= 0)).toBe(true);
-    // Aunque intente vender 4 * 6000 = 24000 €, el efectivo destino NUNCA puede superar los 10000 € reales que había
-    expect(cashSeries?.finalValueEur).toBe(10000);
-    expect(result.finalTotalEur).toBe(10000);
+    expect(cashSeries?.finalValueEur).toBeCloseTo(18020, 0);
+  });
 
-    const saleMetric = result.saleMetricsByOpId['sell-heavy'];
-    expect(saleMetric.annualPortfolioPct).toBe(60);
-    expect(saleMetric.rateStyle.severity).toBe('danger');
+  it('marca en rojo cuando un gasto agota por completo la suma de todo el efectivo (total = 0 €)', () => {
+    const holdings: PortfolioHolding[] = [
+      createHolding({
+        id: 'h-cash',
+        category: 'non_remunerated_account',
+        name: 'Cuenta Corriente',
+        amountEur: 2000,
+        expectedAnnualReturnPct: 0,
+      }),
+    ];
+
+    const perfSummary = evaluatePortfolioHistoricalPerformance(
+      holdings,
+      BASELINE_RETURNS_DATABASE,
+      { startYear: 2020, endYear: 2025 },
+      { applyFees: false, applyInflation: false },
+    );
+
+    const plan: SimulationPlan = {
+      horizonYears: 5,
+      cashflow: {
+        ...DEFAULT_CASHFLOW_CONFIG,
+        monthlySalaryEur: 1000,
+        expenses: [{ id: 'e1', name: 'Básicos', monthlyAmountEur: 1000 }],
+      },
+      operations: [
+        {
+          id: 'exp-big',
+          name: 'Gasto excesivo',
+          frequency: 'once',
+          kind: 'expense',
+          start: { mode: 'relative_years', relativeYears: 1 },
+          adjustForInflation: false,
+          lines: [],
+          expenseAmountEur: 5000,
+          cashAccount: {
+            accountId: 'h-cash',
+            accountName: 'Cuenta Corriente',
+            category: 'non_remunerated_account',
+          },
+        },
+      ],
+    };
+
+    const result = buildSimulatedTimelineProjection({
+      checkpoints: [],
+      performances: perfSummary.items,
+      enabledHoldingIds: new Set(['h-cash']),
+      simulationPlan: plan,
+      database: BASELINE_RETURNS_DATABASE,
+      yearRange: { startYear: 2020, endYear: 2025 },
+      applyFees: false,
+      applyInflation: false,
+      todayDateKey: '2026-12-13',
+      includeSalaryCashBucket: true,
+    });
+
+    expect(result.hasAnyDeficit).toBe(true);
+    expect(result.deficits[0]?.shortfallEur).toBe(3000);
   });
 
   it('detiene el ingreso del sueldo exactamente al alcanzar salaryEndYears (jubilación)', () => {
@@ -307,10 +375,10 @@ describe('simulationEngine', () => {
       cashflow: {
         ...DEFAULT_CASHFLOW_CONFIG,
         monthlySalaryEur: 2000,
-        expenses: [{ id: 'e1', name: 'Básicos', monthlyAmountEur: 1000 }], // +1000 €/mes
+        expenses: [{ id: 'e1', name: 'Básicos', monthlyAmountEur: 1000 }],
         salaryTracksInflation: false,
         expensesTrackInflation: false,
-        salaryEndYears: 2, // solo 24 meses -> 24.000 € exactos
+        salaryEndYears: 2,
       },
       operations: [],
     };
