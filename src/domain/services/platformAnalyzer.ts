@@ -81,7 +81,6 @@ export function analyzePlatforms(
       region: h.platformRegion,
     };
 
-    // Si existía todo en minúsculas ("myinvestor") y llega una versión cuidada ("MyInvestor"), la promovemos
     if (!hasUppercaseLetter(existing.platform) && hasUppercaseLetter(displayName)) {
       existing.platform = displayName;
     }
@@ -115,7 +114,7 @@ export function analyzePlatforms(
     if (limits.fgdLimitEur > 0 && acc.cashEur >= limits.fgdLimitEur * 0.85) {
       const exceeded = acc.cashEur > limits.fgdLimitEur;
       alerts.push({
-        id: `\${acc.platform}-fgd`,
+        id: `${acc.platform}-fgd`,
         platform: acc.platform,
         severity: exceeded ? 'danger' : 'warning',
         code: 'FGD_LIMIT',
@@ -123,8 +122,8 @@ export function analyzePlatforms(
           ? 'Límite FGD superado'
           : 'Acercándose al límite FGD',
         message: exceeded
-          ? `El efectivo en \${acc.platform} supera la cobertura estándar de \${limits.fgdLimitEur.toLocaleString('es-ES')} €.`
-          : `El efectivo en \${acc.platform} supera el 85% del límite FGD configurado.`,
+          ? `El efectivo en ${acc.platform} supera la cobertura estándar de ${limits.fgdLimitEur.toLocaleString('es-ES')} €.`
+          : `El efectivo en ${acc.platform} supera el 85% del límite FGD configurado.`,
         currentEur: roundTo2(acc.cashEur),
         thresholdEur: limits.fgdLimitEur,
       });
@@ -136,7 +135,12 @@ export function analyzePlatforms(
       acc.investedEur >= limits.brokerDiversificationWarningEur
     ) {
       alerts.push({
-        id: `${acc.platform}-concentration`, platform: acc.platform, severity: 'warning', code: 'BROKER_CONCENTRATION', title: 'Alta concentración en un bróker', message: `Superas ${limits.brokerDiversificationWarningEur.toLocaleString('es-ES')} € invertidos en \${acc.platform}. Valora abrir un segundo bróker para nuevas aportaciones.`,
+        id: `${acc.platform}-concentration`,
+        platform: acc.platform,
+        severity: 'warning',
+        code: 'BROKER_CONCENTRATION',
+        title: 'Alta concentración en un bróker',
+        message: `Superas ${limits.brokerDiversificationWarningEur.toLocaleString('es-ES')} € invertidos en ${acc.platform}. Valora abrir un segundo bróker para nuevas aportaciones.`,
         currentEur: roundTo2(acc.investedEur),
         thresholdEur: limits.brokerDiversificationWarningEur,
       });
@@ -149,8 +153,16 @@ export function analyzePlatforms(
     ) {
       const exceeded = acc.foreignCryptoEur >= limits.modelo721ThresholdEur;
       alerts.push({
-        id: `${acc.platform}-m721`, platform: acc.platform, severity: exceeded ? 'danger' : 'warning', code: 'MODELO_721_CRYPTO', title: exceeded ? 'Umbral Modelo 721 alcanzado' : 'Cerca del umbral Modelo 721', message: exceeded ? `Superas ${limits.modelo721ThresholdEur.toLocaleString('es-ES')} € en cripto en plataforma extranjera (\${acc.platform}). Revisa la declaración informativa.`
-          : `Tu cripto en \${acc.platform} supera el 80% del umbral del Modelo 721.`,
+        id: `${acc.platform}-m721`,
+        platform: acc.platform,
+        severity: exceeded ? 'danger' : 'warning',
+        code: 'MODELO_721_CRYPTO',
+        title: exceeded
+          ? 'Umbral Modelo 721 alcanzado'
+          : 'Cerca del umbral Modelo 721',
+        message: exceeded
+          ? `Superas ${limits.modelo721ThresholdEur.toLocaleString('es-ES')} € en cripto en plataforma extranjera (${acc.platform}). Revisa la declaración informativa.`
+          : `Tu cripto en ${acc.platform} supera el 80% del umbral del Modelo 721.`,
         currentEur: roundTo2(acc.foreignCryptoEur),
         thresholdEur: limits.modelo721ThresholdEur,
       });
