@@ -13,6 +13,7 @@ import {
 } from '../data/seedPortfolio';
 import {
   CATEGORY_METADATA,
+  type AssetCategoryId,
   type PortfolioHolding,
 } from '../domain/models/asset';
 import type {
@@ -38,6 +39,7 @@ import {
   MIN_HORIZON_YEARS,
   SALARY_CASH_ID,
   SALARY_CASH_NAME,
+  type CashAccountRef,
   type CashflowConfig,
   type FutureOperation,
   type OperationAssetLine,
@@ -149,44 +151,140 @@ function offsetDateKeyFromToday(daysAgo: number): string {
 }
 
 /**
- * Genera 11 checkpoints realistas a lo largo de 18 meses (con incorporación progresiva
- * de activos, una ligera corrección intermedia y 3 cambios seguidos al final para probar fusión).
+ * Genera 12 checkpoints realistas a lo largo de 24 meses previos a la fase fuerte de inversión:
+ * empieza construyendo el colchón y compras manuales modestas hasta enlazar con Hoy,
+ * incluyendo 3 puntos seguidos recientes para probar la fusión en 1 clic.
  */
 function buildDemoCheckpoints(
   holdings: readonly PortfolioHolding[],
 ): PortfolioCheckpoint[] {
+  const cashOnly = holdings.filter(
+    (h) => CATEGORY_METADATA[h.category].group === 'cash',
+  );
+  const investments = holdings.filter(
+    (h) => CATEGORY_METADATA[h.category].group === 'investment',
+  );
+
   const stages: ReadonlyArray<{
     readonly daysAgo: number;
-    readonly coverage: number;
-    readonly factor: number;
+    readonly invCoverage: number;
+    readonly cashFactor: number;
+    readonly invFactor: number;
     readonly note: string;
   }> = [
-    { daysAgo: 540, coverage: 0.4, factor: 0.34, note: 'Inicio de cartera demo' },
-    { daysAgo: 450, coverage: 0.55, factor: 0.45, note: 'Primera aportación trimestral' },
-    { daysAgo: 365, coverage: 0.7, factor: 0.56, note: 'Incorporación de renta fija y oro' },
-    { daysAgo: 275, coverage: 0.85, factor: 0.64, note: 'Aporte + diversificación' },
-    { daysAgo: 210, coverage: 0.9, factor: 0.61, note: 'Corrección temporal de mercado' },
-    { daysAgo: 150, coverage: 1, factor: 0.74, note: 'Cartera completa + compra en caída' },
-    { daysAgo: 90, coverage: 1, factor: 0.83, note: 'Aportación trimestral' },
-    { daysAgo: 45, coverage: 1, factor: 0.9, note: 'Aporte mensual' },
-    { daysAgo: 5, coverage: 1, factor: 0.96, note: 'Ajuste de liquidez' },
-    { daysAgo: 2, coverage: 1, factor: 0.985, note: 'Rebalanceo parcial' },
-    { daysAgo: 0, coverage: 1, factor: 1, note: 'Estado actual' },
+    {
+      daysAgo: 720,
+      invCoverage: 0,
+      cashFactor: 0.45,
+      invFactor: 0,
+      note: 'Inicio colchón de emergencia',
+    },
+    {
+      daysAgo: 630,
+      invCoverage: 0.2,
+      cashFactor: 0.72,
+      invFactor: 0.14,
+      note: 'Primeras pruebas manuales',
+    },
+    {
+      daysAgo: 540,
+      invCoverage: 0.4,
+      cashFactor: 0.85,
+      invFactor: 0.25,
+      note: 'Alta en fondos indexados + oro testimonial',
+    },
+    {
+      daysAgo: 450,
+      invCoverage: 0.65,
+      cashFactor: 0.9,
+      invFactor: 0.38,
+      note: 'Aportación manual trimestral',
+    },
+    {
+      daysAgo: 365,
+      invCoverage: 0.85,
+      cashFactor: 0.95,
+      invFactor: 0.5,
+      note: 'Cartera base casi completa',
+    },
+    {
+      daysAgo: 275,
+      invCoverage: 1,
+      cashFactor: 0.92,
+      invFactor: 0.63,
+      note: 'Refuerzo manual 80/18/2',
+    },
+    {
+      daysAgo: 210,
+      invCoverage: 1,
+      cashFactor: 0.96,
+      invFactor: 0.59,
+      note: 'Corrección temporal de mercado',
+    },
+    {
+      daysAgo: 150,
+      invCoverage: 1,
+      cashFactor: 0.88,
+      invFactor: 0.74,
+      note: 'Compra manual aprovechando caída',
+    },
+    {
+      daysAgo: 90,
+      invCoverage: 1,
+      cashFactor: 0.95,
+      invFactor: 0.84,
+      note: 'Aporte puntual pre-nómina fija',
+    },
+    {
+      daysAgo: 5,
+      invCoverage: 1,
+      cashFactor: 0.98,
+      invFactor: 0.96,
+      note: 'Ajuste de liquidez',
+    },
+    {
+      daysAgo: 2,
+      invCoverage: 1,
+      cashFactor: 0.99,
+      invFactor: 0.985,
+      note: 'Rebalanceo sin ventas',
+    },
+    {
+      daysAgo: 0,
+      invCoverage: 1,
+      cashFactor: 1,
+      invFactor: 1,
+      note: 'Inicio Etapa 1 (Actual)',
+    },
   ];
 
   let list: PortfolioCheckpoint[] = [];
   for (const stage of stages) {
-    const activeCount = Math.max(1, Math.ceil(holdings.length * stage.coverage));
-    const subset = holdings.slice(0, activeCount).map((h, idx) => {
-      const wave = stage.daysAgo === 0 ? 1 : 1 + ((idx % 3) - 1) * 0.04;
-      const amount = Math.max(
+    const invCount =
+      stage.invCoverage <= 0
+        ? 0
+        : Math.max(1, Math.ceil(investments.length * stage.invCoverage));
+
+    const scaledCash = cashOnly.map((h) => ({
+      ...h,
+      amountEur: Math.max(
         0,
-        Math.round(h.amountEur * stage.factor * wave * 100) / 100,
-      );
-      return { ...h, amountEur: amount };
+        Math.round(h.amountEur * stage.cashFactor * 100) / 100,
+      ),
+    }));
+
+    const scaledInv = investments.slice(0, invCount).map((h, idx) => {
+      const wave = stage.daysAgo === 0 ? 1 : 1 + ((idx % 3) - 1) * 0.04;
+      return {
+        ...h,
+        amountEur: Math.max(
+          0,
+          Math.round(h.amountEur * stage.invFactor * wave * 100) / 100,
+        ),
+      };
     });
 
-    list = upsertDailyCheckpoint(list, subset, {
+    list = upsertDailyCheckpoint(list, [...scaledCash, ...scaledInv], {
       dateKey: offsetDateKeyFromToday(stage.daysAgo),
       note: stage.note,
     });
@@ -194,159 +292,323 @@ function buildDemoCheckpoints(
   return list;
 }
 
-function toOpLine(
-  id: string,
-  h: PortfolioHolding,
+interface AssetFallbackSpec {
+  readonly id: string;
+  readonly name: string;
+  readonly category: AssetCategoryId;
+  readonly catalogProductId?: string;
+  readonly ter?: number;
+  readonly customAnnualReturnPct?: number;
+}
+
+function buildLineFromHoldingOrFallback(
+  lineId: string,
+  holding: PortfolioHolding | undefined,
+  fallback: AssetFallbackSpec,
   amountEur: number,
 ): OperationAssetLine {
+  if (holding) {
+    return {
+      id: lineId,
+      assetId: holding.id,
+      assetName: holding.name,
+      category: holding.category,
+      ...(holding.catalogProductId
+        ? { catalogProductId: holding.catalogProductId }
+        : {}),
+      amountEur,
+      ...(typeof holding.expectedAnnualReturnPct === 'number'
+        ? { customAnnualReturnPct: holding.expectedAnnualReturnPct }
+        : {}),
+      ...(typeof holding.ter === 'number' ? { ter: holding.ter } : {}),
+    };
+  }
+
   return {
-    id,
-    assetId: h.id,
-    assetName: h.name,
-    category: h.category,
-    ...(h.catalogProductId ? { catalogProductId: h.catalogProductId } : {}),
-    amountEur,
-    ...(typeof h.expectedAnnualReturnPct === 'number'
-      ? { customAnnualReturnPct: h.expectedAnnualReturnPct }
+    id: lineId,
+    assetId: fallback.id,
+    assetName: fallback.name,
+    category: fallback.category,
+    ...(fallback.catalogProductId
+      ? { catalogProductId: fallback.catalogProductId }
       : {}),
-    ...(typeof h.ter === 'number' ? { ter: h.ter } : {}),
+    amountEur,
+    ...(fallback.ter !== undefined ? { ter: fallback.ter } : {}),
+    ...(fallback.customAnnualReturnPct !== undefined
+      ? { customAnnualReturnPct: fallback.customAnnualReturnPct }
+      : {}),
   };
 }
 
+function matchHoldingByIsinOrKeywords(
+  holdings: readonly PortfolioHolding[],
+  isins: readonly string[],
+  keywords: readonly string[],
+  fallbackCategory?: AssetCategoryId,
+  excludeIds: ReadonlySet<string> = new Set(),
+): PortfolioHolding | undefined {
+  const pool = holdings.filter((h) => !excludeIds.has(h.id));
+  const upperIsins = isins.map((i) => i.toUpperCase());
+
+  const byIsin = pool.find(
+    (h) => h.isin && upperIsins.includes(h.isin.toUpperCase()),
+  );
+  if (byIsin) return byIsin;
+
+  const byKeyword = pool.find((h) => {
+    const lower = h.name.toLowerCase();
+    return keywords.some((kw) => lower.includes(kw));
+  });
+  if (byKeyword) return byKeyword;
+
+  if (fallbackCategory) {
+    return pool.find((h) => h.category === fallbackCategory);
+  }
+  return undefined;
+}
+
 /**
- * Genera un plan de simulación completo para la demo:
- * - Sueldo 2.400 €/mes, Gastos básicos 950 € + Otros gastos 350 € (Invertible: 1.100 €/mes)
- * - 4 operaciones que muestran multi-activo, solape simultáneo en Gantt, encadenado +10a y degradado en ventas.
+ * Construye el plan maestro por defecto (3 Etapas · 50 años) alineado con la hoja de ruta oficial:
+ * - Sueldo 2.500 €/mes · Gastos 1.500 €/mes (1.000 € básicos + 500 € otros) -> Invertible 1.000 €/mes
+ * - 4% del sueldo (100 €/mes) a Cuenta Remunerada Trade Republic (colchón)
+ * - Etapa 1 (0–20a): 900 €/mes (+IPC) -> 80% MSCI ACWI IMI, 18% Nasdaq 100, 2% Bitcoin (0% Oro)
+ * - Etapa 2 (20–30a): 900 €/mes (+IPC) -> 50% Vanguard RF Corto Plazo, 40% Oro Físico, 10% ACWI
+ *   + Traspasos fiscales 0 €: Nasdaq -> ACWI (Año 22) y Escudo RF ACWI -> Vanguard RF (Año 25)
+ * - Etapa 3 (30–50a): Retirada proporcional de 1.500 €/mes (+IPC) hacia Cuenta Remunerada Trade Republic
  */
-function buildDemoSimulationPlan(
+function buildMasterStrategyPlan(
   holdings: readonly PortfolioHolding[],
 ): SimulationPlan {
-  const investments = holdings.filter(
-    (h) => CATEGORY_METADATA[h.category].group === 'investment',
+  const usedIds = new Set<string>();
+
+  const acwiHolding = matchHoldingByIsinOrKeywords(
+    holdings,
+    ['IE0003P15332'],
+    ['acwi', 'all-world', 'msci world'],
+    'equity_funds',
+    usedIds,
   );
-  const remCash = holdings.find((h) => h.category === 'remunerated_account');
+  if (acwiHolding) usedIds.add(acwiHolding.id);
 
-  const top1 = investments[0];
-  const top2 = investments[1] ?? top1;
-  const top3 = investments[2] ?? top2;
+  const nasdaqHolding = matchHoldingByIsinOrKeywords(
+    holdings,
+    ['ES0165265002'],
+    ['nasdaq'],
+    'equity_funds',
+    usedIds,
+  );
+  if (nasdaqHolding) usedIds.add(nasdaqHolding.id);
 
-  const operations: FutureOperation[] = [];
+  const rfHolding = matchHoldingByIsinOrKeywords(
+    holdings,
+    ['IE00BH65QP47', 'IE00B18GC888', 'IE0007472990'],
+    ['short-term', 'bond', 'renta fija'],
+    'fixed_income_funds',
+    usedIds,
+  );
+  if (rfHolding) usedIds.add(rfHolding.id);
 
-  if (top1) {
-    // 1. Aportación mensual multi-activo (años 0 -> 10): 600 €/mes (deja 500 €/mes en Efectivo)
-    const phase1Lines: OperationAssetLine[] = [
-      toOpLine('demo-l-1a', top1, 350),
-      ...(top2 && top2.id !== top1.id ? [toOpLine('demo-l-1b', top2, 150)] : []),
-      ...(top3 && top3.id !== top1.id && top3.id !== top2?.id
-        ? [toOpLine('demo-l-1c', top3, 100)]
-        : []),
-    ];
+  const goldHolding = matchHoldingByIsinOrKeywords(
+    holdings,
+    ['IE00B4ND3602', 'IE00B579F325', 'FR0013416716'],
+    ['gold', 'oro'],
+    'gold',
+    usedIds,
+  );
+  if (goldHolding) usedIds.add(goldHolding.id);
 
-    operations.push({
-      id: 'demo-op-buy-1',
-      name: 'Aportación mensual · Fase 1',
-      frequency: 'monthly',
-      kind: 'buy',
-      start: { mode: 'relative_years', relativeYears: 0 },
-      end: { mode: 'relative_years', relativeYears: 10 },
-      adjustForInflation: true,
-      lines: phase1Lines,
-      notes: 'Compra periódica multi-activo reservando colchón en efectivo',
-    });
+  const btcHolding = matchHoldingByIsinOrKeywords(
+    holdings,
+    [],
+    ['bitcoin', 'btc'],
+    'crypto',
+    usedIds,
+  );
+  if (btcHolding) usedIds.add(btcHolding.id);
 
-    // 2. Gasto puntual simultáneo (año 5) -> demuestra carriles paralelos en el Gantt
-    operations.push({
-      id: 'demo-op-car',
-      name: 'Compra coche (Gasto único)',
-      frequency: 'once',
-      kind: 'expense',
-      start: { mode: 'relative_years', relativeYears: 5 },
-      adjustForInflation: true,
-      lines: [],
-      expenseAmountEur: 12000,
-      cashAccount: {
+  const remCashHolding = matchHoldingByIsinOrKeywords(
+    holdings,
+    [],
+    ['trade republic', 'remunerada'],
+    'remunerated_account',
+  );
+
+  const ACWI_FALLBACK: AssetFallbackSpec = {
+    id: 'plan-acwi-imi',
+    name: 'L&G MSCI ACWI IMI Equity Index Fund',
+    category: 'equity_funds',
+    catalogProductId: 'eq-msci-acwi-imi',
+    ter: 0.16,
+  };
+  const NASDAQ_FALLBACK: AssetFallbackSpec = {
+    id: 'plan-nasdaq-100',
+    name: 'MyInvestor Nasdaq 100, FI',
+    category: 'equity_funds',
+    catalogProductId: 'eq-nasdaq-100',
+    ter: 0.4,
+  };
+  const RF_FALLBACK: AssetFallbackSpec = {
+    id: 'plan-vanguard-rf-st',
+    name: 'Vanguard Global Short-Term Bond EUR Hedged',
+    category: 'fixed_income_funds',
+    catalogProductId: 'fi-global-st',
+    ter: 0.15,
+  };
+  const GOLD_FALLBACK: AssetFallbackSpec = {
+    id: 'plan-ishares-gold',
+    name: 'iShares Physical Gold ETC',
+    category: 'gold',
+    catalogProductId: 'gold-physical',
+    ter: 0.12,
+  };
+  const BTC_FALLBACK: AssetFallbackSpec = {
+    id: 'plan-bitcoin',
+    name: 'Bitcoin (BTC)',
+    category: 'crypto',
+    catalogProductId: 'crypto-btc',
+  };
+
+  const remAccountRef: CashAccountRef = remCashHolding
+    ? {
+        accountId: remCashHolding.id,
+        accountName: remCashHolding.name,
+        category: 'remunerated_account',
+        ...(typeof remCashHolding.expectedAnnualReturnPct === 'number'
+          ? { customAnnualReturnPct: remCashHolding.expectedAnnualReturnPct }
+          : {}),
+      }
+    : {
         accountId: SALARY_CASH_ID,
         accountName: SALARY_CASH_NAME,
         category: 'non_remunerated_account',
-      },
-      notes: 'Financiado con el efectivo acumulado del sueldo',
-    });
+      };
 
-    // 3. Fase intensiva (años 10 -> Próxima operación, que se cierra automáticamente en el año 20)
-    const phase2Lines: OperationAssetLine[] = [
-      toOpLine('demo-l-3a', top1, 550),
-      ...(top2 && top2.id !== top1.id ? [toOpLine('demo-l-3b', top2, 250)] : []),
-      ...(top3 && top3.id !== top1.id && top3.id !== top2?.id
-        ? [toOpLine('demo-l-3c', top3, 150)]
-        : []),
-    ];
-
-    operations.push({
-      id: 'demo-op-buy-2',
-      name: 'Aportación intensiva · Fase 2',
+  const operations: FutureOperation[] = [
+    // ETAPA 1: Acumulación (Hoy -> Año 20) · 80% ACWI / 18% Nasdaq / 2% BTC (900 €/mes +IPC)
+    {
+      id: 'master-op-stage1',
+      name: 'Etapa 1 · Acumulación (80/18/2)',
       frequency: 'monthly',
       kind: 'buy',
-      start: { mode: 'relative_years', relativeYears: 10 },
-      end: { mode: 'next_operation' },
+      start: { mode: 'relative_years', relativeYears: 0 },
+      end: { mode: 'relative_years', relativeYears: 20 },
       adjustForInflation: true,
-      lines: phase2Lines,
-      notes: 'Escala la aportación hasta empezar a retirar en jubilación',
-    });
+      lines: [
+        buildLineFromHoldingOrFallback('m-l1-acwi', acwiHolding, ACWI_FALLBACK, 720),
+        buildLineFromHoldingOrFallback('m-l1-ndq', nasdaqHolding, NASDAQ_FALLBACK, 162),
+        buildLineFromHoldingOrFallback('m-l1-btc', btcHolding, BTC_FALLBACK, 18),
+      ],
+      notes: '80% MSCI ACWI IMI · 18% Nasdaq 100 · 2% Bitcoin (Oro 0% en Etapa 1)',
+    },
 
-    // 4. Retirada mensual (encadenada a la anterior -> arranca en +10a = año 20, hasta año 50)
-    const sellLines: OperationAssetLine[] = [
-      toOpLine('demo-l-4a', top1, 900),
-      ...(top2 && top2.id !== top1.id ? [toOpLine('demo-l-4b', top2, 500)] : []),
-    ];
+    // ETAPA 2: Dinero nuevo defensivo (Año 20 -> Año 30) · 50% RF / 40% Oro / 10% ACWI (900 €/mes +IPC)
+    {
+      id: 'master-op-stage2',
+      name: 'Etapa 2 · Transición (50/40/10)',
+      frequency: 'monthly',
+      kind: 'buy',
+      start: { mode: 'relative_years', relativeYears: 20 },
+      end: { mode: 'relative_years', relativeYears: 30 },
+      adjustForInflation: true,
+      lines: [
+        buildLineFromHoldingOrFallback('m-l2-rf', rfHolding, RF_FALLBACK, 450),
+        buildLineFromHoldingOrFallback('m-l2-gold', goldHolding, GOLD_FALLBACK, 360),
+        buildLineFromHoldingOrFallback('m-l2-acwi', acwiHolding, ACWI_FALLBACK, 90),
+      ],
+      notes: '50% Renta Fija Corto Plazo · 40% Oro Físico · 10% RV Global (sin BTC)',
+    },
 
-    operations.push({
-      id: 'demo-op-retire',
-      name: 'Vivir de rentas (Retirada)',
+    // ETAPA 2 (Traspaso 0 € impuestos): Desmontar riesgo Nasdaq -> ACWI en Año 22
+    {
+      id: 'master-op-traspaso-ndq',
+      name: 'Traspaso Nasdaq → ACWI',
+      frequency: 'once',
+      kind: 'transfer',
+      start: { mode: 'relative_years', relativeYears: 22 },
+      adjustForInflation: false,
+      sourceAsset: buildLineFromHoldingOrFallback(
+        'm-tr1-src',
+        nasdaqHolding,
+        NASDAQ_FALLBACK,
+        25000,
+      ),
+      lines: [
+        buildLineFromHoldingOrFallback(
+          'm-tr1-dst',
+          acwiHolding,
+          ACWI_FALLBACK,
+          25000,
+        ),
+      ],
+      notes: 'Reducción programada de volatilidad tecnológica (traspaso exento 0 €)',
+    },
+
+    // ETAPA 2 (Traspaso 0 € impuestos): Construir cubo defensivo ACWI -> Vanguard RF en Año 25
+    {
+      id: 'master-op-traspaso-rf',
+      name: 'Escudo RF (ACWI → Bonos)',
+      frequency: 'once',
+      kind: 'transfer',
+      start: { mode: 'relative_years', relativeYears: 25 },
+      adjustForInflation: false,
+      sourceAsset: buildLineFromHoldingOrFallback(
+        'm-tr2-src',
+        acwiHolding,
+        ACWI_FALLBACK,
+        60000,
+      ),
+      lines: [
+        buildLineFromHoldingOrFallback(
+          'm-tr2-dst',
+          rfHolding,
+          RF_FALLBACK,
+          60000,
+        ),
+      ],
+      notes: 'Construcción del cubo de 3–5 años de gastos en Renta Fija Corto Plazo',
+    },
+
+    // ETAPA 3: Jubilación y retirada perpetua proporcional (Año 30 -> Año 50) · 1.500 €/mes +IPC
+    {
+      id: 'master-op-stage3',
+      name: 'Etapa 3 · Jubilación (Retirada)',
       frequency: 'monthly',
       kind: 'sell',
-      start: { mode: 'last_operation' },
+      start: { mode: 'relative_years', relativeYears: 30 },
       end: { mode: 'relative_years', relativeYears: 50 },
       adjustForInflation: true,
-      lines: sellLines,
-      cashAccount: remCash
-        ? {
-            accountId: remCash.id,
-            accountName: remCash.name,
-            category: 'remunerated_account',
-            ...(typeof remCash.expectedAnnualReturnPct === 'number'
-              ? { customAnnualReturnPct: remCash.expectedAnnualReturnPct }
-              : {}),
-          }
-        : {
-            accountId: SALARY_CASH_ID,
-            accountName: SALARY_CASH_NAME,
-            category: 'non_remunerated_account',
-          },
-      notes: 'Traspaso mensual desde inversiones hacia liquidez',
-    });
-  }
+      lines: [
+        buildLineFromHoldingOrFallback('m-l3-acwi', acwiHolding, ACWI_FALLBACK, 975),
+        buildLineFromHoldingOrFallback('m-l3-rf', rfHolding, RF_FALLBACK, 300),
+        buildLineFromHoldingOrFallback('m-l3-gold', goldHolding, GOLD_FALLBACK, 150),
+        buildLineFromHoldingOrFallback('m-l3-btc', btcHolding, BTC_FALLBACK, 75),
+      ],
+      cashAccount: remAccountRef,
+      notes: 'Retirada mensual proporcional (~1.500 €/mes reales) hacia liquidez',
+    },
+  ];
 
   return {
     horizonYears: 50,
     cashflow: {
-      monthlySalaryEur: 2400,
+      monthlySalaryEur: 2500,
       periodView: 'monthly',
       expenses: [
-        { id: 'exp-basic', name: 'Gastos básicos', monthlyAmountEur: 950 },
-        { id: 'exp-other', name: 'Otros gastos', monthlyAmountEur: 350 },
+        { id: 'exp-basic', name: 'Gastos básicos', monthlyAmountEur: 1000 },
+        { id: 'exp-other', name: 'Otros gastos', monthlyAmountEur: 500 },
       ],
       salaryTracksInflation: true,
       expensesTrackInflation: true,
-      salaryRouting: remCash
+      salaryRouting: remCashHolding
         ? [
             {
-              id: 'demo-route-rem',
-              targetAccountId: remCash.id,
-              targetAccountName: remCash.name,
+              id: 'master-route-rem',
+              targetAccountId: remCashHolding.id,
+              targetAccountName: remCashHolding.name,
               targetCategory: 'remunerated_account',
-              percentOfSalary: 5,
-              ...(typeof remCash.expectedAnnualReturnPct === 'number'
-                ? { customAnnualReturnPct: remCash.expectedAnnualReturnPct }
+              percentOfSalary: 4,
+              ...(typeof remCashHolding.expectedAnnualReturnPct === 'number'
+                ? { customAnnualReturnPct: remCashHolding.expectedAnnualReturnPct }
                 : {}),
             },
           ]
@@ -383,10 +645,14 @@ export function PortfolioProvider({
     [state.checkpoints],
   );
 
-  const simulationPlan = useMemo<SimulationPlan>(
-    () => state.simulationPlan ?? DEFAULT_SIMULATION_PLAN,
-    [state.simulationPlan],
-  );
+  // Si aún no hay plan guardado y ya hay activos en cartera, arranca con el Plan Maestro del documento
+  const simulationPlan = useMemo<SimulationPlan>(() => {
+    if (state.simulationPlan) return state.simulationPlan;
+    if (state.holdings.length > 0) {
+      return buildMasterStrategyPlan(state.holdings);
+    }
+    return DEFAULT_SIMULATION_PLAN;
+  }, [state.holdings, state.simulationPlan]);
 
   const summary = useMemo(
     () => calculatePortfolioSummary(state.holdings),
@@ -642,7 +908,7 @@ export function PortfolioProvider({
       payload: {
         ...demo,
         checkpoints: buildDemoCheckpoints(demo.holdings),
-        simulationPlan: buildDemoSimulationPlan(demo.holdings),
+        simulationPlan: buildMasterStrategyPlan(demo.holdings),
         uiPreferences: state.uiPreferences,
       },
     });

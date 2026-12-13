@@ -13,11 +13,11 @@ import {
   TrendingUp,
   Unlock,
   Wallet,
-  X,
 } from 'lucide-react';
 import { usePortfolio } from '../../../application/PortfolioContext';
 import {
   CATEGORY_METADATA,
+  type AssetCategoryId,
   type PortfolioHolding,
 } from '../../../domain/models/asset';
 import {
@@ -31,8 +31,12 @@ import {
 import {
   SALARY_CASH_ID,
   SALARY_CASH_NAME,
+  type OperationKind,
 } from '../../../domain/models/simulation';
-import { getLocalTodayDateKey } from '../../../domain/services/checkpointService';
+import {
+  dateKeyToUtcNoonMs,
+  getLocalTodayDateKey,
+} from '../../../domain/services/checkpointService';
 import {
   buildSeriesFreshnessSummary,
   calculateHistoricalStackedProjection,
@@ -60,6 +64,11 @@ import { DataFreshnessPopover } from './DataFreshnessPopover';
 import { DualYearRangeSlider } from './DualYearRangeSlider';
 import { OperationsTimelinePanel } from './OperationsTimelinePanel';
 import {
+  TimelinePointInspector,
+  type InspectedPointData,
+  type InspectorAssetSlice,
+} from './TimelinePointInspector';
+import {
   TimelineZoomSlider,
   type ZoomPresetOption,
 } from './TimelineZoomSlider';
@@ -71,26 +80,6 @@ interface VariableWorkspaceViewProps {
     message: string,
     tone?: 'success' | 'error' | 'info',
   ) => void;
-}
-
-interface InspectedPointRow {
-  readonly id: string;
-  readonly name: string;
-  readonly color: string;
-  readonly valueText: string;
-  readonly shareText?: string;
-}
-
-interface InspectedPointData {
-  readonly title: string;
-  readonly badge?: {
-    readonly label: string;
-    readonly tone: 'today' | 'checkpoint' | 'deficit';
-  };
-  readonly note?: string;
-  readonly deficitWarning?: string;
-  readonly totalText?: string;
-  readonly rows: readonly InspectedPointRow[];
 }
 
 const SECONDARY_SERIES_PALETTE = [
@@ -107,6 +96,13 @@ const SECONDARY_SERIES_PALETTE = [
   '#c084fc',
   '#34d399',
 ] as const;
+
+const OPERATION_LINE_COLORS: Record<OperationKind, string> = {
+  buy: '#10b981',
+  sell: '#f59e0b',
+  transfer: '#06b6d4',
+  expense: '#f43f5e',
+};
 
 const FULL_ZOOM: ChartZoomWindow = { start: 0, end: 100 };
 
@@ -218,13 +214,16 @@ function buildSlicedTimestamps(
 
 function buildAssetColorMap(
   holdings: readonly PortfolioHolding[],
-  extraIds: readonly { readonly id: string; readonly category: PortfolioHolding['category'] }[],
+  extraIds: readonly {
+    readonly id: string;
+    readonly category: AssetCategoryId;
+  }[],
 ): ReadonlyMap<string, string> {
   const usedColors = new Set<string>();
   const map = new Map<string, string>();
   let fallbackCursor = 0;
 
-  const assign = (id: string, category: PortfolioHolding['category']) => {
+  const assign = (id: string, category: AssetCategoryId) => {
     if (map.has(id)) return;
     if (id === SALARY_CASH_ID) {
       map.set(id, '#64748b');
@@ -290,7 +289,11 @@ export function VariableWorkspaceView({
   // Candado: abierto (false) = arrastrar desplaza el gráfico; cerrado (true) = deslizar recorre puntos
   const [isPanLocked, setIsPanLocked] = useState(false);
 
-  const [inspectedAxisValue, setInspectedAxisValue] = useState<
+  // Previsualización (hover) + punto fijado al clicar (para interactuar con los 2 donuts sin que desaparezca)
+  const [hoveredAxisValue, setHoveredAxisValue] = useState<
+    number | string | null
+  >(null);
+  const [pinnedAxisValue, setPinnedAxisValue] = useState<
     number | string | null
   >(null);
   const [clearPointerToken, setClearPointerToken] = useState(0);
@@ -338,18 +341,30 @@ export function VariableWorkspaceView({
   const isAccumulated =
     chartMode === 'future' ? accumulateFuture : accumulatePast;
   const activeZoom = chartMode === 'future' ? futureZoom : pastZoom;
+  const activeAxisValue = pinnedAxisValue ?? hoveredAxisValue;
 
   const chartHeight = isDesktop
-    ? 245
+    ? 240
     : Math.max(105, Math.min(135, Math.round(viewportHeight * 0.18)));
 
   const dismissInspector = useCallback(() => {
-    setInspectedAxisValue(null);
+    setPinnedAxisValue(null);
+    setHoveredAxisValue(null);
     setClearPointerToken((t) => t + 1);
   }, []);
 
+  const handleAxisHover = useCallback((val: number | string | null) => {
+    setHoveredAxisValue(val);
+  }, []);
+
+  const handleAxisPin = useCallback((val: number | string) => {
+    setPinnedAxisValue(val);
+    setHoveredAxisValue(val);
+  }, []);
+
+  // Cierra el inspector fijado al clicar/tocar fuera del bloque del gráfico + donuts
   useEffect(() => {
-    if (inspectedAxisValue === null) return;
+    if (activeAxisValue === null) return;
 
     const handleOutsidePointerDown = (event: PointerEvent) => {
       const target = event.target as Node | null;
@@ -359,15 +374,23 @@ export function VariableWorkspaceView({
       dismissInspector();
     };
 
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        dismissInspector();
+      }
+    };
+
     document.addEventListener('pointerdown', handleOutsidePointerDown, true);
+    window.addEventListener('keydown', handleKeyDown);
     return () => {
       document.removeEventListener(
         'pointerdown',
         handleOutsidePointerDown,
         true,
       );
+      window.removeEventListener('keydown', handleKeyDown);
     };
-  }, [dismissInspector, inspectedAxisValue]);
+  }, [activeAxisValue, dismissInspector]);
 
   const handleSelectChartMode = useCallback(
     (mode: VariableChartMode) => {
@@ -393,7 +416,8 @@ export function VariableWorkspaceView({
       } else {
         setPastZoom(next);
       }
-      setInspectedAxisValue(null);
+      setPinnedAxisValue(null);
+      setHoveredAxisValue(null);
     },
     [chartMode],
   );
@@ -729,7 +753,7 @@ export function VariableWorkspaceView({
     return map;
   }, [simulatedProjection.timeline]);
 
-  // Datos recortados exactamente a la ventana de zoom visible (elimina desbordamiento SVG)
+  // Datos recortados exactamente a la ventana de zoom visible (elimina overflow SVG)
   const visibleFutureWindow = useMemo(() => {
     const { firstTs, spanMs } = futureTimeBounds;
     const winStartTs = firstTs + (futureZoom.start / 100) * spanMs;
@@ -756,6 +780,7 @@ export function VariableWorkspaceView({
       return {
         holdingId: curve.holdingId,
         name: curve.name,
+        category: curve.category,
         color,
         isHistoricalClosed: Boolean(curve.isHistoricalClosed),
         values,
@@ -827,6 +852,7 @@ export function VariableWorkspaceView({
     const stackedSeries = pastStackedProjection.assetSeries.map((curve) => ({
       holdingId: curve.holdingId,
       name: curve.name,
+      category: curve.category,
       color:
         holdingColors.get(curve.holdingId) ??
         CATEGORY_METADATA[curve.category].color,
@@ -851,6 +877,7 @@ export function VariableWorkspaceView({
         return {
           holdingId: item.holding.id,
           name: item.holding.name,
+          category: item.holding.category,
           color:
             holdingColors.get(item.holding.id) ??
             CATEGORY_METADATA[item.holding.category].color,
@@ -910,12 +937,12 @@ export function VariableWorkspaceView({
     yearRange.startYear,
   ]);
 
-  // Datos estructurados del punto inspeccionado (con % sobre activos seleccionados + aviso rojo de déficit)
+  // Datos estructurados del punto inspeccionado (incluye categoría + importe EUR para ambos donuts)
   const inspectedPoint = useMemo<InspectedPointData | null>(() => {
-    if (inspectedAxisValue === null) return null;
+    if (activeAxisValue === null) return null;
 
     if (chartMode === 'future') {
-      const targetTs = Number(inspectedAxisValue);
+      const targetTs = Number(activeAxisValue);
       if (
         !Number.isFinite(targetTs) ||
         visibleFutureWindow.timestamps.length === 0
@@ -941,14 +968,16 @@ export function VariableWorkspaceView({
       const showDay = Boolean(meta && !meta.isFuture) || visibleDays < 1100;
       const totalVal = visibleFutureWindow.totalValues[bestIdx] ?? 0;
 
-      const rows: InspectedPointRow[] = [...visibleFutureWindow.series]
+      const rows: InspectorAssetSlice[] = [...visibleFutureWindow.series]
         .reverse()
         .map((s) => {
           const val = s.values[bestIdx] ?? 0;
           return {
             id: s.holdingId,
             name: s.name,
+            category: s.category,
             color: s.color,
+            valueEur: val,
             valueText: formatEur(val, privacyMode),
             shareText: formatInspectorSharePct(val, totalVal),
           };
@@ -970,17 +999,18 @@ export function VariableWorkspaceView({
               : undefined,
         note: meta?.note,
         deficitWarning,
+        totalEur: totalVal,
         totalText: formatEur(totalVal, privacyMode),
         rows,
       };
     }
 
     let idx = -1;
-    if (typeof inspectedAxisValue === 'number') {
-      idx = Math.round(inspectedAxisValue);
+    if (typeof activeAxisValue === 'number') {
+      idx = Math.round(activeAxisValue);
     } else {
       idx = visiblePastWindow.years.findIndex(
-        (y) => String(y) === inspectedAxisValue,
+        (y) => String(y) === activeAxisValue,
       );
     }
 
@@ -989,14 +1019,16 @@ export function VariableWorkspaceView({
     const pastTotalEur = visiblePastWindow.totalValues[idx] ?? 0;
 
     if (isAccumulated) {
-      const rows: InspectedPointRow[] = [...visiblePastWindow.stackedSeries]
+      const rows: InspectorAssetSlice[] = [...visiblePastWindow.stackedSeries]
         .reverse()
         .map((s) => {
           const val = s.values[idx] ?? 0;
           return {
             id: s.holdingId,
             name: s.name,
+            category: s.category,
             color: s.color,
+            valueEur: val,
             valueText: formatEur(val, privacyMode),
             shareText: formatInspectorSharePct(val, pastTotalEur),
           };
@@ -1004,6 +1036,7 @@ export function VariableWorkspaceView({
 
       return {
         title: `Año ${year}`,
+        totalEur: pastTotalEur,
         totalText: formatEur(pastTotalEur, privacyMode),
         rows,
       };
@@ -1014,34 +1047,34 @@ export function VariableWorkspaceView({
       pastEurByHoldingId.set(s.holdingId, s.values[idx] ?? 0);
     }
 
-    const rows: InspectedPointRow[] = visiblePastWindow.base100Series
+    const rows: InspectorAssetSlice[] = visiblePastWindow.base100Series
       .map((s) => {
         const val = s.values[idx];
-        const eurVal = pastEurByHoldingId.get(s.holdingId);
+        const eurVal = pastEurByHoldingId.get(s.holdingId) ?? 0;
         return {
           id: s.holdingId,
           name: s.name,
+          category: s.category,
           color: s.color,
           raw: val,
+          valueEur: eurVal,
           valueText:
             typeof val === 'number'
               ? `${val.toLocaleString('es-ES', { maximumFractionDigits: 1 })} (Base 100)`
               : '—',
-          shareText:
-            eurVal !== undefined
-              ? formatInspectorSharePct(eurVal, pastTotalEur)
-              : undefined,
+          shareText: formatInspectorSharePct(eurVal, pastTotalEur),
         };
       })
       .sort((a, b) => (b.raw ?? -Infinity) - (a.raw ?? -Infinity));
 
     return {
       title: `Año ${year} · Base 100`,
+      totalEur: pastTotalEur,
       rows,
     };
   }, [
+    activeAxisValue,
     chartMode,
-    inspectedAxisValue,
     isAccumulated,
     privacyMode,
     timelineMetaByTs,
@@ -1049,6 +1082,7 @@ export function VariableWorkspaceView({
     visiblePastWindow,
   ]);
 
+  // Opciones de ECharts con líneas verticales en Hoy + en cada Operación Futura + marcador si está fijado
   const chartOption = useMemo<EChartsOption>((): EChartsOption => {
     const textSecondary = isDark ? '#94a3b8' : '#475569';
     const gridLine = isDark
@@ -1102,42 +1136,164 @@ export function VariableWorkspaceView({
       }
       const dynamicYMax = niceAxisMax(visibleMaxEur);
 
+      const windowSpanMs = Math.max(1, winEndTs - winStartTs);
+      const markLineEntries: Array<{
+        xAxis: number;
+        lineStyle: {
+          type: 'dashed' | 'solid';
+          color: string;
+          width: number;
+          opacity?: number;
+        };
+        label: {
+          show: boolean;
+          formatter: string;
+          position: 'insideEndTop';
+          rotate: number;
+          distance: number;
+          offset?: [number, number];
+          align: 'left' | 'right' | 'center';
+          color: string;
+          fontSize: number;
+          fontWeight: number;
+        };
+      }> = [];
+
+      // 1. Raya vertical en HOY
       const todayVisible =
         simulatedProjection.todayTimestampMs >= winStartTs - 1000 &&
         simulatedProjection.todayTimestampMs <= winEndTs + 1000;
-      const todayRatio =
-        winEndTs > winStartTs
-          ? (simulatedProjection.todayTimestampMs - winStartTs) /
-            (winEndTs - winStartTs)
-          : 0;
-
-      const todayMarkLine = todayVisible
-        ? {
-            silent: true,
-            symbol: ['none', 'none'] as [string, string],
-            lineStyle: {
-              type: 'dashed' as const,
-              color: todayAccentColor,
-              width: 1.5,
-            },
-            label: {
-              show: true,
-              formatter: 'Hoy',
-              position: 'insideEndTop' as const,
-              rotate: 0,
-              distance: 4,
-              align: (todayRatio < 0.15
+      if (todayVisible) {
+        const todayRatio =
+          (simulatedProjection.todayTimestampMs - winStartTs) / windowSpanMs;
+        markLineEntries.push({
+          xAxis: simulatedProjection.todayTimestampMs,
+          lineStyle: {
+            type: 'dashed',
+            color: todayAccentColor,
+            width: 1.6,
+          },
+          label: {
+            show: true,
+            formatter: 'Hoy',
+            position: 'insideEndTop',
+            rotate: 0,
+            distance: 4,
+            align:
+              todayRatio < 0.15
                 ? 'left'
                 : todayRatio > 0.85
                   ? 'right'
-                  : 'center') as 'left' | 'right' | 'center',
-              color: todayAccentColor,
-              fontSize: 10,
-              fontWeight: 700,
+                  : 'center',
+            color: todayAccentColor,
+            fontSize: 10,
+            fontWeight: 700,
+          },
+        });
+      }
+
+      // 2. Raya vertical en el inicio de CADA operación futura (coloreada por tipo y con etiquetas escalonadas)
+      const futureOpMarkers = simulationPlan.operations
+        .map((op) => {
+          const resolved = simulatedProjection.resolvedOperations[op.id];
+          if (!resolved) return null;
+          const ts = dateKeyToUtcNoonMs(resolved.startDate);
+          if (ts <= simulatedProjection.todayTimestampMs + 1000) return null;
+          if (ts < winStartTs - 1000 || ts > winEndTs + 1000) return null;
+
+          const color =
+            op.kind === 'sell'
+              ? (simulatedProjection.saleMetricsByOpId[op.id]?.rateStyle
+                  .rgbColor ?? OPERATION_LINE_COLORS.sell)
+              : OPERATION_LINE_COLORS[op.kind];
+
+          return { op, ts, color };
+        })
+        .filter(
+          (
+            item,
+          ): item is {
+            op: (typeof simulationPlan.operations)[number];
+            ts: number;
+            color: string;
+          } => item !== null,
+        )
+        .sort((a, b) => a.ts - b.ts);
+
+      let prevMarkerRatio = -1;
+      let labelTier = 0;
+
+      for (const marker of futureOpMarkers) {
+        const ratio = (marker.ts - winStartTs) / windowSpanMs;
+        if (prevMarkerRatio >= 0 && ratio - prevMarkerRatio < 0.13) {
+          labelTier = (labelTier + 1) % 3;
+        } else {
+          labelTier = 0;
+        }
+        prevMarkerRatio = ratio;
+
+        markLineEntries.push({
+          xAxis: marker.ts,
+          lineStyle: {
+            type: 'dashed',
+            color: marker.color,
+            width: 1.25,
+            opacity: 0.78,
+          },
+          label: {
+            show: isDesktop || futureOpMarkers.length <= 4,
+            formatter: truncateName(marker.op.name, isDesktop ? 15 : 10),
+            position: 'insideEndTop',
+            rotate: 0,
+            distance: 4,
+            offset: [0, labelTier * 14],
+            align: ratio < 0.14 ? 'left' : ratio > 0.86 ? 'right' : 'center',
+            color: marker.color,
+            fontSize: 9,
+            fontWeight: 700,
+          },
+        });
+      }
+
+      // 3. Línea de referencia fija cuando el usuario ha clicado un punto en PC/móvil
+      if (pinnedAxisValue !== null) {
+        const pinnedTs = Number(pinnedAxisValue);
+        if (
+          Number.isFinite(pinnedTs) &&
+          pinnedTs >= winStartTs - 1000 &&
+          pinnedTs <= winEndTs + 1000
+        ) {
+          markLineEntries.push({
+            xAxis: pinnedTs,
+            lineStyle: {
+              type: 'solid',
+              color: isDark ? '#818cf8' : '#4f46e5',
+              width: 1.8,
+              opacity: 0.9,
             },
-            data: [{ xAxis: simulatedProjection.todayTimestampMs }],
-          }
-        : undefined;
+            label: {
+              show: false,
+              formatter: '',
+              position: 'insideEndTop',
+              rotate: 0,
+              distance: 0,
+              align: 'center',
+              color: '#818cf8',
+              fontSize: 9,
+              fontWeight: 600,
+            },
+          });
+        }
+      }
+
+      const combinedMarkLine =
+        markLineEntries.length > 0
+          ? {
+              silent: true,
+              symbol: ['none', 'none'] as [string, string],
+              data: markLineEntries,
+            }
+          : undefined;
 
       const deficitMarkArea =
         deficitRanges.length > 0
@@ -1212,7 +1368,7 @@ export function VariableWorkspaceView({
           },
           itemStyle: { color: totalLineColor },
           emphasis: { disabled: true },
-          ...(todayMarkLine ? { markLine: todayMarkLine } : {}),
+          ...(combinedMarkLine ? { markLine: combinedMarkLine } : {}),
           ...(deficitMarkArea ? { markArea: deficitMarkArea } : {}),
           data: totalData,
         };
@@ -1268,7 +1424,7 @@ export function VariableWorkspaceView({
         lineStyle: { width: 2.2, color: s.color },
         itemStyle: { color: s.color },
         emphasis: { disabled: true },
-        ...(idx === 0 && todayMarkLine ? { markLine: todayMarkLine } : {}),
+        ...(idx === 0 && combinedMarkLine ? { markLine: combinedMarkLine } : {}),
         ...(idx === 0 && deficitMarkArea ? { markArea: deficitMarkArea } : {}),
         data: s.points,
       }));
@@ -1315,8 +1471,34 @@ export function VariableWorkspaceView({
       return option;
     }
 
+    // MODO HISTÓRICO MERCADO
     const { years, stackedSeries, totalValues, base100Series } =
       visiblePastWindow;
+
+    const pinnedPastYearLabel =
+      pinnedAxisValue !== null
+        ? typeof pinnedAxisValue === 'number'
+          ? years[Math.round(pinnedAxisValue)] !== undefined
+            ? String(years[Math.round(pinnedAxisValue)])
+            : null
+          : years.includes(Number(pinnedAxisValue))
+            ? String(pinnedAxisValue)
+            : null
+        : null;
+
+    const pinnedPastMarkLine = pinnedPastYearLabel
+      ? {
+          silent: true,
+          symbol: ['none', 'none'] as [string, string],
+          lineStyle: {
+            type: 'solid' as const,
+            color: isDark ? '#818cf8' : '#4f46e5',
+            width: 1.8,
+          },
+          label: { show: false },
+          data: [{ xAxis: pinnedPastYearLabel }],
+        }
+      : undefined;
 
     if (isAccumulated) {
       const areaSeries = stackedSeries.map((s) => ({
@@ -1352,6 +1534,7 @@ export function VariableWorkspaceView({
         },
         itemStyle: { color: totalLineColor },
         emphasis: { disabled: true },
+        ...(pinnedPastMarkLine ? { markLine: pinnedPastMarkLine } : {}),
         data: [...totalValues],
       };
 
@@ -1396,7 +1579,7 @@ export function VariableWorkspaceView({
       return option;
     }
 
-    const lineSeries = base100Series.map((s) => ({
+    const lineSeries = base100Series.map((s, idx) => ({
       name: truncateName(s.name, isDesktop ? 24 : 18),
       type: 'line' as const,
       smooth: 0.2,
@@ -1406,6 +1589,9 @@ export function VariableWorkspaceView({
       lineStyle: { width: 2.2, color: s.color },
       itemStyle: { color: s.color },
       emphasis: { disabled: true },
+      ...(idx === 0 && pinnedPastMarkLine
+        ? { markLine: pinnedPastMarkLine }
+        : {}),
       data: [...s.values],
     }));
 
@@ -1452,8 +1638,12 @@ export function VariableWorkspaceView({
     isAccumulated,
     isDark,
     isDesktop,
+    pinnedAxisValue,
     privacyMode,
+    simulatedProjection.resolvedOperations,
+    simulatedProjection.saleMetricsByOpId,
     simulatedProjection.todayTimestampMs,
+    simulationPlan.operations,
     timelineMetaByTs,
     visibleFutureWindow,
     visiblePastWindow,
@@ -1534,15 +1724,24 @@ export function VariableWorkspaceView({
     </div>
   );
 
+  // En PC (scroll independiente por columna), sticky se ancla al tope del panel derecho (0px);
+  // en móvil (scroll global de página), sticky se ancla debajo de la cabecera fija global.
+  const chartStickyTop = isDesktop
+    ? '0px'
+    : 'var(--sticky-header-height, 0px)';
+  const assetBannerStickyTop = isDesktop
+    ? `${Math.max(0, stickyChartHeight - 1)}px`
+    : `calc(var(--sticky-header-height, 0px) + ${Math.max(0, stickyChartHeight - 1)}px)`;
+
   return (
     <section
       aria-label="Espacio de trabajo del Gráfico Variable"
-      className="space-y-3 sm:space-y-4"
+      className="space-y-3 sm:space-y-3.5"
     >
       {/* Cabecera de sección + accesos rápidos en móvil */}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
-          <h2 className="text-sm font-semibold tracking-tight text-slate-900 sm:text-lg dark:text-white">
+          <h2 className="text-sm font-semibold tracking-tight text-slate-900 sm:text-base dark:text-white">
             Gráfico Variable · Simulador Completo (EUR)
           </h2>
           <p className="hidden text-xs text-slate-500 sm:block dark:text-slate-400">
@@ -1571,20 +1770,43 @@ export function VariableWorkspaceView({
         </div>
       </div>
 
-      {/* Layout 3 zonas:
-          - PC (lg+): Izquierda (4 cols) = Checkpoints -> Sueldo y Gastos -> Operaciones | Derecha (8 cols) = Gráfica sticky + Controles + Slider + Lista
-          - Móvil (<lg): Gráfica sticky -> Controles -> Slider -> Lista -> Checkpoints -> Sueldo y Gastos -> Operaciones */}
+      {/* Layout 2 columnas con SCROLL INDEPENDIENTE en PC (lg+):
+          - Izquierda (4 cols): Checkpoints -> Sueldo y Gastos -> Operaciones (scroll propio)
+          - Derecha (8 cols): Gráfica sticky + Controles + Slider + Lista de activos (scroll propio)
+          - Móvil (<lg): flujo vertical único con gráfica fija arriba */}
       <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-12">
-        {/* Columna izquierda en PC */}
-        <div className="hidden lg:col-span-4 lg:block">{leftStackPanels}</div>
+        {/* Columna izquierda en PC con scroll independiente */}
+        <div
+          style={
+            isDesktop
+              ? {
+                  height:
+                    'calc(100dvh - var(--sticky-header-height, 120px) - 5.25rem)',
+                }
+              : undefined
+          }
+          className="hidden lg:col-span-4 lg:block lg:overflow-y-auto lg:overscroll-contain lg:pr-1.5 lg:pb-6"
+        >
+          {leftStackPanels}
+        </div>
 
-        {/* Columna derecha en PC / Flujo principal en móvil */}
-        <div className="space-y-3 sm:space-y-4 lg:col-span-8">
-          {/* ZONA PRINCIPAL: GRÁFICA FIJA ARRIBA + INSPECTOR EXTERNO DEBAJO */}
+        {/* Columna derecha en PC (scroll independiente) / Flujo principal en móvil */}
+        <div
+          style={
+            isDesktop
+              ? {
+                  height:
+                    'calc(100dvh - var(--sticky-header-height, 120px) - 5.25rem)',
+                }
+              : undefined
+          }
+          className="space-y-3 sm:space-y-4 lg:col-span-8 lg:overflow-y-auto lg:overscroll-contain lg:pr-1.5 lg:pb-6"
+        >
+          {/* ZONA PRINCIPAL: GRÁFICA FIJA ARRIBA + INSPECTOR EXTERNO CON 2 DONUTS */}
           <div
             ref={chartStickyWrapperRef}
-            style={{ top: 'var(--sticky-header-height, 0px)' }}
-            className="sticky z-20 -mx-1 -mt-1 bg-slate-50 px-1 pt-1 pb-1.5 sm:pb-2 dark:bg-slate-950"
+            style={{ top: chartStickyTop }}
+            className="sticky z-20 bg-slate-50 pb-1.5 max-lg:-mx-1 max-lg:-mt-1 max-lg:px-1 max-lg:pt-1 sm:pb-2 dark:bg-slate-950"
           >
             <div
               ref={chartCardRef}
@@ -1687,7 +1909,7 @@ export function VariableWorkspaceView({
               <p className="mb-1.5 hidden text-[11px] text-slate-500 sm:block dark:text-slate-400">
                 {chartMode === 'future'
                   ? isAccumulated
-                    ? `${simulatedProjection.pastCheckpointsCount > 0 ? `${simulatedProjection.pastCheckpointsCount} checkpoints → ` : ''}Hoy → ${futureStartYear + effectiveHorizonYears} · ${simulationPlan.operations.length} operaciones`
+                    ? `${simulatedProjection.pastCheckpointsCount > 0 ? `${simulatedProjection.pastCheckpointsCount} checkpoints → ` : ''}Hoy → ${futureStartYear + effectiveHorizonYears} · ${simulationPlan.operations.length} operaciones (clic para fijar y ver ruedas)`
                     : `Evolución individual en EUR (${simulatedProjection.pastCheckpointsCount > 0 ? 'checkpoints → ' : ''}Hoy → ${futureStartYear + effectiveHorizonYears})`
                   : isAccumulated
                     ? `Simulación acumulada en EUR sobre tu capital actual (${yearRange.startYear}–${yearRange.endYear})`
@@ -1764,7 +1986,8 @@ export function VariableWorkspaceView({
                     zoomWindow={activeZoom}
                     minZoomSpan={chartMode === 'future' ? 0.05 : 8}
                     onZoomChange={handleActiveZoomChange}
-                    onAxisPointChange={setInspectedAxisValue}
+                    onAxisPointChange={handleAxisHover}
+                    onAxisPointPin={handleAxisPin}
                     clearPointerToken={clearPointerToken}
                   />
 
@@ -1780,92 +2003,16 @@ export function VariableWorkspaceView({
                 </>
               )}
 
-              {/* INSPECTOR EXTERNO (con valor + % sobre activos seleccionados + alerta de déficit) */}
+              {/* INSPECTOR EXTERNO PERSISTENTE CON LAS 2 RUEDAS DE DONUT INTERACTIVAS */}
               {inspectedPoint && (
-                <div
-                  role="status"
-                  aria-live="polite"
-                  className="absolute top-full right-0 left-0 z-30 mt-1.5 rounded-xl border border-indigo-500/35 bg-white/98 p-2.5 shadow-xl backdrop-blur-md sm:p-3 dark:border-slate-700 dark:bg-slate-900/98"
-                >
-                  <div className="flex items-center justify-between gap-2 border-b border-slate-100 pb-1.5 dark:border-slate-800">
-                    <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-                      <span className="tabular-nums-pro text-xs font-bold text-slate-900 dark:text-white">
-                        {inspectedPoint.title}
-                      </span>
-                      {inspectedPoint.badge && (
-                        <span
-                          className={`rounded-full px-1.5 py-0 text-[9px] font-bold ${
-                            inspectedPoint.badge.tone === 'deficit'
-                              ? 'bg-rose-500/20 text-rose-600 dark:text-rose-300'
-                              : inspectedPoint.badge.tone === 'today'
-                                ? 'bg-indigo-500/15 text-indigo-600 dark:text-indigo-300'
-                                : 'bg-cyan-500/15 text-cyan-700 dark:text-cyan-300'
-                          }`}
-                        >
-                          {inspectedPoint.badge.label}
-                        </span>
-                      )}
-                      {inspectedPoint.note && (
-                        <span className="truncate text-[10px] text-slate-500 dark:text-slate-400">
-                          · {inspectedPoint.note}
-                        </span>
-                      )}
-                    </div>
-
-                    <div className="flex shrink-0 items-center gap-2">
-                      {inspectedPoint.totalText && (
-                        <span className="tabular-nums-pro text-xs font-bold text-indigo-600 dark:text-cyan-300">
-                          Total: {inspectedPoint.totalText}
-                        </span>
-                      )}
-                      <button
-                        type="button"
-                        onClick={dismissInspector}
-                        aria-label="Cerrar detalle del punto"
-                        className="rounded-md p-0.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200"
-                      >
-                        <X className="h-3.5 w-3.5" />
-                      </button>
-                    </div>
-                  </div>
-
-                  {inspectedPoint.deficitWarning && (
-                    <div className="mt-1.5 flex items-center gap-1.5 rounded-lg bg-rose-500/12 px-2 py-1 text-[10px] font-semibold text-rose-700 dark:text-rose-300">
-                      <AlertTriangle className="h-3 w-3 shrink-0 text-rose-500" />
-                      <span>{inspectedPoint.deficitWarning}</span>
-                    </div>
-                  )}
-
-                  <div className="mt-1.5 grid max-h-32 grid-cols-1 gap-x-4 gap-y-1 overflow-y-auto sm:grid-cols-2 lg:grid-cols-3">
-                    {inspectedPoint.rows.map((row) => (
-                      <div
-                        key={row.id}
-                        className="flex items-center justify-between gap-2 text-[11px]"
-                      >
-                        <span className="flex min-w-0 items-center gap-1.5 text-slate-600 dark:text-slate-300">
-                          <span
-                            className="h-2 w-2 shrink-0 rounded-full"
-                            style={{ backgroundColor: row.color }}
-                          />
-                          <span className="truncate">{row.name}</span>
-                        </span>
-                        <div className="flex shrink-0 items-center gap-1.5">
-                          <span className="tabular-nums-pro font-semibold text-slate-900 dark:text-slate-100">
-                            {row.valueText}
-                          </span>
-                          {row.shareText && (
-                            <span
-                              title="Peso sobre el total de activos seleccionados en este punto"
-                              className="tabular-nums-pro rounded bg-slate-100 px-1.5 py-0 text-[10px] font-medium text-slate-600 dark:bg-slate-800 dark:text-slate-300"
-                            >
-                              {row.shareText}
-                            </span>
-                          )}
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                </div>
+                <TimelinePointInspector
+                  data={inspectedPoint}
+                  isPinned={pinnedAxisValue !== null}
+                  isDark={isDark}
+                  isDesktop={isDesktop}
+                  privacyMode={privacyMode}
+                  onClose={dismissInspector}
+                />
               )}
             </div>
           </div>
@@ -1897,9 +2044,7 @@ export function VariableWorkspaceView({
           {/* ZONA INFERIOR: LISTA DE ACTIVOS CON BANNER CONGELADO */}
           <div>
             <div
-              style={{
-                top: `calc(var(--sticky-header-height, 0px) + ${Math.max(0, stickyChartHeight - 1)}px)`,
-              }}
+              style={{ top: assetBannerStickyTop }}
               className="sticky z-10 bg-slate-50 dark:bg-slate-950"
             >
               <div className="flex flex-col gap-1.5 rounded-t-2xl border border-slate-200/90 bg-white px-3 py-2 shadow-xs sm:flex-row sm:flex-wrap sm:items-center sm:justify-between sm:gap-2 sm:px-4 sm:py-3 dark:border-slate-800/90 dark:bg-slate-900">
@@ -2142,7 +2287,11 @@ export function VariableWorkspaceView({
                         </div>
                         <p className="mt-0.5 truncate text-[11px] text-slate-500 dark:text-slate-400">
                           Bolsa de efectivo del sueldo no desviado ni invertido
-                          ({formatEur(simulatedProjection.monthlyInvertibleTodayEur, privacyMode)}
+                          (
+                          {formatEur(
+                            simulatedProjection.monthlyInvertibleTodayEur,
+                            privacyMode,
+                          )}
                           /mes invertible)
                         </p>
                       </div>
@@ -2152,7 +2301,7 @@ export function VariableWorkspaceView({
                       <div className="tabular-nums-pro text-sm font-bold text-slate-600 sm:text-base dark:text-slate-300">
                         {applyInflation
                           ? formatSignedPct(
-                              ((1 / (1 + inflationRatePct / 100)) - 1) * 100,
+                              (1 / (1 + inflationRatePct / 100) - 1) * 100,
                             )
                           : '0,00%'}
                       </div>

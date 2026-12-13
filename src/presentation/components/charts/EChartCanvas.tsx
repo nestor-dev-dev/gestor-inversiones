@@ -22,8 +22,10 @@ interface EChartCanvasProps {
   readonly zoomWindow?: ChartZoomWindow;
   readonly minZoomSpan?: number;
   readonly onZoomChange?: (next: ChartZoomWindow) => void;
-  /** Notifica el valor del eje X del punto actualmente inspeccionado (o null al salir/cerrar) */
+  /** Notifica el valor del eje X del punto actualmente inspeccionado (hover/touch) */
   readonly onAxisPointChange?: (axisValue: number | string | null) => void;
+  /** Notifica cuando el usuario hace clic (sin arrastrar) para fijar el punto en el inspector */
+  readonly onAxisPointPin?: (axisValue: number | string) => void;
   /** Incrementar para ocultar programáticamente el puntero/crosshair (ej. clic fuera) */
   readonly clearPointerToken?: number;
 }
@@ -131,13 +133,6 @@ function shiftZoomWindow(
   return clampZoomWindow(nextStart, nextEnd, minSpan);
 }
 
-/**
- * Wrapper desacoplado de Apache ECharts:
- * - Gestiona ciclo de vida (init/dispose) y ResizeObserver sin fugas de memoria.
- * - Soporta zoom/pan universal (Ctrl+rueda en captura, Ctrl +/-/0, pinch 2 dedos, arrastre 1 dedo/ratón).
- * - Soporta modo Candado (isPanLocked) para recorrer puntos con 1 dedo sin mover el zoom.
- * - Emite el punto inspeccionado (onAxisPointChange) para renderizar un panel externo sin tapar el gráfico.
- */
 export function EChartCanvas({
   option,
   className = '',
@@ -150,6 +145,7 @@ export function EChartCanvas({
   minZoomSpan = 0.25,
   onZoomChange,
   onAxisPointChange,
+  onAxisPointPin,
   clearPointerToken = 0,
 }: EChartCanvasProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -159,6 +155,7 @@ export function EChartCanvas({
   const blankClickHandlerRef = useRef(onBlankClick);
   const zoomChangeHandlerRef = useRef(onZoomChange);
   const axisPointHandlerRef = useRef(onAxisPointChange);
+  const axisPointPinHandlerRef = useRef(onAxisPointPin);
 
   const enableZoomRef = useRef(enableZoomControls);
   const isPanLockedRef = useRef(isPanLocked);
@@ -166,6 +163,7 @@ export function EChartCanvas({
   const zoomRef = useRef<ChartZoomWindow>(zoomWindow ?? { start: 0, end: 100 });
   const lastTouchTimeRef = useRef(0);
   const lastReportedAxisValRef = useRef<number | string | null>(null);
+  const lastMouseDraggedRef = useRef(false);
 
   useEffect(() => {
     clickHandlerRef.current = onElementClick;
@@ -182,6 +180,10 @@ export function EChartCanvas({
   useEffect(() => {
     axisPointHandlerRef.current = onAxisPointChange;
   }, [onAxisPointChange]);
+
+  useEffect(() => {
+    axisPointPinHandlerRef.current = onAxisPointPin;
+  }, [onAxisPointPin]);
 
   useEffect(() => {
     enableZoomRef.current = enableZoomControls;
@@ -266,7 +268,6 @@ export function EChartCanvas({
     chart.on('updateAxisPointer', handleAxisPointer);
 
     const handleGlobalOut = () => {
-      // En táctil el punto permanece visible hasta tocar en otro sitio; en ratón desaparece al salir
       if (Date.now() - lastTouchTimeRef.current < 800) return;
       if (lastReportedAxisValRef.current !== null) {
         lastReportedAxisValRef.current = null;
@@ -321,13 +322,11 @@ export function EChartCanvas({
     }
   }, [clearPointerToken]);
 
-  // Gestos universales: Ctrl+rueda, Ctrl +/-/0, arrastre con ratón, pinch 2 dedos y 1 dedo (pan o scrub según candado)
   useEffect(() => {
     if (!enableZoomControls) return;
     const container = containerRef.current;
     if (!container) return;
 
-    // 1) Ctrl + rueda (capturado en window comprobando si el cursor está sobre el gráfico -> 100% inmune a bloqueo de ECharts/navegador)
     const handleWheel = (event: WheelEvent) => {
       if ((!event.ctrlKey && !event.metaKey) || event.altKey) return;
       const target = event.target as Node | null;
@@ -348,7 +347,6 @@ export function EChartCanvas({
 
       const anchor =
         rect.width > 0 ? (event.clientX - rect.left) / rect.width : 0.5;
-      // Rueda discreta de ratón vs pinch suave de trackpad
       const factor =
         Math.abs(delta) >= 40
           ? delta < 0
@@ -366,7 +364,6 @@ export function EChartCanvas({
       emitZoomChange(next);
     };
 
-    // 2) Atajos de teclado (Ctrl +, Ctrl -, Ctrl 0, flechas)
     const handleKeyDown = (event: KeyboardEvent) => {
       if (isTypingInField(document.activeElement)) return;
 
@@ -448,7 +445,6 @@ export function EChartCanvas({
       }
     };
 
-    // 3) Arrastre horizontal con ratón en PC (solo cuando el candado está abierto y hay zoom)
     let mouseDrag: {
       startX: number;
       initialWindow: ChartZoomWindow;
@@ -456,7 +452,9 @@ export function EChartCanvas({
     } | null = null;
 
     const handleMouseDown = (event: MouseEvent) => {
-      if (event.button !== 0 || isPanLockedRef.current) return;
+      if (event.button !== 0) return;
+      lastMouseDraggedRef.current = false;
+      if (isPanLockedRef.current) return;
       const span = zoomRef.current.end - zoomRef.current.start;
       if (span >= 99.5) return;
 
@@ -476,6 +474,7 @@ export function EChartCanvas({
       if (!mouseDrag.moved && Math.abs(dx) < 5) return;
 
       mouseDrag.moved = true;
+      lastMouseDraggedRef.current = true;
       hideAxisPointer(true);
       const span = mouseDrag.initialWindow.end - mouseDrag.initialWindow.start;
       const deltaPct = -(dx / rect.width) * span;
@@ -492,10 +491,20 @@ export function EChartCanvas({
       mouseDrag = null;
     };
 
-    // 4) Gestos táctiles en móvil:
-    //    - 2 dedos: siempre pinch-to-zoom sin abrir inspector
-    //    - 1 dedo con candado CERRADO (o sin zoom): recorrer puntos suavemente
-    //    - 1 dedo con candado ABIERTO y zoom activo: arrastrar para desplazar, o toque corto para inspeccionar ese punto
+    // Clic limpio en PC (sin haber arrastrado) -> fija el punto en el inspector para interactuar con los donuts
+    const handleContainerClick = (event: MouseEvent) => {
+      if (Date.now() - lastTouchTimeRef.current < 600) return;
+      if (lastMouseDraggedRef.current) {
+        lastMouseDraggedRef.current = false;
+        return;
+      }
+
+      inspectAtClientPoint(event.clientX, event.clientY);
+      if (lastReportedAxisValRef.current !== null) {
+        axisPointPinHandlerRef.current?.(lastReportedAxisValRef.current);
+      }
+    };
+
     let pinchState: {
       initialDist: number;
       initialMidX: number;
@@ -558,11 +567,12 @@ export function EChartCanvas({
           didDrag: false,
         };
 
-        // En modo candado cerrado o sin zoom, inspecciona inmediatamente al apoyar el dedo
         if (!shouldPan) {
           inspectAtClientPoint(t.clientX, t.clientY);
+          if (lastReportedAxisValRef.current !== null) {
+            axisPointPinHandlerRef.current?.(lastReportedAxisValRef.current);
+          }
         } else {
-          // Interceptamos para no disparar el inspector mientras decide si quiere hacer pan
           event.stopPropagation();
         }
       }
@@ -655,8 +665,10 @@ export function EChartCanvas({
               ),
             );
           } else {
-            // Modo candado cerrado o sin zoom: recorrer punto por punto suavemente
             inspectAtClientPoint(t.clientX, t.clientY);
+            if (lastReportedAxisValRef.current !== null) {
+              axisPointPinHandlerRef.current?.(lastReportedAxisValRef.current);
+            }
           }
         }
       }
@@ -676,9 +688,11 @@ export function EChartCanvas({
         event.changedTouches.length > 0 &&
         Date.now() >= suppressInspectUntil
       ) {
-        // Toque corto en modo pan -> inspecciona exactamente ese punto
         const t = event.changedTouches[0];
         inspectAtClientPoint(t.clientX, t.clientY);
+        if (lastReportedAxisValRef.current !== null) {
+          axisPointPinHandlerRef.current?.(lastReportedAxisValRef.current);
+        }
       }
 
       if (event.touches.length < 2) {
@@ -695,6 +709,7 @@ export function EChartCanvas({
     });
     window.addEventListener('keydown', handleKeyDown, true);
     container.addEventListener('mousedown', handleMouseDown);
+    container.addEventListener('click', handleContainerClick);
     window.addEventListener('mousemove', handleMouseMove);
     window.addEventListener('mouseup', handleMouseUp);
     container.addEventListener('touchstart', handleTouchStart, {
@@ -714,6 +729,7 @@ export function EChartCanvas({
       window.removeEventListener('wheel', handleWheel, { capture: true });
       window.removeEventListener('keydown', handleKeyDown, true);
       container.removeEventListener('mousedown', handleMouseDown);
+      container.removeEventListener('click', handleContainerClick);
       window.removeEventListener('mousemove', handleMouseMove);
       window.removeEventListener('mouseup', handleMouseUp);
       container.removeEventListener('touchstart', handleTouchStart, {
@@ -741,7 +757,7 @@ export function EChartCanvas({
       ? 'cursor-crosshair'
       : isZoomedNow
         ? 'cursor-grab active:cursor-grabbing'
-        : ''
+        : 'cursor-pointer'
     : '';
 
   return (

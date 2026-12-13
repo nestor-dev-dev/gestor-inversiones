@@ -1,0 +1,441 @@
+import { useMemo } from 'react';
+import type { EChartsOption } from 'echarts';
+import { AlertTriangle, Pin, X } from 'lucide-react';
+import {
+  CATEGORY_METADATA,
+  type AssetCategoryId,
+} from '../../../domain/models/asset';
+import {
+  formatCompactEur,
+  formatEur,
+  formatPercent,
+} from '../../utils/formatters';
+import { EChartCanvas } from '../charts/EChartCanvas';
+
+export interface InspectorAssetSlice {
+  readonly id: string;
+  readonly name: string;
+  readonly category: AssetCategoryId;
+  readonly color: string;
+  /** Importe real en EUR en ese instante temporal (usado para ambos donuts) */
+  readonly valueEur: number;
+  readonly valueText: string;
+  readonly shareText?: string;
+}
+
+export interface InspectedPointData {
+  readonly title: string;
+  readonly badge?: {
+    readonly label: string;
+    readonly tone: 'today' | 'checkpoint' | 'deficit';
+  };
+  readonly note?: string;
+  readonly deficitWarning?: string;
+  readonly totalEur: number;
+  readonly totalText?: string;
+  readonly rows: readonly InspectorAssetSlice[];
+}
+
+interface TimelinePointInspectorProps {
+  readonly data: InspectedPointData;
+  readonly isPinned: boolean;
+  readonly isDark: boolean;
+  readonly isDesktop: boolean;
+  readonly privacyMode: boolean;
+  readonly onClose: () => void;
+}
+
+export function TimelinePointInspector({
+  data,
+  isPinned,
+  isDark,
+  isDesktop,
+  privacyMode,
+  onClose,
+}: TimelinePointInspectorProps) {
+  // 1. Agregación por categoría (para la rueda "Distribución por Categoría")
+  const categoryBreakdown = useMemo(() => {
+    const totals = new Map<AssetCategoryId, number>();
+    for (const row of data.rows) {
+      if (row.valueEur <= 0) continue;
+      totals.set(row.category, (totals.get(row.category) ?? 0) + row.valueEur);
+    }
+
+    const total = [...totals.values()].reduce((s, v) => s + v, 0);
+    return [...totals.entries()]
+      .map(([category, amountEur]) => {
+        const meta = CATEGORY_METADATA[category];
+        return {
+          category,
+          label: meta.shortLabel,
+          color: meta.color,
+          amountEur,
+          pct: total > 0 ? (amountEur / total) * 100 : 0,
+        };
+      })
+      .sort((a, b) => b.amountEur - a.amountEur);
+  }, [data.rows]);
+
+  // 2. Agregación Inversión vs. Efectivo (para la segunda rueda)
+  const investVsCash = useMemo(() => {
+    let investedEur = 0;
+    let cashEur = 0;
+    for (const row of data.rows) {
+      if (row.valueEur <= 0) continue;
+      if (CATEGORY_METADATA[row.category].group === 'cash') {
+        cashEur += row.valueEur;
+      } else {
+        investedEur += row.valueEur;
+      }
+    }
+    const total = investedEur + cashEur;
+    return {
+      investedEur,
+      cashEur,
+      total,
+      investedPct: total > 0 ? (investedEur / total) * 100 : 0,
+      cashPct: total > 0 ? (cashEur / total) * 100 : 0,
+    };
+  }, [data.rows]);
+
+  // Opciones ECharts para el Donut 1: Distribución por Categoría
+  const categoryDonutOption = useMemo<EChartsOption>(() => {
+    const textPrimary = isDark ? '#f8fafc' : '#0f172a';
+    const textSecondary = isDark ? '#94a3b8' : '#475569';
+    const surfaceBg = isDark ? '#0f172a' : '#ffffff';
+    const borderCol = isDark ? '#1e293b' : '#e2e8f0';
+
+    return {
+      backgroundColor: 'transparent',
+      animation: false,
+      tooltip: {
+        trigger: 'item',
+        confine: true,
+        backgroundColor: surfaceBg,
+        borderColor: borderCol,
+        borderWidth: 1,
+        textStyle: { color: textPrimary, fontSize: 11 },
+        formatter: (raw: unknown) => {
+          const p = raw as { name?: string; value?: number; percent?: number };
+          return `
+            <div style="font-family:JetBrains Mono,monospace;font-size:11px;">
+              <strong>${p.name ?? ''}</strong><br/>
+              ${formatEur(Number(p.value ?? 0), privacyMode)} (${(p.percent ?? 0).toLocaleString('es-ES', { maximumFractionDigits: 1 })}%)
+            </div>
+          `;
+        },
+      },
+      title: {
+        text: formatCompactEur(investVsCash.total, privacyMode),
+        subtext: 'PATRIMONIO',
+        left: 'center',
+        top: '39%',
+        itemGap: 2,
+        textStyle: {
+          fontSize: 13,
+          fontWeight: 700,
+          color: textPrimary,
+          fontFamily: 'JetBrains Mono, monospace',
+        },
+        subtextStyle: {
+          fontSize: 8,
+          fontWeight: 600,
+          color: textSecondary,
+        },
+      },
+      series: [
+        {
+          name: 'Categorías',
+          type: 'pie',
+          radius: ['58%', '84%'],
+          center: ['50%', '50%'],
+          padAngle: categoryBreakdown.length > 1 ? 2 : 0,
+          itemStyle: {
+            borderRadius: 5,
+            borderColor: surfaceBg,
+            borderWidth: 1.5,
+          },
+          label: { show: false },
+          emphasis: { scale: true, scaleSize: 4 },
+          data: categoryBreakdown.map((item) => ({
+            name: item.label,
+            value: item.amountEur,
+            itemStyle: { color: item.color },
+          })),
+        },
+      ],
+    };
+  }, [categoryBreakdown, investVsCash.total, isDark, privacyMode]);
+
+  // Opciones ECharts para el Donut 2: Inversión vs. Efectivo
+  const investVsCashDonutOption = useMemo<EChartsOption>(() => {
+    const textPrimary = isDark ? '#f8fafc' : '#0f172a';
+    const textSecondary = isDark ? '#94a3b8' : '#475569';
+    const surfaceBg = isDark ? '#0f172a' : '#ffffff';
+    const borderCol = isDark ? '#1e293b' : '#e2e8f0';
+
+    const slices: Array<{
+      name: string;
+      value: number;
+      itemStyle: { color: string };
+    }> = [];
+    if (investVsCash.investedEur > 0) {
+      slices.push({
+        name: 'Inversión',
+        value: investVsCash.investedEur,
+        itemStyle: { color: '#8b5cf6' },
+      });
+    }
+    if (investVsCash.cashEur > 0) {
+      slices.push({
+        name: 'Efectivo',
+        value: investVsCash.cashEur,
+        itemStyle: { color: '#10b981' },
+      });
+    }
+
+    return {
+      backgroundColor: 'transparent',
+      animation: false,
+      tooltip: {
+        trigger: 'item',
+        confine: true,
+        backgroundColor: surfaceBg,
+        borderColor: borderCol,
+        borderWidth: 1,
+        textStyle: { color: textPrimary, fontSize: 11 },
+        formatter: (raw: unknown) => {
+          const p = raw as { name?: string; value?: number; percent?: number };
+          return `
+            <div style="font-family:JetBrains Mono,monospace;font-size:11px;">
+              <strong>${p.name ?? ''}</strong><br/>
+              ${formatEur(Number(p.value ?? 0), privacyMode)} (${(p.percent ?? 0).toLocaleString('es-ES', { maximumFractionDigits: 1 })}%)
+            </div>
+          `;
+        },
+      },
+      title: {
+        text: formatPercent(investVsCash.investedPct, 1),
+        subtext: 'INVERTIDO',
+        left: 'center',
+        top: '39%',
+        itemGap: 2,
+        textStyle: {
+          fontSize: 14,
+          fontWeight: 700,
+          color: textPrimary,
+          fontFamily: 'JetBrains Mono, monospace',
+        },
+        subtextStyle: {
+          fontSize: 8,
+          fontWeight: 600,
+          color: textSecondary,
+        },
+      },
+      series: [
+        {
+          name: 'Inversión vs Efectivo',
+          type: 'pie',
+          radius: ['58%', '84%'],
+          center: ['50%', '50%'],
+          padAngle: slices.length > 1 ? 2 : 0,
+          itemStyle: {
+            borderRadius: 5,
+            borderColor: surfaceBg,
+            borderWidth: 1.5,
+          },
+          label: { show: false },
+          emphasis: { scale: true, scaleSize: 4 },
+          data: slices,
+        },
+      ],
+    };
+  }, [investVsCash, isDark, privacyMode]);
+
+  const hasPositiveTotal = investVsCash.total > 0;
+
+  return (
+    <div
+      role="status"
+      aria-live="polite"
+      className="absolute top-full right-0 left-0 z-30 mt-1.5 overflow-hidden rounded-2xl border border-indigo-500/40 bg-white/98 shadow-2xl backdrop-blur-md dark:border-slate-700 dark:bg-slate-900/98"
+    >
+      {/* Cabecera fija del inspector */}
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 bg-slate-50/70 px-3 py-2 dark:border-slate-800 dark:bg-slate-950/60">
+        <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+          <span className="tabular-nums-pro text-xs font-bold text-slate-900 dark:text-white">
+            {data.title}
+          </span>
+          {data.badge && (
+            <span
+              className={`rounded-full px-1.5 py-0 text-[9px] font-bold ${
+                data.badge.tone === 'deficit'
+                  ? 'bg-rose-500/20 text-rose-600 dark:text-rose-300'
+                  : data.badge.tone === 'today'
+                    ? 'bg-indigo-500/15 text-indigo-600 dark:text-indigo-300'
+                    : 'bg-cyan-500/15 text-cyan-700 dark:text-cyan-300'
+              }`}
+            >
+              {data.badge.label}
+            </span>
+          )}
+          {isPinned ? (
+            <span className="inline-flex items-center gap-0.5 rounded-full bg-indigo-500/15 px-1.5 py-0 text-[9px] font-bold text-indigo-600 dark:text-indigo-300">
+              <Pin className="h-2.5 w-2.5" />
+              Fijado
+            </span>
+          ) : (
+            isDesktop && (
+              <span className="text-[10px] text-slate-400 dark:text-slate-500">
+                · Clic en el gráfico para fijar e interactuar con las ruedas
+              </span>
+            )
+          )}
+          {data.note && (
+            <span className="truncate text-[10px] text-slate-500 dark:text-slate-400">
+              · {data.note}
+            </span>
+          )}
+        </div>
+
+        <div className="flex shrink-0 items-center gap-2">
+          {data.totalText && (
+            <span className="tabular-nums-pro text-xs font-bold text-indigo-600 dark:text-cyan-300">
+              Total: {data.totalText}
+            </span>
+          )}
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Cerrar detalle del punto"
+            className="rounded-md p-0.5 text-slate-400 hover:bg-slate-200/70 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      </div>
+
+      {/* Cuerpo deslizable: lista de activos + ambas ruedas de donut (en móvil 1 debajo de la otra) */}
+      <div className="max-h-[48vh] space-y-3 overflow-y-auto p-3 sm:max-h-[54vh]">
+        {data.deficitWarning && (
+          <div className="flex items-center gap-1.5 rounded-lg bg-rose-500/12 px-2.5 py-1.5 text-[10px] font-semibold text-rose-700 dark:text-rose-300">
+            <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-rose-500" />
+            <span>{data.deficitWarning}</span>
+          </div>
+        )}
+
+        {/* Desglose por activo con % sobre el total seleccionado */}
+        <div className="grid grid-cols-1 gap-x-4 gap-y-1 sm:grid-cols-2 lg:grid-cols-3">
+          {data.rows.map((row) => (
+            <div
+              key={row.id}
+              className="flex items-center justify-between gap-2 text-[11px]"
+            >
+              <span className="flex min-w-0 items-center gap-1.5 text-slate-600 dark:text-slate-300">
+                <span
+                  className="h-2 w-2 shrink-0 rounded-full"
+                  style={{ backgroundColor: row.color }}
+                />
+                <span className="truncate">{row.name}</span>
+              </span>
+              <div className="flex shrink-0 items-center gap-1.5">
+                <span className="tabular-nums-pro font-semibold text-slate-900 dark:text-slate-100">
+                  {row.valueText}
+                </span>
+                {row.shareText && (
+                  <span
+                    title="Peso sobre el total de activos seleccionados en este punto"
+                    className="tabular-nums-pro rounded bg-slate-100 px-1.5 py-0 text-[10px] font-medium text-slate-600 dark:bg-slate-800 dark:text-slate-300"
+                  >
+                    {row.shareText}
+                  </span>
+                )}
+              </div>
+            </div>
+          ))}
+        </div>
+
+        {/* Ambas ruedas (Donut 1: Distribución por Categoría · Donut 2: Inversión vs. Efectivo) */}
+        {hasPositiveTotal && (
+          <div className="grid grid-cols-1 gap-3 border-t border-slate-100 pt-3 md:grid-cols-2 dark:border-slate-800">
+            {/* Rueda 1: Distribución por Categoría */}
+            <div className="rounded-xl border border-slate-200/80 bg-slate-50/70 p-2.5 dark:border-slate-800 dark:bg-slate-950/60">
+              <div className="mb-1 flex items-center justify-between">
+                <h4 className="text-[11px] font-semibold text-slate-900 dark:text-white">
+                  Distribución por Categoría
+                </h4>
+                <span className="text-[10px] text-slate-400">
+                  {categoryBreakdown.length} activas
+                </span>
+              </div>
+
+              <EChartCanvas option={categoryDonutOption} height={150} />
+
+              <div className="mt-1.5 flex flex-wrap gap-1">
+                {categoryBreakdown.map((item) => (
+                  <span
+                    key={item.category}
+                    className="tabular-nums-pro inline-flex items-center gap-1 rounded-full border border-slate-200/80 bg-white px-2 py-0.5 text-[10px] font-medium text-slate-700 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200"
+                  >
+                    <span
+                      className="h-2 w-2 shrink-0 rounded-full"
+                      style={{ backgroundColor: item.color }}
+                    />
+                    <span>{item.label}</span>
+                    <span className="text-slate-400">
+                      {item.pct < 0.1
+                        ? '<0,1%'
+                        : formatPercent(item.pct, 1)}
+                    </span>
+                  </span>
+                ))}
+              </div>
+            </div>
+
+            {/* Rueda 2: Inversión vs. Efectivo */}
+            <div className="rounded-xl border border-slate-200/80 bg-slate-50/70 p-2.5 dark:border-slate-800 dark:bg-slate-950/60">
+              <div className="mb-1 flex items-center justify-between">
+                <h4 className="text-[11px] font-semibold text-slate-900 dark:text-white">
+                  Inversión vs. Efectivo
+                </h4>
+                <span className="text-[10px] text-slate-400">
+                  Sobre selección
+                </span>
+              </div>
+
+              <EChartCanvas option={investVsCashDonutOption} height={150} />
+
+              <div className="mt-1.5 grid grid-cols-2 gap-1.5">
+                <div className="rounded-lg border border-violet-500/25 bg-violet-500/10 px-2 py-1">
+                  <div className="flex items-center gap-1 text-[10px] font-medium text-violet-700 dark:text-violet-300">
+                    <span className="h-2 w-2 rounded-full bg-violet-500" />
+                    <span>Inversión</span>
+                  </div>
+                  <p className="tabular-nums-pro mt-0.5 truncate text-[11px] font-bold text-slate-900 dark:text-white">
+                    {formatCompactEur(investVsCash.investedEur, privacyMode)}
+                  </p>
+                  <p className="tabular-nums-pro text-[9px] text-slate-500 dark:text-slate-400">
+                    {formatPercent(investVsCash.investedPct, 1)}
+                  </p>
+                </div>
+
+                <div className="rounded-lg border border-emerald-500/25 bg-emerald-500/10 px-2 py-1">
+                  <div className="flex items-center gap-1 text-[10px] font-medium text-emerald-700 dark:text-emerald-300">
+                    <span className="h-2 w-2 rounded-full bg-emerald-500" />
+                    <span>Efectivo</span>
+                  </div>
+                  <p className="tabular-nums-pro mt-0.5 truncate text-[11px] font-bold text-slate-900 dark:text-white">
+                    {formatCompactEur(investVsCash.cashEur, privacyMode)}
+                  </p>
+                  <p className="tabular-nums-pro text-[9px] text-slate-500 dark:text-slate-400">
+                    {formatPercent(investVsCash.cashPct, 1)}
+                  </p>
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
