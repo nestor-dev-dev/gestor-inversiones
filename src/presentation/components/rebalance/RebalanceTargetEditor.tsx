@@ -236,7 +236,9 @@ export function RebalanceTargetEditor({
     if (diff !== 0 && nextTargets.length > 0) {
       nextTargets[0] = {
         ...nextTargets[0],
-        targetPercent: roundTo2(Math.max(0, nextTargets[0].targetPercent + diff)),
+        targetPercent: roundTo2(
+          Math.max(0, nextTargets[0].targetPercent + diff),
+        ),
       };
     }
 
@@ -262,12 +264,16 @@ export function RebalanceTargetEditor({
           : roundTo2(100 / config.targets.length),
     }));
 
-    const sum = roundTo2(normalized.reduce((acc, t) => acc + t.targetPercent, 0));
+    const sum = roundTo2(
+      normalized.reduce((acc, t) => acc + t.targetPercent, 0),
+    );
     const diff = roundTo2(100 - sum);
     if (diff !== 0 && normalized.length > 0) {
       normalized[0] = {
         ...normalized[0],
-        targetPercent: roundTo2(Math.max(0, normalized[0].targetPercent + diff)),
+        targetPercent: roundTo2(
+          Math.max(0, normalized[0].targetPercent + diff),
+        ),
       };
     }
 
@@ -278,26 +284,48 @@ export function RebalanceTargetEditor({
   };
 
   return (
-    <div className="space-y-4 rounded-2xl border border-slate-200/90 bg-white p-4 shadow-sm sm:p-5 dark:border-slate-800/90 dark:bg-slate-900/70">
-      {/* Cabecera de configuración */}
-      <div className="flex flex-col justify-between gap-3 md:flex-row md:items-center">
-        <div>
-          <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
-            Pesos Objetivo y Horquillas
-          </h3>
-          <p className="text-xs text-slate-500 dark:text-slate-400">
-            Define tu distribución ideal en <strong>%</strong> o directamente en{' '}
-            <strong>€ objetivo</strong> sobre la base proyectada
-          </p>
+    <div className="space-y-3.5 rounded-2xl border border-slate-200/90 bg-white p-4 shadow-sm dark:border-slate-800/90 dark:bg-slate-900/70">
+      {/* Cabecera compacta + selectores */}
+      <div className="space-y-2.5">
+        <div className="flex flex-wrap items-start justify-between gap-2">
+          <div>
+            <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
+              Pesos Objetivo y Horquillas
+            </h3>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400">
+              Define tu reparto en <strong>%</strong> o en{' '}
+              <strong>€ objetivo</strong> sobre la base proyectada
+            </p>
+          </div>
+
+          <div
+            className={`inline-flex shrink-0 items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] font-semibold ${
+              isSumValid
+                ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                : 'border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-300'
+            }`}
+          >
+            {isSumValid ? (
+              <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+            ) : (
+              <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+            )}
+            <span className="tabular-nums-pro">
+              {formatPercent(totalTargetPercent, 1)}
+              {inputUnit === 'eur' && projectedBaseEur > 0
+                ? ` · ${formatEur(totalTargetEur, privacyMode)}`
+                : ''}
+            </span>
+          </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center gap-1.5">
           {/* Selector % Objetivo vs € Objetivo */}
-          <div className="inline-flex rounded-xl border border-slate-200 bg-slate-100/80 p-1 dark:border-slate-800 dark:bg-slate-950/60">
+          <div className="inline-flex rounded-xl border border-slate-200 bg-slate-100/80 p-0.5 dark:border-slate-800 dark:bg-slate-950/60">
             <button
               type="button"
               onClick={() => setInputUnit('percent')}
-              className={`rounded-lg px-2.5 py-1.5 text-xs font-medium transition-all ${
+              className={`rounded-lg px-2.5 py-1 text-[11px] font-medium transition-all ${
                 inputUnit === 'percent'
                   ? 'bg-white text-indigo-600 shadow-sm dark:bg-slate-800 dark:text-indigo-300'
                   : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
@@ -314,7 +342,7 @@ export function RebalanceTargetEditor({
                   ? 'Añade capital o una aportación para editar en euros'
                   : 'Editar objetivos directamente en euros'
               }
-              className={`rounded-lg px-2.5 py-1.5 text-xs font-medium transition-all disabled:opacity-40 ${
+              className={`rounded-lg px-2.5 py-1 text-[11px] font-medium transition-all disabled:opacity-40 ${
                 inputUnit === 'eur'
                   ? 'bg-white text-indigo-600 shadow-sm dark:bg-slate-800 dark:text-indigo-300'
                   : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
@@ -325,11 +353,11 @@ export function RebalanceTargetEditor({
           </div>
 
           {/* Selector Por Activo vs Por Categoría */}
-          <div className="inline-flex rounded-xl border border-slate-200 bg-slate-100/80 p-1 dark:border-slate-800 dark:bg-slate-950/60">
+          <div className="inline-flex rounded-xl border border-slate-200 bg-slate-100/80 p-0.5 dark:border-slate-800 dark:bg-slate-950/60">
             <button
               type="button"
               onClick={() => handleModeChange('by_holding')}
-              className={`rounded-lg px-2.5 py-1.5 text-xs font-medium transition-all ${
+              className={`rounded-lg px-2.5 py-1 text-[11px] font-medium transition-all ${
                 config.mode === 'by_holding'
                   ? 'bg-white text-indigo-600 shadow-sm dark:bg-slate-800 dark:text-indigo-300'
                   : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
@@ -340,7 +368,7 @@ export function RebalanceTargetEditor({
             <button
               type="button"
               onClick={() => handleModeChange('by_category')}
-              className={`rounded-lg px-2.5 py-1.5 text-xs font-medium transition-all ${
+              className={`rounded-lg px-2.5 py-1 text-[11px] font-medium transition-all ${
                 config.mode === 'by_category'
                   ? 'bg-white text-indigo-600 shadow-sm dark:bg-slate-800 dark:text-indigo-300'
                   : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
@@ -353,67 +381,52 @@ export function RebalanceTargetEditor({
       </div>
 
       {/* Opciones rápidas */}
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200/80 bg-slate-50/70 px-3.5 py-2.5 dark:border-slate-800 dark:bg-slate-950/40">
-        <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-slate-700 dark:text-slate-300">
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200/80 bg-slate-50/70 px-3 py-2 dark:border-slate-800 dark:bg-slate-950/40">
+        <label className="inline-flex cursor-pointer items-center gap-2 text-[11px] text-slate-700 dark:text-slate-300">
           <input
             type="checkbox"
             checked={config.excludeCashFromTargets}
             onChange={handleToggleExcludeCash}
-            className="h-4 w-4 rounded border-slate-300 accent-indigo-600"
+            className="h-3.5 w-3.5 rounded border-slate-300 accent-indigo-600"
           />
-          <span>
-            Excluir cuentas de efectivo del rebalanceo (solo cartera invertida)
-          </span>
+          <span>Excluir efectivo (solo invertido)</span>
         </label>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center gap-1.5">
           <button
             type="button"
             onClick={handleAutoFillFromCurrent}
             disabled={candidates.length === 0}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:border-indigo-500 hover:text-indigo-600 disabled:opacity-40 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:text-indigo-300"
+            className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700 transition-colors hover:border-indigo-500 hover:text-indigo-600 disabled:opacity-40 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:text-indigo-300"
           >
-            <Sparkles className="h-3.5 w-3.5 text-indigo-400" />
-            <span>Copiar pesos actuales</span>
+            <Sparkles className="h-3 w-3 text-indigo-400" />
+            <span>Copiar pesos</span>
           </button>
 
           {config.targets.length > 0 && !isSumValid && (
             <button
               type="button"
               onClick={handleNormalizeTo100}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-500/40 bg-indigo-500/10 px-2.5 py-1.5 text-xs font-medium text-indigo-600 transition-colors hover:bg-indigo-500/20 dark:text-indigo-300"
+              className="inline-flex items-center gap-1 rounded-lg border border-indigo-500/40 bg-indigo-500/10 px-2.5 py-1 text-[11px] font-medium text-indigo-600 transition-colors hover:bg-indigo-500/20 dark:text-indigo-300"
             >
-              <Wand2 className="h-3.5 w-3.5" />
+              <Wand2 className="h-3 w-3" />
               <span>Ajustar a 100%</span>
             </button>
           )}
         </div>
       </div>
 
-      {/* Lista de objetivos configurados */}
+      {/* Lista de objetivos configurados (tarjetas compactas sin desperdiciar ancho) */}
       {config.targets.length === 0 ? (
-        <div className="rounded-xl border border-dashed border-slate-300 bg-slate-50/50 p-6 text-center text-xs text-slate-500 dark:border-slate-800 dark:bg-slate-950/30 dark:text-slate-400">
-          Aún no has definido objetivos de rebalanceo. Añade activos o categorías
-          abajo, o pulsa{' '}
+        <div className="rounded-xl border border-dashed border-slate-300 bg-slate-50/50 p-5 text-center text-xs text-slate-500 dark:border-slate-800 dark:bg-slate-950/30 dark:text-slate-400">
+          Aún no has definido objetivos. Añade elementos abajo o pulsa{' '}
           <strong className="text-slate-700 dark:text-slate-200">
-            Copiar pesos actuales
+            Copiar pesos
           </strong>{' '}
           para empezar rápido.
         </div>
       ) : (
-        <div className="space-y-2">
-          <div className="hidden grid-cols-12 gap-2 px-3 text-[10px] font-semibold tracking-wider text-slate-500 uppercase sm:grid dark:text-slate-400">
-            <span className="col-span-5">
-              {config.mode === 'by_holding' ? 'Activo' : 'Categoría'}
-            </span>
-            <span className="col-span-2 text-right">
-              {inputUnit === 'eur' ? 'Objetivo (€)' : 'Objetivo (%)'}
-            </span>
-            <span className="col-span-2 text-right">Mín. %</span>
-            <span className="col-span-2 text-right">Máx. %</span>
-            <span className="col-span-1 text-right">Quitar</span>
-          </div>
-
+        <div className="max-h-[540px] space-y-2 overflow-y-auto pr-0.5">
           {config.targets.map((target) => {
             const meta = candidateMap.get(target.targetId);
             const targetEurValue = roundTo2(
@@ -423,42 +436,36 @@ export function RebalanceTargetEditor({
             return (
               <div
                 key={target.targetId}
-                className="grid grid-cols-1 items-center gap-2.5 rounded-xl border border-slate-200 bg-slate-50/50 p-3 sm:grid-cols-12 dark:border-slate-800 dark:bg-slate-950/40"
+                style={{ borderLeftColor: meta?.color ?? '#6366f1' }}
+                className="space-y-2 rounded-xl border border-l-4 border-slate-200 bg-slate-50/60 p-2.5 dark:border-slate-800 dark:bg-slate-950/45"
               >
-                <div className="flex min-w-0 items-center justify-between gap-2 sm:col-span-5">
-                  <div className="flex min-w-0 items-center gap-2.5">
-                    <span
-                      className="h-2.5 w-2.5 shrink-0 rounded-full"
-                      style={{ backgroundColor: meta?.color ?? '#6366f1' }}
-                    />
-                    <div className="min-w-0">
-                      <p className="truncate text-xs font-semibold text-slate-900 dark:text-slate-100">
-                        {meta?.label ?? 'Elemento no disponible'}
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <p className="truncate text-xs font-semibold text-slate-900 dark:text-slate-100">
+                      {meta?.label ?? 'Elemento no disponible'}
+                    </p>
+                    {meta?.subtitle && (
+                      <p className="truncate text-[10px] text-slate-500 dark:text-slate-400">
+                        {meta.subtitle}
                       </p>
-                      {meta?.subtitle && (
-                        <p className="truncate text-[11px] text-slate-500 dark:text-slate-400">
-                          {meta.subtitle}
-                        </p>
-                      )}
-                    </div>
+                    )}
                   </div>
 
-                  {/* Botón borrar en móvil */}
                   <button
                     type="button"
                     onClick={() => handleRemoveTarget(target.targetId)}
                     title="Eliminar objetivo"
-                    className="rounded-lg p-1.5 text-slate-400 transition-colors hover:bg-rose-500/10 hover:text-rose-500 sm:hidden"
+                    className="shrink-0 rounded-lg p-1 text-slate-400 transition-colors hover:bg-rose-500/10 hover:text-rose-500"
                   >
                     <Trash2 className="h-3.5 w-3.5" />
                   </button>
                 </div>
 
-                <div className="grid grid-cols-3 gap-2 sm:col-span-6">
+                <div className="grid grid-cols-3 gap-2">
                   <div>
-                    <span className="mb-1 block text-[10px] text-slate-500 sm:hidden">
-                      {inputUnit === 'eur' ? 'Objetivo €' : 'Objetivo %'}
-                    </span>
+                    <label className="mb-0.5 block text-[10px] font-medium text-slate-500 dark:text-slate-400">
+                      {inputUnit === 'eur' ? 'Objetivo (€)' : 'Objetivo (%)'}
+                    </label>
                     {inputUnit === 'eur' ? (
                       <input
                         type="number"
@@ -469,7 +476,7 @@ export function RebalanceTargetEditor({
                           handleTargetEurChange(target.targetId, e.target.value)
                         }
                         aria-label={`Objetivo en euros para ${meta?.label ?? target.targetId}`}
-                        className="tabular-nums-pro w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-right text-xs font-semibold text-slate-900 focus:border-indigo-500 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-white"
+                        className="tabular-nums-pro w-full rounded-lg border border-slate-300 bg-white px-2 py-1 text-right text-xs font-semibold text-slate-900 focus:border-indigo-500 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-white"
                       />
                     ) : (
                       <input
@@ -488,7 +495,7 @@ export function RebalanceTargetEditor({
                           });
                         }}
                         aria-label={`Peso objetivo para ${meta?.label ?? target.targetId}`}
-                        className="tabular-nums-pro w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-right text-xs font-semibold text-slate-900 focus:border-indigo-500 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-white"
+                        className="tabular-nums-pro w-full rounded-lg border border-slate-300 bg-white px-2 py-1 text-right text-xs font-semibold text-slate-900 focus:border-indigo-500 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-white"
                       />
                     )}
                     <p className="tabular-nums-pro mt-0.5 text-right text-[10px] text-slate-400">
@@ -499,9 +506,9 @@ export function RebalanceTargetEditor({
                   </div>
 
                   <div>
-                    <span className="mb-1 block text-[10px] text-slate-500 sm:hidden">
+                    <label className="mb-0.5 block text-[10px] font-medium text-slate-500 dark:text-slate-400">
                       Mín. %
-                    </span>
+                    </label>
                     <input
                       type="text"
                       inputMode="decimal"
@@ -517,14 +524,14 @@ export function RebalanceTargetEditor({
                         })
                       }
                       aria-label={`Banda mínima para ${meta?.label ?? target.targetId}`}
-                      className="tabular-nums-pro w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-right text-xs text-slate-700 placeholder:text-slate-400 focus:border-indigo-500 focus:outline-none dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300"
+                      className="tabular-nums-pro w-full rounded-lg border border-slate-200 bg-white px-2 py-1 text-right text-xs text-slate-700 placeholder:text-slate-400 focus:border-indigo-500 focus:outline-none dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300"
                     />
                   </div>
 
                   <div>
-                    <span className="mb-1 block text-[10px] text-slate-500 sm:hidden">
+                    <label className="mb-0.5 block text-[10px] font-medium text-slate-500 dark:text-slate-400">
                       Máx. %
-                    </span>
+                    </label>
                     <input
                       type="text"
                       inputMode="decimal"
@@ -540,20 +547,9 @@ export function RebalanceTargetEditor({
                         })
                       }
                       aria-label={`Banda máxima para ${meta?.label ?? target.targetId}`}
-                      className="tabular-nums-pro w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-right text-xs text-slate-700 placeholder:text-slate-400 focus:border-indigo-500 focus:outline-none dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300"
+                      className="tabular-nums-pro w-full rounded-lg border border-slate-200 bg-white px-2 py-1 text-right text-xs text-slate-700 placeholder:text-slate-400 focus:border-indigo-500 focus:outline-none dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300"
                     />
                   </div>
-                </div>
-
-                <div className="hidden justify-end sm:col-span-1 sm:flex">
-                  <button
-                    type="button"
-                    onClick={() => handleRemoveTarget(target.targetId)}
-                    title="Eliminar objetivo"
-                    className="rounded-lg p-1.5 text-slate-400 transition-colors hover:bg-rose-500/10 hover:text-rose-500"
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                  </button>
                 </div>
               </div>
             );
@@ -561,59 +557,35 @@ export function RebalanceTargetEditor({
         </div>
       )}
 
-      {/* Barra para añadir nuevo objetivo + indicador de suma total */}
-      <div className="flex flex-col justify-between gap-3 border-t border-slate-200 pt-3.5 sm:flex-row sm:items-center dark:border-slate-800">
-        <div className="flex flex-1 flex-wrap items-center gap-2">
-          <select
-            value={selectedAddId || availableToAdd[0]?.id || ''}
-            onChange={(e) => setSelectedAddId(e.target.value)}
-            disabled={availableToAdd.length === 0}
-            aria-label="Seleccionar elemento para añadir al rebalanceo"
-            className="min-w-[180px] flex-1 rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 focus:border-indigo-500 focus:outline-none disabled:opacity-50 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
-          >
-            {availableToAdd.length === 0 ? (
-              <option value="">
-                Todos los elementos disponibles ya están añadidos
-              </option>
-            ) : (
-              availableToAdd.map((c) => (
-                <option key={c.id} value={c.id}>
-                  {c.label} {c.subtitle ? `(${c.subtitle})` : ''}
-                </option>
-              ))
-            )}
-          </select>
-
-          <button
-            type="button"
-            onClick={handleAddTarget}
-            disabled={availableToAdd.length === 0}
-            className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white transition-colors hover:bg-slate-800 disabled:opacity-40 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-white"
-          >
-            <Plus className="h-3.5 w-3.5" />
-            <span>Añadir objetivo</span>
-          </button>
-        </div>
-
-        <div
-          className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-semibold ${
-            isSumValid
-              ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
-              : 'border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-300'
-          }`}
+      {/* Barra para añadir nuevo objetivo */}
+      <div className="flex flex-wrap items-center gap-2 border-t border-slate-200 pt-3 dark:border-slate-800">
+        <select
+          value={selectedAddId || availableToAdd[0]?.id || ''}
+          onChange={(e) => setSelectedAddId(e.target.value)}
+          disabled={availableToAdd.length === 0}
+          aria-label="Seleccionar elemento para añadir al rebalanceo"
+          className="min-w-[160px] flex-1 rounded-xl border border-slate-300 bg-white px-2.5 py-2 text-xs text-slate-900 focus:border-indigo-500 focus:outline-none disabled:opacity-50 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
         >
-          {isSumValid ? (
-            <CheckCircle2 className="h-4 w-4 shrink-0" />
+          {availableToAdd.length === 0 ? (
+            <option value="">Todos los elementos ya están añadidos</option>
           ) : (
-            <AlertTriangle className="h-4 w-4 shrink-0" />
+            availableToAdd.map((c) => (
+              <option key={c.id} value={c.id}>
+                {c.label} {c.subtitle ? `(${c.subtitle})` : ''}
+              </option>
+            ))
           )}
-          <span className="tabular-nums-pro">
-            Suma: {formatPercent(totalTargetPercent, 1)}
-            {inputUnit === 'eur' && projectedBaseEur > 0
-              ? ` (${formatEur(totalTargetEur, privacyMode)})`
-              : ''}
-          </span>
-        </div>
+        </select>
+
+        <button
+          type="button"
+          onClick={handleAddTarget}
+          disabled={availableToAdd.length === 0}
+          className="inline-flex shrink-0 items-center gap-1 rounded-xl bg-slate-900 px-3 py-2 text-xs font-semibold text-white transition-colors hover:bg-slate-800 disabled:opacity-40 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-white"
+        >
+          <Plus className="h-3.5 w-3.5" />
+          <span>Añadir</span>
+        </button>
       </div>
     </div>
   );

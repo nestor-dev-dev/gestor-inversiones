@@ -10,6 +10,7 @@ import {
   PieChart,
   Plus,
   Scale,
+  SlidersHorizontal,
   Sparkles,
   Sun,
   Trash2,
@@ -18,7 +19,12 @@ import {
 } from 'lucide-react';
 import { usePortfolio } from '../../../application/PortfolioContext';
 
-export type HudSection = 'overview' | 'portfolio' | 'rebalance' | 'platforms';
+export type HudSection =
+  | 'overview'
+  | 'variable'
+  | 'portfolio'
+  | 'rebalance'
+  | 'platforms';
 
 interface TopNavbarProps {
   readonly activeSection: HudSection;
@@ -28,26 +34,33 @@ interface TopNavbarProps {
     message: string,
     tone?: 'success' | 'error' | 'info',
   ) => void;
+  readonly sticky?: boolean;
 }
 
 const NAV_ITEMS: ReadonlyArray<{
   readonly id: HudSection;
   readonly label: string;
-  readonly mobileLabel: string;
+  readonly compactLabel: string;
   readonly icon: typeof PieChart;
 }> = [
-  { id: 'overview', label: 'Gráficos', mobileLabel: 'Gráficos', icon: PieChart },
-  { id: 'portfolio', label: 'Cartera', mobileLabel: 'Cartera', icon: Wallet },
+  { id: 'overview', label: 'Gráficos', compactLabel: 'Gráficos', icon: PieChart },
+  {
+    id: 'variable',
+    label: 'Gráfico Variable',
+    compactLabel: 'Variable',
+    icon: SlidersHorizontal,
+  },
+  { id: 'portfolio', label: 'Cartera', compactLabel: 'Cartera', icon: Wallet },
   {
     id: 'rebalance',
     label: 'Rebalanceo',
-    mobileLabel: 'Rebalanceo',
+    compactLabel: 'Rebalanceo',
     icon: Scale,
   },
   {
     id: 'platforms',
     label: 'Plataformas y Colchón',
-    mobileLabel: 'Plataformas',
+    compactLabel: 'Plataformas',
     icon: Building2,
   },
 ];
@@ -57,6 +70,7 @@ export function TopNavbar({
   onSelectSection,
   onOpenAddAsset,
   onNotify,
+  sticky = true,
 }: TopNavbarProps) {
   const {
     state,
@@ -127,21 +141,20 @@ export function TopNavbar({
   };
 
   return (
-    <header className="sticky top-0 z-30 border-b border-slate-200/80 bg-white/85 backdrop-blur-md dark:border-slate-800/80 dark:bg-slate-950/85">
-      <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-2.5 px-3 py-2.5 sm:gap-3 sm:px-6 sm:py-3">
-        {/* Marca */}
-        <div className="flex min-w-0 items-center gap-2.5 sm:gap-3">
+    <header
+      className={`${
+        sticky ? 'sticky top-0 z-30' : ''
+      } border-b border-slate-200/80 bg-white/90 backdrop-blur-md dark:border-slate-800/80 dark:bg-slate-950/90`}
+    >
+      <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-2 px-3 py-2 sm:gap-3 sm:px-6 sm:py-2.5">
+        {/* Marca + Logo */}
+        <div className="flex min-w-0 items-center gap-2.5">
           <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-indigo-500 to-cyan-500 text-white shadow-lg shadow-indigo-500/20 sm:h-9 sm:w-9">
             <PieChart className="h-4 w-4 sm:h-5 sm:w-5" />
           </div>
-          <div className="min-w-0">
-            <h1 className="truncate text-sm font-bold tracking-tight text-slate-900 sm:text-base dark:text-white">
-              Patrimonio<span className="text-indigo-500">Pro</span>
-            </h1>
-            <p className="hidden text-[11px] text-slate-500 sm:block dark:text-slate-400">
-              100% Local · Caché en navegador
-            </p>
-          </div>
+          <h1 className="truncate text-sm font-bold tracking-tight text-slate-900 sm:text-base dark:text-white">
+            Patrimonio<span className="text-indigo-500">Pro</span>
+          </h1>
         </div>
 
         {/* Navegación principal */}
@@ -160,15 +173,15 @@ export function TopNavbar({
                 key={item.id}
                 type="button"
                 onClick={() => onSelectSection(item.id)}
-                className={`relative flex flex-1 shrink-0 items-center justify-center gap-1.5 rounded-lg px-2.5 py-2 text-xs font-medium whitespace-nowrap transition-all sm:flex-initial sm:gap-2 sm:px-3 sm:py-1.5 sm:text-sm ${
+                className={`relative flex flex-1 shrink-0 items-center justify-center gap-1.5 rounded-lg px-2 py-1.5 text-xs font-medium whitespace-nowrap transition-all sm:flex-initial sm:px-2.5 xl:px-3 xl:text-sm ${
                   active
                     ? 'bg-white text-indigo-600 shadow-sm dark:bg-slate-800 dark:text-indigo-300'
                     : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
                 }`}
               >
                 <Icon className="h-3.5 w-3.5 shrink-0 sm:h-4 sm:w-4" />
-                <span className="sm:hidden">{item.mobileLabel}</span>
-                <span className="hidden sm:inline">{item.label}</span>
+                <span className="xl:hidden">{item.compactLabel}</span>
+                <span className="hidden xl:inline">{item.label}</span>
                 {showAlertBadge && (
                   <span className="ml-0.5 inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-amber-500/20 px-1 text-[10px] font-semibold text-amber-600 dark:text-amber-400">
                     {totalAlertsCount}
@@ -190,7 +203,7 @@ export function TopNavbar({
                 ? 'Mostrar importes'
                 : 'Modo privacidad (ocultar euros)'
             }
-            className={`inline-flex items-center gap-1.5 rounded-lg border px-2 py-2 text-xs font-medium transition-colors sm:px-2.5 ${
+            className={`inline-flex items-center gap-1.5 rounded-lg border px-2 py-1.5 text-xs font-medium transition-colors sm:px-2.5 sm:py-2 ${
               isPrivate
                 ? 'border-indigo-500/50 bg-indigo-500/15 text-indigo-600 dark:text-indigo-300'
                 : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800'
@@ -201,7 +214,7 @@ export function TopNavbar({
             ) : (
               <Eye className="h-4 w-4" />
             )}
-            <span className="hidden xl:inline">
+            <span className="hidden 2xl:inline">
               {isPrivate ? 'Oculto' : 'Privacidad'}
             </span>
           </button>
@@ -211,7 +224,7 @@ export function TopNavbar({
             type="button"
             onClick={toggleTheme}
             title={isDark ? 'Cambiar a modo claro' : 'Cambiar a modo oscuro'}
-            className="inline-flex items-center justify-center rounded-lg border border-slate-200 bg-white p-2 text-slate-600 transition-colors hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800"
+            className="inline-flex items-center justify-center rounded-lg border border-slate-200 bg-white p-1.5 text-slate-600 transition-colors hover:bg-slate-50 sm:p-2 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800"
           >
             {isDark ? (
               <Sun className="h-4 w-4" />
@@ -226,7 +239,7 @@ export function TopNavbar({
               type="button"
               onClick={() => setMenuOpen((prev) => !prev)}
               aria-label="Opciones de copia de seguridad y datos"
-              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-2 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 sm:gap-1.5 sm:px-2.5 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 sm:gap-1.5 sm:px-2.5 sm:py-2 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
             >
               <Download className="h-4 w-4" />
               <span className="hidden sm:inline">Datos</span>
@@ -305,7 +318,7 @@ export function TopNavbar({
           <button
             type="button"
             onClick={onOpenAddAsset}
-            className="inline-flex items-center gap-1 rounded-lg bg-indigo-600 px-2.5 py-2 text-xs font-semibold text-white shadow-sm shadow-indigo-600/25 transition-all hover:bg-indigo-500 active:scale-[0.98] sm:gap-1.5 sm:px-3 sm:text-sm"
+            className="inline-flex items-center gap-1 rounded-lg bg-indigo-600 px-2.5 py-1.5 text-xs font-semibold text-white shadow-sm shadow-indigo-600/25 transition-all hover:bg-indigo-500 active:scale-[0.98] sm:gap-1.5 sm:px-3 sm:py-2 sm:text-sm"
           >
             <Plus className="h-4 w-4" />
             <span>Añadir</span>

@@ -1,5 +1,6 @@
 import { useCallback, useMemo } from 'react';
 import type { ECElementEvent, EChartsOption } from 'echarts';
+import { Filter, RotateCcw } from 'lucide-react';
 import {
   CATEGORY_METADATA,
   type LiquidityGroup,
@@ -14,6 +15,8 @@ interface InvestmentVsCashDonutChartProps {
   readonly isDark: boolean;
   readonly privacyMode: boolean;
   readonly highlight?: HudHighlight;
+  readonly excludedLabels?: readonly string[];
+  readonly onResetExcluded?: () => void;
   readonly onSelectGroup?: (group: LiquidityGroup) => void;
   readonly onClearHighlight?: () => void;
 }
@@ -23,10 +26,13 @@ export function InvestmentVsCashDonutChart({
   isDark,
   privacyMode,
   highlight = null,
+  excludedLabels = [],
+  onResetExcluded,
   onSelectGroup,
   onClearHighlight,
 }: InvestmentVsCashDonutChartProps) {
   const hasData = data.investedEur > 0 || data.cashEur > 0;
+  const isFiltered = excludedLabels.length > 0;
 
   const activeGroup: LiquidityGroup | null = useMemo(() => {
     if (!highlight) return null;
@@ -56,6 +62,52 @@ export function InvestmentVsCashDonutChart({
       activeGroup === 'cash'
         ? formatPercent(data.cashPercent, 1)
         : formatPercent(data.investedPercent, 1);
+
+    const centerChildren = [
+      {
+        type: 'text' as const,
+        style: {
+          text: centerLabel,
+          textAlign: 'center' as const,
+          fill: textSecondary,
+          fontSize: 10,
+          fontWeight: 600,
+          fontFamily: 'Inter, sans-serif',
+        },
+        top: 0,
+        left: 'center',
+      },
+      {
+        type: 'text' as const,
+        style: {
+          text: centerValue,
+          textAlign: 'center' as const,
+          fill: textPrimary,
+          fontSize: 22,
+          fontWeight: 700,
+          fontFamily: 'JetBrains Mono, monospace',
+        },
+        top: 17,
+        left: 'center',
+      },
+      ...(isFiltered
+        ? [
+            {
+              type: 'text' as const,
+              style: {
+                text: 'FILTRADO',
+                textAlign: 'center' as const,
+                fill: isDark ? '#fbbf24' : '#d97706',
+                fontSize: 9,
+                fontWeight: 700,
+                fontFamily: 'Inter, sans-serif',
+              },
+              top: 45,
+              left: 'center',
+            },
+          ]
+        : []),
+    ];
 
     return {
       backgroundColor: 'transparent',
@@ -95,35 +147,8 @@ export function InvestmentVsCashDonutChart({
         {
           type: 'group',
           left: 'center',
-          top: '39%',
-          children: [
-            {
-              type: 'text',
-              style: {
-                text: centerLabel,
-                textAlign: 'center',
-                fill: textSecondary,
-                fontSize: 10,
-                fontWeight: 600,
-                fontFamily: 'Inter, sans-serif',
-              },
-              top: 0,
-              left: 'center',
-            },
-            {
-              type: 'text',
-              style: {
-                text: centerValue,
-                textAlign: 'center',
-                fill: textPrimary,
-                fontSize: 22,
-                fontWeight: 700,
-                fontFamily: 'JetBrains Mono, monospace',
-              },
-              top: 17,
-              left: 'center',
-            },
-          ],
+          top: isFiltered ? '34%' : '39%',
+          children: centerChildren,
         },
       ],
       series: [
@@ -170,6 +195,7 @@ export function InvestmentVsCashDonutChart({
     data.investedEur,
     data.investedPercent,
     isDark,
+    isFiltered,
     privacyMode,
   ]);
 
@@ -177,19 +203,75 @@ export function InvestmentVsCashDonutChart({
   const cashDimmed = activeGroup === 'investment';
 
   return (
-    <div className="flex h-full flex-col rounded-2xl border border-slate-200/90 bg-white p-4 shadow-sm sm:p-5 dark:border-slate-800/90 dark:bg-slate-900/70">
-      <div className="mb-1">
-        <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
-          Inversión vs. Efectivo
-        </h3>
-        <p className="text-xs text-slate-500 dark:text-slate-400">
-          Proporción global entre activos invertidos y liquidez disponible
-        </p>
+    <div
+      className={`flex h-full flex-col rounded-2xl border bg-white p-4 shadow-sm transition-all sm:p-5 dark:bg-slate-900/70 ${
+        isFiltered
+          ? 'border-amber-500/60 ring-1 ring-amber-500/25 dark:border-amber-400/55 dark:ring-amber-400/20'
+          : 'border-slate-200/90 dark:border-slate-800/90'
+      }`}
+    >
+      <div className="mb-1 flex flex-wrap items-start justify-between gap-2">
+        <div>
+          <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
+            Inversión vs. Efectivo
+          </h3>
+          <p className="text-xs text-slate-500 dark:text-slate-400">
+            {isFiltered
+              ? 'Proporción recalculada según las categorías visibles'
+              : 'Proporción global entre activos invertidos y liquidez disponible'}
+          </p>
+        </div>
+
+        {isFiltered && (
+          <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-amber-500/40 bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold text-amber-700 dark:text-amber-300">
+            <Filter className="h-3 w-3" />
+            <span>
+              Filtrado (-{excludedLabels.length})
+            </span>
+          </span>
+        )}
       </div>
 
+      {/* Franja destacada cuando hay categorías excluidas */}
+      {isFiltered && (
+        <div
+          data-highlight-keep="true"
+          className="mt-2 mb-1 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-1.5 text-[11px] text-amber-800 dark:text-amber-200"
+        >
+          <span className="min-w-0 truncate">
+            <strong>Sin:</strong> {excludedLabels.join(', ')}
+          </span>
+          {onResetExcluded && (
+            <button
+              type="button"
+              onClick={onResetExcluded}
+              className="inline-flex shrink-0 items-center gap-1 font-semibold text-amber-700 underline decoration-amber-500/60 underline-offset-2 hover:text-amber-900 dark:text-amber-300 dark:hover:text-amber-100"
+            >
+              <RotateCcw className="h-3 w-3" />
+              <span>Restaurar</span>
+            </button>
+          )}
+        </div>
+      )}
+
       {!hasData ? (
-        <div className="flex flex-1 items-center justify-center py-16 text-xs text-slate-500 dark:text-slate-400">
-          Sin datos para calcular el ratio inversión / efectivo.
+        <div className="flex flex-1 flex-col items-center justify-center gap-2 py-16 text-center text-xs text-slate-500 dark:text-slate-400">
+          <span>
+            {isFiltered
+              ? 'Has ocultado todas las categorías activas.'
+              : 'Sin datos para calcular el ratio inversión / efectivo.'}
+          </span>
+          {isFiltered && onResetExcluded && (
+            <button
+              type="button"
+              data-highlight-keep="true"
+              onClick={onResetExcluded}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-amber-500 px-3 py-1.5 text-xs font-semibold text-slate-950 hover:bg-amber-400"
+            >
+              <RotateCcw className="h-3.5 w-3.5" />
+              <span>Activar todas</span>
+            </button>
+          )}
         </div>
       ) : (
         <>

@@ -17,6 +17,7 @@ import type {
   PortfolioHolding,
 } from './domain/models/asset';
 import { AnalyticsHud } from './presentation/components/charts/AnalyticsHud';
+import { VariableChartPlaceholder } from './presentation/components/charts/VariableChartPlaceholder';
 import {
   KpiBar,
   type HudHighlight,
@@ -51,6 +52,12 @@ export default function App() {
   const [editingHolding, setEditingHolding] =
     useState<PortfolioHolding | null>(null);
 
+  // KPIs interactivos en Gráficos, Cartera y Plataformas y Colchón
+  const isHighlightInteractive =
+    activeSection === 'overview' ||
+    activeSection === 'portfolio' ||
+    activeSection === 'platforms';
+
   const notify = useCallback(
     (text: string, tone: ToastMessage['tone'] = 'info') => {
       setToast({ text, tone });
@@ -64,9 +71,9 @@ export default function App() {
     return () => window.clearTimeout(timer);
   }, [toast]);
 
-  // Clic fuera de los elementos interactivos -> devuelve todos los gráficos a claro
+  // Clic fuera de los elementos interactivos -> restaura todo a claro
   useEffect(() => {
-    if (activeSection !== 'overview' || hudHighlight === null) return;
+    if (!isHighlightInteractive || hudHighlight === null) return;
 
     const handleDocumentClick = (event: MouseEvent) => {
       const target = event.target as HTMLElement | null;
@@ -78,11 +85,11 @@ export default function App() {
 
     document.addEventListener('click', handleDocumentClick);
     return () => document.removeEventListener('click', handleDocumentClick);
-  }, [activeSection, hudHighlight]);
+  }, [hudHighlight, isHighlightInteractive]);
 
   const handleSelectSection = useCallback((section: HudSection) => {
     setActiveSection(section);
-    if (section !== 'overview') {
+    if (section === 'rebalance' || section === 'variable') {
       setHudHighlight(null);
     }
   }, []);
@@ -161,12 +168,25 @@ export default function App() {
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900 transition-colors dark:bg-slate-950 dark:text-slate-100">
-      <TopNavbar
-        activeSection={activeSection}
-        onSelectSection={handleSelectSection}
-        onOpenAddAsset={() => handleOpenAddAsset()}
-        onNotify={notify}
-      />
+      {/* Cabecera fija unificada: Navbar + 4 KPIs en escritorio / 2 KPIs interactivos en móvil */}
+      <div className="sticky top-0 z-30 border-b border-slate-200/80 bg-slate-50/92 backdrop-blur-md dark:border-slate-800/80 dark:bg-slate-950/92">
+        <TopNavbar
+          activeSection={activeSection}
+          onSelectSection={handleSelectSection}
+          onOpenAddAsset={() => handleOpenAddAsset()}
+          onNotify={notify}
+          sticky={false}
+        />
+
+        <div className="mx-auto max-w-7xl px-3 py-2 sm:px-6 sm:py-2.5">
+          <KpiBar
+            layout="pinned"
+            highlight={isHighlightInteractive ? hudHighlight : null}
+            onHighlightChange={setHudHighlight}
+            interactive={isHighlightInteractive}
+          />
+        </div>
+      </div>
 
       {/* Notificación flotante (Toast) */}
       {toast && (
@@ -194,12 +214,13 @@ export default function App() {
         </div>
       )}
 
-      <main className="mx-auto max-w-7xl space-y-5 px-3 py-4 sm:space-y-6 sm:px-6 sm:py-6">
-        {/* Barra superior de KPIs interactiva en Gráficos */}
+      <main className="mx-auto max-w-7xl space-y-5 px-3 py-4 sm:space-y-6 sm:px-6 sm:py-5">
+        {/* En móvil: Patrimonio Total y TER desplazables para no saturar la cabecera fija */}
         <KpiBar
-          highlight={activeSection === 'overview' ? hudHighlight : null}
+          layout="mobile-extras"
+          highlight={isHighlightInteractive ? hudHighlight : null}
           onHighlightChange={setHudHighlight}
-          interactive={activeSection === 'overview'}
+          interactive={isHighlightInteractive}
         />
 
         {/* Banner de bienvenida cuando la cartera está vacía */}
@@ -217,8 +238,7 @@ export default function App() {
                 <p className="mt-1 text-xs leading-relaxed text-slate-600 dark:text-slate-300">
                   Todos tus datos se guardan exclusivamente en la caché local de
                   tu navegador (sin servidores ni cuentas). Prueba el HUD
-                  interactivo en 1 clic con la plantilla inspirada en tu hoja de
-                  distribución.
+                  interactivo en 1 clic con la plantilla de ejemplo.
                 </p>
               </div>
 
@@ -253,10 +273,13 @@ export default function App() {
           />
         )}
 
+        {activeSection === 'variable' && <VariableChartPlaceholder />}
+
         {activeSection === 'portfolio' && (
           <PortfolioView
             selectedCategory={selectedCategory}
             onSelectCategory={setSelectedCategory}
+            highlight={hudHighlight}
             onOpenAddAsset={handleOpenAddAsset}
             onEditHolding={handleEditHolding}
             onNotify={notify}
@@ -267,7 +290,12 @@ export default function App() {
           <RebalancePlannerView onNotify={notify} />
         )}
 
-        {activeSection === 'platforms' && <PlatformsAndSafetyView />}
+        {activeSection === 'platforms' && (
+          <PlatformsAndSafetyView
+            highlight={hudHighlight}
+            onHighlightChange={setHudHighlight}
+          />
+        )}
       </main>
 
       <footer className="mt-10 border-t border-slate-200/80 py-5 dark:border-slate-800/80">

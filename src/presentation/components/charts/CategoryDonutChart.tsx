@@ -21,6 +21,9 @@ interface CategoryDonutChartProps {
   readonly privacyMode: boolean;
   readonly selectedCategory?: AssetCategoryId | null;
   readonly highlight?: HudHighlight;
+  readonly hiddenCategories?: readonly AssetCategoryId[];
+  readonly onToggleHiddenCategory?: (category: AssetCategoryId) => void;
+  readonly onShowAllCategories?: () => void;
   readonly onSelectCategory?: (category: AssetCategoryId) => void;
   readonly onClearHighlight?: () => void;
 }
@@ -32,12 +35,18 @@ export function CategoryDonutChart({
   privacyMode,
   selectedCategory = null,
   highlight,
+  hiddenCategories: controlledHiddenCategories,
+  onToggleHiddenCategory,
+  onShowAllCategories,
   onSelectCategory,
   onClearHighlight,
 }: CategoryDonutChartProps) {
-  const [hiddenCategories, setHiddenCategories] = useState<
+  const [internalHiddenCategories, setInternalHiddenCategories] = useState<
     readonly AssetCategoryId[]
   >([]);
+
+  const hiddenCategories =
+    controlledHiddenCategories ?? internalHiddenCategories;
 
   const activeCategories = useMemo(
     () =>
@@ -76,7 +85,11 @@ export function CategoryDonutChart({
   );
 
   const handleToggleHidden = (catId: AssetCategoryId) => {
-    setHiddenCategories((prev) =>
+    if (onToggleHiddenCategory) {
+      onToggleHiddenCategory(catId);
+      return;
+    }
+    setInternalHiddenCategories((prev) =>
       prev.includes(catId)
         ? prev.filter((id) => id !== catId)
         : [...prev, catId],
@@ -84,7 +97,11 @@ export function CategoryDonutChart({
   };
 
   const handleShowAll = () => {
-    setHiddenCategories([]);
+    if (onShowAllCategories) {
+      onShowAllCategories();
+      return;
+    }
+    setInternalHiddenCategories([]);
   };
 
   const handleElementClick = useCallback(
@@ -306,7 +323,7 @@ export function CategoryDonutChart({
                   title={
                     isHidden
                       ? `Volver a mostrar ${cat.label}`
-                      : `Ocultar ${cat.label} del gráfico`
+                      : `Ocultar ${cat.label} de los gráficos`
                   }
                   className={`inline-flex items-center gap-1.5 rounded-lg border px-2 py-1 text-[11px] font-medium transition-all ${
                     isHidden

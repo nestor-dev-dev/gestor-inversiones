@@ -1,5 +1,5 @@
-import { useMemo, useState } from 'react';
-import type { EChartsOption } from 'echarts';
+import { useCallback, useMemo, useState } from 'react';
+import type { ECElementEvent, EChartsOption } from 'echarts';
 import {
   AlertOctagon,
   AlertTriangle,
@@ -10,12 +10,22 @@ import {
   Wallet,
 } from 'lucide-react';
 import { usePortfolio } from '../../../application/PortfolioContext';
-import type { PlatformRegion } from '../../../domain/models/asset';
+import {
+  CATEGORY_METADATA,
+  type LiquidityGroup,
+  type PlatformRegion,
+} from '../../../domain/models/asset';
 import type { PlatformAlert } from '../../../domain/models/metrics';
 import { formatEur, formatPercent } from '../../utils/formatters';
 import { EChartCanvas } from '../charts/EChartCanvas';
+import type { HudHighlight } from '../layout/KpiBar';
 import { EmergencyFundCard } from './EmergencyFundCard';
 import { PlatformLimitsPanel } from './PlatformLimitsPanel';
+
+interface PlatformsAndSafetyViewProps {
+  readonly highlight?: HudHighlight;
+  readonly onHighlightChange?: (next: HudHighlight) => void;
+}
 
 const REGION_META: Record<
   PlatformRegion,
@@ -43,7 +53,10 @@ const REGION_META: Record<
   },
 };
 
-export function PlatformsAndSafetyView() {
+export function PlatformsAndSafetyView({
+  highlight = null,
+  onHighlightChange,
+}: PlatformsAndSafetyViewProps) {
   const {
     state,
     platformExposures,
@@ -57,6 +70,36 @@ export function PlatformsAndSafetyView() {
 
   const isDark = state.uiPreferences.theme === 'dark';
   const privacyMode = state.uiPreferences.privacyMode;
+
+  const activeGroup: LiquidityGroup | null = useMemo(() => {
+    if (!highlight) return null;
+    if (highlight.type === 'group') return highlight.group;
+    return CATEGORY_METADATA[highlight.category].group;
+  }, [highlight]);
+
+  const handleChartElementClick = useCallback(
+    (params: ECElementEvent) => {
+      if (!onHighlightChange) return;
+      const clickedGroup: LiquidityGroup | null =
+        params.seriesName === 'Efectivo'
+          ? 'cash'
+          : params.seriesName === 'Inversión'
+            ? 'investment'
+            : null;
+      if (!clickedGroup) return;
+
+      if (activeGroup === clickedGroup) {
+        onHighlightChange(null);
+      } else {
+        onHighlightChange({ type: 'group', group: clickedGroup });
+      }
+    },
+    [activeGroup, onHighlightChange],
+  );
+
+  const handleChartBlankClick = useCallback(() => {
+    onHighlightChange?.(null);
+  }, [onHighlightChange]);
 
   const allAlerts = useMemo<readonly PlatformAlert[]>(
     () => platformExposures.flatMap((p) => p.alerts),
@@ -73,6 +116,8 @@ export function PlatformsAndSafetyView() {
     const borderCol = isDark ? '#1e293b' : '#e2e8f0';
 
     const sortedAsc = [...platformExposures].reverse();
+    const invOpacity = activeGroup === 'cash' ? 0.16 : 1;
+    const cashOpacity = activeGroup === 'investment' ? 0.16 : 1;
 
     return {
       backgroundColor: 'transparent',
@@ -99,7 +144,7 @@ export function PlatformsAndSafetyView() {
               return `
                 <div style="display:flex;justify-content:space-between;gap:14px;font-family:JetBrains Mono,monospace;">
                   <span style="display:flex;align-items:center;gap:6px;color:${textSecondary};">
-                    <span style="width:8px;height:8px;border-radius:9999px;background:${p.color ?? '#6366f1'};display:inline-block;"></span>
+                    <span style="width:8px;height:8px;border-radius:9999px;background:${p.color ?? '#8b5cf6'};display:inline-block;"></span>
                     ${p.seriesName ?? ''}
                   </span>
                   <strong>${formatEur(val, privacyMode)}</strong>
@@ -156,7 +201,11 @@ export function PlatformsAndSafetyView() {
           type: 'bar',
           stack: 'platform',
           barMaxWidth: 22,
-          itemStyle: { color: '#6366f1', borderRadius: [0, 4, 4, 0] },
+          itemStyle: {
+            color: '#8b5cf6',
+            opacity: invOpacity,
+            borderRadius: [0, 4, 4, 0],
+          },
           data: sortedAsc.map((p) => p.investedEur),
         },
         {
@@ -164,12 +213,16 @@ export function PlatformsAndSafetyView() {
           type: 'bar',
           stack: 'platform',
           barMaxWidth: 22,
-          itemStyle: { color: '#10b981', borderRadius: [0, 4, 4, 0] },
+          itemStyle: {
+            color: '#059669',
+            opacity: cashOpacity,
+            borderRadius: [0, 4, 4, 0],
+          },
           data: sortedAsc.map((p) => p.cashEur),
         },
       ],
     };
-  }, [isDark, platformExposures, privacyMode]);
+  }, [activeGroup, isDark, platformExposures, privacyMode]);
 
   const chartHeight = Math.max(240, platformExposures.length * 42 + 56);
 
@@ -192,6 +245,7 @@ export function PlatformsAndSafetyView() {
 
         <button
           type="button"
+          data-highlight-keep="true"
           onClick={() => setShowLimitsConfig((prev) => !prev)}
           className={`inline-flex w-fit items-center gap-1.5 rounded-xl border px-3.5 py-2 text-xs font-medium transition-colors ${
             showLimitsConfig
@@ -216,13 +270,23 @@ export function PlatformsAndSafetyView() {
         />
       )}
 
-      {/* Colchón de emergencia */}
-      <EmergencyFundCard
-        status={emergencyFundStatus}
-        config={state.emergencyFundConfig}
-        privacyMode={privacyMode}
-        onChangeConfig={setEmergencyFundConfig}
-      />
+      {/* Colchón de emergencia (se atenúa si estás filtrando solo por Inversión) */}
+      <div
+        className={`rounded-2xl transition-all duration-200 ${
+          activeGroup === 'investment'
+            ? 'opacity-30'
+            : activeGroup === 'cash'
+              ? 'ring-2 ring-emerald-500/40'
+              : 'opacity-100'
+        }`}
+      >
+        <EmergencyFundCard
+          status={emergencyFundStatus}
+          config={state.emergencyFundConfig}
+          privacyMode={privacyMode}
+          onChangeConfig={setEmergencyFundConfig}
+        />
+      </div>
 
       {/* Resumen de Alertas Activas */}
       {totalAlertsCount > 0 ? (
@@ -303,8 +367,8 @@ export function PlatformsAndSafetyView() {
                   Exposición por Entidad / Plataforma (€)
                 </h3>
                 <p className="text-xs text-slate-500 dark:text-slate-400">
-                  Desglose entre capital invertido y liquidez depositada en cada
-                  bróker o banco
+                  Desglose entre capital invertido y liquidez depositada (pulsa
+                  un bloque o los KPIs superiores para resaltar)
                 </p>
               </div>
               <span className="shrink-0 rounded-md bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-600 dark:bg-slate-800 dark:text-slate-300">
@@ -312,7 +376,12 @@ export function PlatformsAndSafetyView() {
               </span>
             </div>
 
-            <EChartCanvas option={chartOption} height={chartHeight} />
+            <EChartCanvas
+              option={chartOption}
+              height={chartHeight}
+              onElementClick={handleChartElementClick}
+              onBlankClick={handleChartBlankClick}
+            />
           </div>
 
           {/* Grid de tarjetas detalladas por plataforma */}
@@ -346,10 +415,23 @@ export function PlatformsAndSafetyView() {
                 ? Math.min(100, (exp.cryptoEur / modelo721ThresholdEur) * 100)
                 : null;
 
+              const isCardDimmed =
+                (activeGroup === 'investment' && exp.investedEur <= 0) ||
+                (activeGroup === 'cash' && exp.cashEur <= 0);
+
+              const cardRingClass =
+                !isCardDimmed && activeGroup === 'investment'
+                  ? 'border-violet-500/60 dark:border-violet-400/60'
+                  : !isCardDimmed && activeGroup === 'cash'
+                    ? 'border-emerald-500/60 dark:border-emerald-400/60'
+                    : 'border-slate-200/90 dark:border-slate-800/90';
+
               return (
                 <article
                   key={exp.platform}
-                  className="flex flex-col justify-between rounded-2xl border border-slate-200/90 bg-white p-4 shadow-sm dark:border-slate-800/90 dark:bg-slate-900/70"
+                  className={`flex flex-col justify-between rounded-2xl border bg-white p-4 shadow-sm transition-all duration-200 dark:bg-slate-900/70 ${cardRingClass} ${
+                    isCardDimmed ? 'opacity-25' : 'opacity-100'
+                  }`}
                 >
                   <div>
                     <div className="flex items-start justify-between gap-3">
@@ -386,9 +468,17 @@ export function PlatformsAndSafetyView() {
                       </div>
                     </div>
 
-                    {/* Sub-métricas */}
+                    {/* Sub-métricas con resaltado por grupo */}
                     <div className="mt-3 grid grid-cols-3 gap-2 rounded-xl bg-slate-50/80 p-2.5 text-center dark:bg-slate-950/50">
-                      <div>
+                      <div
+                        className={`rounded-lg py-0.5 transition-opacity ${
+                          activeGroup === 'cash'
+                            ? 'opacity-30'
+                            : activeGroup === 'investment'
+                              ? 'bg-violet-500/10'
+                              : ''
+                        }`}
+                      >
                         <p className="text-[10px] text-slate-500 dark:text-slate-400">
                           Invertido
                         </p>
@@ -396,7 +486,16 @@ export function PlatformsAndSafetyView() {
                           {formatEur(exp.investedEur, privacyMode)}
                         </p>
                       </div>
-                      <div>
+
+                      <div
+                        className={`rounded-lg py-0.5 transition-opacity ${
+                          activeGroup === 'investment'
+                            ? 'opacity-30'
+                            : activeGroup === 'cash'
+                              ? 'bg-emerald-500/10'
+                              : ''
+                        }`}
+                      >
                         <p className="text-[10px] text-slate-500 dark:text-slate-400">
                           Efectivo
                         </p>
@@ -404,7 +503,12 @@ export function PlatformsAndSafetyView() {
                           {formatEur(exp.cashEur, privacyMode)}
                         </p>
                       </div>
-                      <div>
+
+                      <div
+                        className={`rounded-lg py-0.5 transition-opacity ${
+                          activeGroup === 'cash' ? 'opacity-30' : ''
+                        }`}
+                      >
                         <p className="text-[10px] text-slate-500 dark:text-slate-400">
                           Cripto
                         </p>
@@ -417,7 +521,11 @@ export function PlatformsAndSafetyView() {
                     {/* Barras de control visual frente a umbrales */}
                     <div className="mt-3 space-y-2">
                       {fgdRatio !== null && (
-                        <div>
+                        <div
+                          className={
+                            activeGroup === 'investment' ? 'opacity-30' : ''
+                          }
+                        >
                           <div className="mb-1 flex justify-between text-[10px] text-slate-500 dark:text-slate-400">
                             <span>Uso límite FGD (efectivo)</span>
                             <span className="tabular-nums-pro font-medium">
@@ -440,7 +548,9 @@ export function PlatformsAndSafetyView() {
                       )}
 
                       {brokerRatio !== null && (
-                        <div>
+                        <div
+                          className={activeGroup === 'cash' ? 'opacity-30' : ''}
+                        >
                           <div className="mb-1 flex justify-between text-[10px] text-slate-500 dark:text-slate-400">
                             <span>Umbral diversificación bróker</span>
                             <span className="tabular-nums-pro font-medium">
@@ -453,7 +563,7 @@ export function PlatformsAndSafetyView() {
                               className={`h-full rounded-full ${
                                 brokerRatio >= 100
                                   ? 'bg-amber-500'
-                                  : 'bg-indigo-500'
+                                  : 'bg-violet-500'
                               }`}
                             />
                           </div>
@@ -461,7 +571,9 @@ export function PlatformsAndSafetyView() {
                       )}
 
                       {m721Ratio !== null && (
-                        <div>
+                        <div
+                          className={activeGroup === 'cash' ? 'opacity-30' : ''}
+                        >
                           <div className="mb-1 flex justify-between text-[10px] text-slate-500 dark:text-slate-400">
                             <span>Umbral Modelo 721 (cripto extranjera)</span>
                             <span className="tabular-nums-pro font-medium">

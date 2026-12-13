@@ -1,5 +1,5 @@
-import { useMemo, useState } from 'react';
-import { BarChart3, LayoutGrid, SlidersHorizontal, X } from 'lucide-react';
+import { useCallback, useMemo, useState } from 'react';
+import { BarChart3, LayoutGrid, RotateCcw, X } from 'lucide-react';
 import { usePortfolio } from '../../../application/PortfolioContext';
 import {
   CATEGORY_METADATA,
@@ -7,14 +7,17 @@ import {
   type AssetCategoryId,
   type LiquidityGroup,
 } from '../../../domain/models/asset';
+import type {
+  CategoryBreakdown,
+  InvestmentVsCashSummary,
+} from '../../../domain/models/metrics';
 import { formatEur, formatPercent, formatTer } from '../../utils/formatters';
 import type { HudHighlight } from '../layout/KpiBar';
 import { CategoryDonutChart } from './CategoryDonutChart';
 import { CategoryVsCashBarChart } from './CategoryVsCashBarChart';
 import { InvestmentVsCashDonutChart } from './InvestmentVsCashDonutChart';
-import { VariableChartPlaceholder } from './VariableChartPlaceholder';
 
-type HudChartTab = 'overview' | 'comparison' | 'variable';
+type HudChartTab = 'overview' | 'comparison';
 
 interface AnalyticsHudProps {
   readonly selectedCategory?: AssetCategoryId | null;
@@ -28,16 +31,9 @@ const HUD_TABS: ReadonlyArray<{
   readonly id: HudChartTab;
   readonly label: string;
   readonly icon: typeof LayoutGrid;
-  readonly badge?: string;
 }> = [
   { id: 'overview', label: 'Vista General', icon: LayoutGrid },
   { id: 'comparison', label: 'Activos vs. Efectivo', icon: BarChart3 },
-  {
-    id: 'variable',
-    label: 'Gráfico Variable',
-    icon: SlidersHorizontal,
-    badge: 'Slot libre',
-  },
 ];
 
 export function AnalyticsHud({
@@ -49,6 +45,9 @@ export function AnalyticsHud({
 }: AnalyticsHudProps) {
   const { summary, state } = usePortfolio();
   const [activeTab, setActiveTab] = useState<HudChartTab>('overview');
+  const [hiddenCategories, setHiddenCategories] = useState<
+    readonly AssetCategoryId[]
+  >([]);
 
   const isDark = state.uiPreferences.theme === 'dark';
   const privacyMode = state.uiPreferences.privacyMode;
@@ -65,6 +64,90 @@ export function AnalyticsHud({
     effectiveHighlight?.type === 'category'
       ? effectiveHighlight.category
       : null;
+
+  const hiddenSet = useMemo(
+    () => new Set<AssetCategoryId>(hiddenCategories),
+    [hiddenCategories],
+  );
+
+  const excludedCategoryLabels = useMemo(
+    () =>
+      summary.nonEmptyCategories
+        .filter((c) => hiddenSet.has(c.category))
+        .map((c) => c.shortLabel),
+    [hiddenSet, summary.nonEmptyCategories],
+  );
+
+  const hiddenActiveCount = excludedCategoryLabels.length;
+
+  // Recalcula totales y pesos visibles para sincronizar Inversión vs. Efectivo y las barras
+  const { visibleCategories, visibleTotalWealthEur, visibleInvestmentVsCash } =
+    useMemo<{
+      visibleCategories: readonly CategoryBreakdown[];
+      visibleTotalWealthEur: number;
+      visibleInvestmentVsCash: InvestmentVsCashSummary;
+    }>(() => {
+      if (hiddenActiveCount === 0) {
+        return {
+          visibleCategories: summary.categories,
+          visibleTotalWealthEur: summary.kpis.totalWealthEur,
+          visibleInvestmentVsCash: summary.investmentVsCash,
+        };
+      }
+
+      const rawVisible = summary.categories.filter(
+        (c) => !hiddenSet.has(c.category),
+      );
+
+      let total = 0;
+      let invested = 0;
+      let cash = 0;
+
+      for (const cat of rawVisible) {
+        total += cat.totalEur;
+        if (cat.group === 'cash') {
+          cash += cat.totalEur;
+        } else {
+          invested += cat.totalEur;
+        }
+      }
+
+      const recalculatedCategories: CategoryBreakdown[] = rawVisible.map(
+        (cat) => ({
+          ...cat,
+          percentOfTotal: total > 0 ? (cat.totalEur / total) * 100 : 0,
+        }),
+      );
+
+      return {
+        visibleCategories: recalculatedCategories,
+        visibleTotalWealthEur: total,
+        visibleInvestmentVsCash: {
+          investedEur: invested,
+          investedPercent: total > 0 ? (invested / total) * 100 : 0,
+          cashEur: cash,
+          cashPercent: total > 0 ? (cash / total) * 100 : 0,
+        },
+      };
+    }, [hiddenActiveCount, hiddenSet, summary]);
+
+  const handleToggleHiddenCategory = useCallback(
+    (catId: AssetCategoryId) => {
+      setHiddenCategories((prev) => {
+        const willHide = !prev.includes(catId);
+        if (willHide && activeCategory === catId) {
+          onHighlightChange?.(null);
+          onSelectCategory?.(null);
+        }
+        return willHide ? [...prev, catId] : prev.filter((id) => id !== catId);
+      });
+    },
+    [activeCategory, onHighlightChange, onSelectCategory],
+  );
+
+  const handleShowAllCategories = useCallback(() => {
+    setHiddenCategories([]);
+  }, []);
 
   const handleToggleCategory = (category: AssetCategoryId) => {
     const isSame = activeCategory === category;
@@ -113,38 +196,50 @@ export function AnalyticsHud({
           </p>
         </div>
 
-        <div
-          role="tablist"
-          aria-label="Selector de vista de gráficos"
-          data-highlight-keep="true"
-          className="inline-flex w-full flex-wrap items-center gap-1 rounded-xl border border-slate-200 bg-slate-100/80 p-1 sm:w-fit dark:border-slate-800 dark:bg-slate-900/80"
-        >
-          {HUD_TABS.map((tab) => {
-            const Icon = tab.icon;
-            const isActive = activeTab === tab.id;
-            return (
-              <button
-                key={tab.id}
-                type="button"
-                role="tab"
-                aria-selected={isActive}
-                onClick={() => setActiveTab(tab.id)}
-                className={`inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium whitespace-nowrap transition-all sm:flex-initial ${
-                  isActive
-                    ? 'bg-white text-indigo-600 shadow-sm dark:bg-slate-800 dark:text-indigo-300'
-                    : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
-                }`}
-              >
-                <Icon className="h-3.5 w-3.5 shrink-0" />
-                <span>{tab.label}</span>
-                {tab.badge && (
-                  <span className="rounded bg-indigo-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-600 dark:text-indigo-300">
-                    {tab.badge}
-                  </span>
-                )}
-              </button>
-            );
-          })}
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div
+            role="tablist"
+            aria-label="Selector de vista de gráficos"
+            data-highlight-keep="true"
+            className="inline-flex w-full items-center gap-1 rounded-xl border border-slate-200 bg-slate-100/80 p-1 sm:w-fit dark:border-slate-800 dark:bg-slate-900/80"
+          >
+            {HUD_TABS.map((tab) => {
+              const Icon = tab.icon;
+              const isActive = activeTab === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={isActive}
+                  onClick={() => setActiveTab(tab.id)}
+                  className={`inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium whitespace-nowrap transition-all sm:flex-initial ${
+                    isActive
+                      ? 'bg-white text-indigo-600 shadow-sm dark:bg-slate-800 dark:text-indigo-300'
+                      : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
+                  }`}
+                >
+                  <Icon className="h-3.5 w-3.5 shrink-0" />
+                  <span>{tab.label}</span>
+                </button>
+              );
+            })}
+          </div>
+
+          {activeTab === 'comparison' && hiddenActiveCount > 0 && (
+            <button
+              type="button"
+              data-highlight-keep="true"
+              onClick={handleShowAllCategories}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-amber-500/40 bg-amber-500/15 px-3 py-1.5 text-xs font-semibold text-amber-700 transition-colors hover:bg-amber-500/25 dark:text-amber-300"
+            >
+              <RotateCcw className="h-3.5 w-3.5" />
+              <span>
+                Activar todas ({hiddenActiveCount}{' '}
+                {hiddenActiveCount === 1 ? 'oculta' : 'ocultas'})
+              </span>
+            </button>
+          )}
         </div>
       </div>
 
@@ -159,6 +254,9 @@ export function AnalyticsHud({
                 isDark={isDark}
                 privacyMode={privacyMode}
                 highlight={effectiveHighlight}
+                hiddenCategories={hiddenCategories}
+                onToggleHiddenCategory={handleToggleHiddenCategory}
+                onShowAllCategories={handleShowAllCategories}
                 onSelectCategory={handleToggleCategory}
                 onClearHighlight={handleClearHighlight}
               />
@@ -166,10 +264,12 @@ export function AnalyticsHud({
 
             <div className="lg:col-span-5">
               <InvestmentVsCashDonutChart
-                data={summary.investmentVsCash}
+                data={visibleInvestmentVsCash}
                 isDark={isDark}
                 privacyMode={privacyMode}
                 highlight={effectiveHighlight}
+                excludedLabels={excludedCategoryLabels}
+                onResetExcluded={handleShowAllCategories}
                 onSelectGroup={handleToggleGroup}
                 onClearHighlight={handleClearHighlight}
               />
@@ -177,8 +277,8 @@ export function AnalyticsHud({
           </div>
 
           <CategoryVsCashBarChart
-            categories={summary.categories}
-            totalWealthEur={summary.kpis.totalWealthEur}
+            categories={visibleCategories}
+            totalWealthEur={visibleTotalWealthEur}
             isDark={isDark}
             privacyMode={privacyMode}
             highlight={effectiveHighlight}
@@ -190,8 +290,8 @@ export function AnalyticsHud({
       {/* Pestaña 2: Vista ampliada de Tablas de Barras Inversión vs. Efectivo */}
       {activeTab === 'comparison' && (
         <CategoryVsCashBarChart
-          categories={summary.categories}
-          totalWealthEur={summary.kpis.totalWealthEur}
+          categories={visibleCategories}
+          totalWealthEur={visibleTotalWealthEur}
           isDark={isDark}
           privacyMode={privacyMode}
           highlight={effectiveHighlight}
@@ -199,11 +299,8 @@ export function AnalyticsHud({
         />
       )}
 
-      {/* Pestaña 3: Slot reservado para el Gráfico Variable */}
-      {activeTab === 'variable' && <VariableChartPlaceholder />}
-
       {/* Panel rápido de Drill-Down al pulsar una categoría en los gráficos */}
-      {selectedBreakdown && activeTab !== 'variable' && (
+      {selectedBreakdown && (
         <div
           data-highlight-keep="true"
           style={{ borderColor: `${selectedBreakdown.color}88` }}

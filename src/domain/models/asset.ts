@@ -1,13 +1,15 @@
 export const ASSET_CATEGORIES = [
-  'equity_funds',
-  'fixed_income_funds',
-  'etfs',
-  'fixed_income',
-  'crypto',
-  'gold',
-  'stocks',
+  // 1. Efectivo y Liquidez
   'remunerated_account',
   'non_remunerated_account',
+  // 2. Inversiones (de núcleo largo plazo a activos satélite / alternativos)
+  'equity_funds',
+  'etfs',
+  'fixed_income_funds',
+  'fixed_income',
+  'gold',
+  'stocks',
+  'crypto',
   'other',
 ] as const;
 
@@ -36,76 +38,13 @@ export interface CategoryMeta {
 }
 
 export const CATEGORY_METADATA: Record<AssetCategoryId, CategoryMeta> = {
-  equity_funds: {
-    id: 'equity_funds',
-    label: 'Fondos de Renta Variable',
-    shortLabel: 'Fondos RV',
-    description: 'Fondos indexados y activos de renta variable (traspasables en España).',
-    group: 'investment',
-    color: '#6366f1', // Indigo
-    defaultTaxTreatment: 'traspasable',
-  },
-  fixed_income_funds: {
-    id: 'fixed_income_funds',
-    label: 'Fondos de Renta Fija',
-    shortLabel: 'Fondos RF',
-    description: 'Fondos indexados de bonos soberanos, corporativos y monetarios (traspasables).',
-    group: 'investment',
-    color: '#06b6d4', // Cyan
-    defaultTaxTreatment: 'traspasable',
-  },
-  etfs: {
-    id: 'etfs',
-    label: 'ETFs',
-    shortLabel: 'ETFs',
-    description: 'Fondos cotizados en bolsa de renta variable, renta fija y sectoriales (no traspasables).',
-    group: 'investment',
-    color: '#8b5cf6', // Violet
-    defaultTaxTreatment: 'no_traspasable',
-  },
-  fixed_income: {
-    id: 'fixed_income',
-    label: 'Renta Fija Normal',
-    shortLabel: 'Renta Fija',
-    description: 'Letras del Tesoro, bonos directos, obligaciones y depósitos a plazo fijo.',
-    group: 'investment',
-    color: '#3b82f6', // Blue
-    defaultTaxTreatment: 'retencion_origen',
-  },
-  crypto: {
-    id: 'crypto',
-    label: 'Criptomonedas',
-    shortLabel: 'Cripto',
-    description: 'Criptomonedas nativas, stablecoins y activos RWA de renta fija tokenizada.',
-    group: 'investment',
-    color: '#f97316', // Orange
-    defaultTaxTreatment: 'no_traspasable',
-  },
-  gold: {
-    id: 'gold',
-    label: 'Oro',
-    shortLabel: 'Oro',
-    description: 'ETCs respaldados por oro físico, oro en lingotes/monedas, mineras y oro tokenizado.',
-    group: 'investment',
-    color: '#eab308', // Amber/Gold
-    defaultTaxTreatment: 'no_traspasable',
-  },
-  stocks: {
-    id: 'stocks',
-    label: 'Acciones',
-    shortLabel: 'Acciones',
-    description: 'Participaciones directas en empresas cotizadas nacionales e internacionales.',
-    group: 'investment',
-    color: '#a855f7', // Purple
-    defaultTaxTreatment: 'no_traspasable',
-  },
   remunerated_account: {
     id: 'remunerated_account',
     label: 'Cuenta Remunerada',
     shortLabel: 'Cta. Remunerada',
     description: 'Liquidez con intereses diarios o mensuales y cobertura bancaria.',
     group: 'cash',
-    color: '#10b981', // Emerald
+    color: '#059669', // Verde oscuro (Emerald 600)
     defaultTaxTreatment: 'retencion_origen',
   },
   non_remunerated_account: {
@@ -114,8 +53,71 @@ export const CATEGORY_METADATA: Record<AssetCategoryId, CategoryMeta> = {
     shortLabel: 'Efectivo',
     description: 'Cuentas corrientes operativas, bancos tradicionales/neobancos y efectivo físico.',
     group: 'cash',
-    color: '#64748b', // Slate
+    color: '#4ade80', // Verde clarito (Green 400)
     defaultTaxTreatment: 'exento_o_na',
+  },
+  equity_funds: {
+    id: 'equity_funds',
+    label: 'Fondos de Renta Variable',
+    shortLabel: 'Fondos RV',
+    description: 'Fondos indexados y activos de renta variable (traspasables en España).',
+    group: 'investment',
+    color: '#8b5cf6', // Morado (Violet 500)
+    defaultTaxTreatment: 'traspasable',
+  },
+  etfs: {
+    id: 'etfs',
+    label: 'ETFs',
+    shortLabel: 'ETFs',
+    description: 'Fondos cotizados en bolsa de renta variable, renta fija y sectoriales (no traspasables).',
+    group: 'investment',
+    color: '#ef4444', // Rojo (Red 500)
+    defaultTaxTreatment: 'no_traspasable',
+  },
+  fixed_income_funds: {
+    id: 'fixed_income_funds',
+    label: 'Fondos de Renta Fija',
+    shortLabel: 'Fondos RF',
+    description: 'Fondos indexados de bonos soberanos, corporativos y monetarios (traspasables).',
+    group: 'investment',
+    color: '#06b6d4', // Azul cian (Cyan 500)
+    defaultTaxTreatment: 'traspasable',
+  },
+  fixed_income: {
+    id: 'fixed_income',
+    label: 'Renta Fija Normal',
+    shortLabel: 'Renta Fija',
+    description: 'Letras del Tesoro, bonos directos, obligaciones y depósitos a plazo fijo.',
+    group: 'investment',
+    color: '#3b82f6', // Azul (Blue 500)
+    defaultTaxTreatment: 'retencion_origen',
+  },
+  gold: {
+    id: 'gold',
+    label: 'Oro',
+    shortLabel: 'Oro',
+    description: 'ETCs respaldados por oro físico, oro en lingotes/monedas, mineras y oro tokenizado.',
+    group: 'investment',
+    color: '#9a7e0e', // Oro medio / ocre dorado antiguo (destaca sobre el naranja BTC)
+    defaultTaxTreatment: 'no_traspasable',
+  },
+  stocks: {
+    id: 'stocks',
+    label: 'Acciones',
+    shortLabel: 'Acciones',
+    description: 'Participaciones directas en empresas cotizadas nacionales e internacionales.',
+    group: 'investment',
+    color: '#d946ef', // Fucsia (Fuchsia 500)
+    defaultTaxTreatment: 'no_traspasable',
+  },
+  crypto: {
+    id: 'crypto',
+    label: 'Criptomonedas',
+    shortLabel: 'Cripto',
+    description: 'Criptomonedas nativas, stablecoins y activos RWA de renta fija tokenizada.',
+    group: 'investment',
+    color: '#f7931a', // Naranja oficial Bitcoin
+    defaultTaxTreatment: 'no_traspasable',
   },
   other: {
     id: 'other',
@@ -123,7 +125,7 @@ export const CATEGORY_METADATA: Record<AssetCategoryId, CategoryMeta> = {
     shortLabel: 'Otros',
     description: 'Planes de pensiones, inmuebles, crowdfunding, materias primas o activos propios.',
     group: 'investment',
-    color: '#ec4899', // Pink
+    color: '#94a3b8', // Gris (Slate 400)
     defaultTaxTreatment: 'no_traspasable',
   },
 };

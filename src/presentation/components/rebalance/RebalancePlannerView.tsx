@@ -108,7 +108,7 @@ export function RebalancePlannerView({ onNotify }: RebalancePlannerViewProps) {
     const borderCol = isDark ? '#1e293b' : '#e2e8f0';
 
     const labels = plan.items.map((i) =>
-      i.label.length > 20 ? `${i.label.slice(0, 18)}…` : i.label,
+      i.label.length > 18 ? `${i.label.slice(0, 16)}…` : i.label,
     );
 
     return {
@@ -131,7 +131,7 @@ export function RebalancePlannerView({ onNotify }: RebalancePlannerViewProps) {
       grid: {
         left: 6,
         right: 12,
-        top: 36,
+        top: 34,
         bottom: 8,
         containLabel: true,
       },
@@ -144,7 +144,7 @@ export function RebalancePlannerView({ onNotify }: RebalancePlannerViewProps) {
           color: textSecondary,
           fontSize: 10,
           interval: 0,
-          rotate: plan.items.length > 3 ? 18 : 0,
+          rotate: plan.items.length > 4 ? 18 : 0,
         },
       },
       yAxis: {
@@ -161,21 +161,21 @@ export function RebalancePlannerView({ onNotify }: RebalancePlannerViewProps) {
         {
           name: 'Peso Actual',
           type: 'bar',
-          barMaxWidth: 22,
+          barMaxWidth: 20,
           itemStyle: { color: '#64748b', borderRadius: [4, 4, 0, 0] },
           data: plan.items.map((i) => Number(i.currentPercent.toFixed(2))),
         },
         {
           name: 'Tras Aportación',
           type: 'bar',
-          barMaxWidth: 22,
-          itemStyle: { color: '#6366f1', borderRadius: [4, 4, 0, 0] },
+          barMaxWidth: 20,
+          itemStyle: { color: '#8b5cf6', borderRadius: [4, 4, 0, 0] },
           data: plan.items.map((i) => Number(i.projectedPercent.toFixed(2))),
         },
         {
           name: 'Objetivo',
           type: 'bar',
-          barMaxWidth: 22,
+          barMaxWidth: 20,
           itemStyle: { color: '#10b981', borderRadius: [4, 4, 0, 0] },
           data: plan.items.map((i) => Number(i.targetPercent.toFixed(2))),
         },
@@ -186,7 +186,7 @@ export function RebalancePlannerView({ onNotify }: RebalancePlannerViewProps) {
   return (
     <section
       aria-label="Planificador de aportación y rebalanceo sin ventas"
-      className="space-y-5"
+      className="space-y-4"
     >
       {/* Cabecera */}
       <div className="flex flex-col justify-between gap-2 sm:flex-row sm:items-center">
@@ -206,7 +206,7 @@ export function RebalancePlannerView({ onNotify }: RebalancePlannerViewProps) {
         </span>
       </div>
 
-      {/* 1. Tarjeta de importe a aportar */}
+      {/* 1. Tarjeta superior de importe a aportar */}
       <div className="rounded-2xl border border-indigo-500/30 bg-gradient-to-br from-indigo-500/10 via-white to-cyan-500/5 p-4 shadow-sm sm:p-5 dark:from-indigo-950/35 dark:via-slate-900/90 dark:to-cyan-950/20">
         <div className="flex flex-col justify-between gap-4 lg:flex-row lg:items-end">
           <div className="space-y-2">
@@ -219,7 +219,7 @@ export function RebalancePlannerView({ onNotify }: RebalancePlannerViewProps) {
             </label>
 
             <div className="flex flex-wrap items-center gap-2">
-              <div className="relative w-full sm:w-44">
+              <div className="relative w-full sm:w-40">
                 <input
                   id="rebalance-contribution"
                   type="text"
@@ -227,7 +227,7 @@ export function RebalancePlannerView({ onNotify }: RebalancePlannerViewProps) {
                   value={contributionText}
                   onChange={(e) => setContributionText(e.target.value)}
                   placeholder="500"
-                  className="tabular-nums-pro w-full rounded-xl border border-slate-300 bg-white py-2.5 pr-8 pl-3.5 text-base font-bold text-slate-900 focus:border-indigo-500 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                  className="tabular-nums-pro w-full rounded-xl border border-slate-300 bg-white py-2 pr-8 pl-3.5 text-base font-bold text-slate-900 focus:border-indigo-500 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-white"
                 />
                 <span className="pointer-events-none absolute top-1/2 right-3 -translate-y-1/2 text-sm font-semibold text-slate-400">
                   €
@@ -254,7 +254,7 @@ export function RebalancePlannerView({ onNotify }: RebalancePlannerViewProps) {
           </div>
 
           {/* Resumen numérico Base Actual -> Base Proyectada */}
-          <div className="flex flex-wrap items-center gap-2.5 sm:gap-4">
+          <div className="flex flex-wrap items-center gap-2.5 sm:gap-3.5">
             <div className="flex-1 rounded-xl border border-slate-200/80 bg-white/80 px-3.5 py-2 sm:flex-initial dark:border-slate-800 dark:bg-slate-950/60">
               <p className="text-[10px] font-medium tracking-wider text-slate-500 uppercase dark:text-slate-400">
                 Base evaluada
@@ -289,154 +289,55 @@ export function RebalancePlannerView({ onNotify }: RebalancePlannerViewProps) {
         </div>
       </div>
 
-      {/* 2. Pesos Objetivo y Horquillas justo debajo de la aportación */}
-      <RebalanceTargetEditor
-        holdings={state.holdings}
-        config={state.rebalanceConfig}
-        projectedBaseEur={plan.projectedBaseEur}
-        privacyMode={privacyMode}
-        onChangeConfig={setRebalanceConfig}
-      />
+      {/* 2. Layout optimizado en 2 columnas en pantallas grandes (xl):
+             Izquierda: Pesos Objetivo y Horquillas | Derecha: Reparto Sugerido + Convergencia */}
+      <div className="grid grid-cols-1 items-start gap-4 xl:grid-cols-12">
+        <div className="xl:col-span-5">
+          <RebalanceTargetEditor
+            holdings={state.holdings}
+            config={state.rebalanceConfig}
+            projectedBaseEur={plan.projectedBaseEur}
+            privacyMode={privacyMode}
+            onChangeConfig={setRebalanceConfig}
+          />
+        </div>
 
-      {/* 3. Reparto sugerido + Gráfico comparativo */}
-      {plan.items.length > 0 && (
-        <div className="space-y-4">
-          <div className="overflow-hidden rounded-2xl border border-slate-200/90 bg-white shadow-sm dark:border-slate-800/90 dark:bg-slate-900/70">
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 px-4 py-3.5 sm:px-5 dark:border-slate-800">
-              <div className="flex items-center gap-2">
-                <Scale className="h-4 w-4 text-indigo-500" />
-                <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
-                  Reparto Sugerido de tu Aportación
-                </h3>
-              </div>
-
-              {!plan.isTargetSumValid && (
-                <span className="text-xs font-medium text-amber-600 dark:text-amber-400">
-                  Ajusta la suma de objetivos al 100% para obtener un reparto
-                  exacto.
-                </span>
-              )}
+        <div className="space-y-4 xl:col-span-7">
+          {plan.items.length === 0 ? (
+            <div className="flex min-h-[260px] flex-col items-center justify-center rounded-2xl border border-dashed border-slate-300 bg-white/60 p-8 text-center dark:border-slate-800 dark:bg-slate-900/40">
+              <Scale className="h-8 w-8 text-indigo-400" />
+              <p className="mt-3 text-sm font-semibold text-slate-900 dark:text-white">
+                Aquí verás el reparto sugerido y la convergencia
+              </p>
+              <p className="mt-1 max-w-md text-xs text-slate-500 dark:text-slate-400">
+                Configura tus pesos objetivo en el panel de la izquierda o pulsa{' '}
+                <strong className="text-slate-700 dark:text-slate-200">
+                  Copiar pesos
+                </strong>{' '}
+                para calcular al instante cuánto aportar a cada posición.
+              </p>
             </div>
-
-            {/* Tarjetas nativas en móvil */}
-            <div className="divide-y divide-slate-100 md:hidden dark:divide-slate-800/70">
-              {plan.items.map((item) => {
-                const hasBands =
-                  item.minBandPercent !== undefined ||
-                  item.maxBandPercent !== undefined;
-                const badge = BAND_BADGE[item.bandStatus];
-
-                return (
-                  <div key={item.targetId} className="space-y-2.5 p-4">
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="flex min-w-0 items-center gap-2">
-                        <span
-                          className="h-2.5 w-2.5 shrink-0 rounded-full"
-                          style={{ backgroundColor: item.color ?? '#6366f1' }}
-                        />
-                        <div className="min-w-0">
-                          <p className="text-xs font-semibold text-slate-900 dark:text-slate-100">
-                            {item.label}
-                          </p>
-                          {item.subtitle && (
-                            <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                              {item.subtitle}
-                            </p>
-                          )}
-                        </div>
-                      </div>
-
-                      <span
-                        className={`tabular-nums-pro shrink-0 rounded-lg px-2.5 py-1 text-xs font-bold ${
-                          item.suggestedContributionEur > 0
-                            ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
-                            : 'bg-slate-100 text-slate-400 dark:bg-slate-800 dark:text-slate-500'
-                        }`}
-                      >
-                        +{formatEur(item.suggestedContributionEur, privacyMode)}
-                      </span>
-                    </div>
-
-                    <div className="grid grid-cols-3 gap-2 rounded-xl bg-slate-50/80 p-2.5 text-center text-[11px] dark:bg-slate-950/50">
-                      <div>
-                        <p className="text-[10px] text-slate-500 dark:text-slate-400">
-                          Actual
-                        </p>
-                        <p className="tabular-nums-pro font-semibold text-slate-900 dark:text-white">
-                          {formatPercent(item.currentPercent, 1)}
-                        </p>
-                        <p className="tabular-nums-pro text-[10px] text-slate-400">
-                          {formatEur(item.currentEur, privacyMode)}
-                        </p>
-                      </div>
-                      <div>
-                        <p className="text-[10px] text-slate-500 dark:text-slate-400">
-                          Objetivo
-                        </p>
-                        <p className="tabular-nums-pro font-semibold text-indigo-600 dark:text-indigo-300">
-                          {formatPercent(item.targetPercent, 1)}
-                        </p>
-                        <p className="tabular-nums-pro text-[10px] text-slate-400">
-                          {item.driftPercent > 0 ? '+' : ''}
-                          {formatPercent(item.driftPercent, 1)}
-                        </p>
-                      </div>
-                      <div>
-                        <p className="text-[10px] text-slate-500 dark:text-slate-400">
-                          Tras aportar
-                        </p>
-                        <p className="tabular-nums-pro font-semibold text-slate-900 dark:text-white">
-                          {formatPercent(item.projectedPercent, 1)}
-                        </p>
-                        <p className="tabular-nums-pro text-[10px] text-slate-400">
-                          {formatEur(item.projectedEur, privacyMode)}
-                        </p>
-                      </div>
-                    </div>
-
-                    {hasBands && (
-                      <div className="flex items-center justify-between text-[11px]">
-                        <span className="text-slate-400">
-                          Horquilla [{item.minBandPercent ?? '0'}% –{' '}
-                          {item.maxBandPercent ?? '100'}%]
-                        </span>
-                        <span
-                          className={`inline-flex rounded-md border px-2 py-0.5 text-[10px] font-semibold ${badge.className}`}
-                        >
-                          {badge.label}
-                        </span>
-                      </div>
-                    )}
+          ) : (
+            <>
+              {/* Tabla / Tarjetas de Reparto Sugerido */}
+              <div className="overflow-hidden rounded-2xl border border-slate-200/90 bg-white shadow-sm dark:border-slate-800/90 dark:bg-slate-900/70">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 px-4 py-3 dark:border-slate-800">
+                  <div className="flex items-center gap-2">
+                    <Scale className="h-4 w-4 text-indigo-500" />
+                    <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
+                      Reparto Sugerido de tu Aportación
+                    </h3>
                   </div>
-                );
-              })}
-            </div>
 
-            {/* Tabla completa en escritorio */}
-            <div className="hidden overflow-x-auto md:block">
-              <table className="w-full text-left text-xs">
-                <thead>
-                  <tr className="border-b border-slate-100 bg-slate-50/70 text-[10px] uppercase tracking-wider text-slate-500 dark:border-slate-800 dark:bg-slate-950/40 dark:text-slate-400">
-                    <th className="py-2.5 pr-3 pl-5 font-medium">Elemento</th>
-                    <th className="px-3 py-2.5 text-right font-medium">
-                      Actual
-                    </th>
-                    <th className="px-3 py-2.5 text-right font-medium">
-                      Objetivo
-                    </th>
-                    <th className="px-3 py-2.5 text-right font-medium">
-                      Desvío
-                    </th>
-                    <th className="px-3 py-2.5 font-medium">Estado</th>
-                    <th className="px-3 py-2.5 text-right font-medium">
-                      Aportar (€)
-                    </th>
-                    <th className="py-2.5 pr-5 pl-3 text-right font-medium">
-                      Tras aportar
-                    </th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70">
+                  {!plan.isTargetSumValid && (
+                    <span className="text-[11px] font-medium text-amber-600 dark:text-amber-400">
+                      Ajusta la suma al 100% para un reparto exacto.
+                    </span>
+                  )}
+                </div>
+
+                {/* Tarjetas nativas en móvil */}
+                <div className="divide-y divide-slate-100 md:hidden dark:divide-slate-800/70">
                   {plan.items.map((item) => {
                     const hasBands =
                       item.minBandPercent !== undefined ||
@@ -444,18 +345,17 @@ export function RebalancePlannerView({ onNotify }: RebalancePlannerViewProps) {
                     const badge = BAND_BADGE[item.bandStatus];
 
                     return (
-                      <tr
-                        key={item.targetId}
-                        className="transition-colors hover:bg-slate-50/80 dark:hover:bg-slate-800/40"
-                      >
-                        <td className="py-3 pr-3 pl-5">
-                          <div className="flex items-center gap-2.5">
+                      <div key={item.targetId} className="space-y-2.5 p-3.5">
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="flex min-w-0 items-center gap-2">
                             <span
                               className="h-2.5 w-2.5 shrink-0 rounded-full"
-                              style={{ backgroundColor: item.color ?? '#6366f1' }}
+                              style={{
+                                backgroundColor: item.color ?? '#6366f1',
+                              }}
                             />
                             <div className="min-w-0">
-                              <p className="font-medium text-slate-900 dark:text-slate-100">
+                              <p className="text-xs font-semibold text-slate-900 dark:text-slate-100">
                                 {item.label}
                               </p>
                               {item.subtitle && (
@@ -465,67 +365,9 @@ export function RebalancePlannerView({ onNotify }: RebalancePlannerViewProps) {
                               )}
                             </div>
                           </div>
-                        </td>
 
-                        <td className="tabular-nums-pro px-3 py-3 text-right">
-                          <p className="font-semibold text-slate-900 dark:text-white">
-                            {formatPercent(item.currentPercent, 1)}
-                          </p>
-                          <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                            {formatEur(item.currentEur, privacyMode)}
-                          </p>
-                        </td>
-
-                        <td className="tabular-nums-pro px-3 py-3 text-right">
-                          <p className="font-semibold text-indigo-600 dark:text-indigo-300">
-                            {formatPercent(item.targetPercent, 1)}
-                          </p>
-                          {hasBands && (
-                            <p className="text-[10px] text-slate-400 dark:text-slate-500">
-                              [{item.minBandPercent ?? '0'}% –{' '}
-                              {item.maxBandPercent ?? '100'}%]
-                            </p>
-                          )}
-                        </td>
-
-                        <td className="tabular-nums-pro px-3 py-3 text-right">
                           <span
-                            className={`inline-flex items-center gap-0.5 font-medium ${
-                              item.driftPercent > 0.5
-                                ? 'text-amber-600 dark:text-amber-400'
-                                : item.driftPercent < -0.5
-                                  ? 'text-cyan-600 dark:text-cyan-400'
-                                  : 'text-emerald-600 dark:text-emerald-400'
-                            }`}
-                          >
-                            {item.driftPercent > 0.5 && (
-                              <TrendingUp className="h-3 w-3" />
-                            )}
-                            {item.driftPercent < -0.5 && (
-                              <TrendingDown className="h-3 w-3" />
-                            )}
-                            {item.driftPercent > 0 ? '+' : ''}
-                            {formatPercent(item.driftPercent, 1)}
-                          </span>
-                        </td>
-
-                        <td className="px-3 py-3">
-                          {hasBands ? (
-                            <span
-                              className={`inline-flex rounded-md border px-2 py-0.5 text-[10px] font-semibold ${badge.className}`}
-                            >
-                              {badge.label}
-                            </span>
-                          ) : (
-                            <span className="text-[11px] text-slate-400 dark:text-slate-500">
-                              Sin banda
-                            </span>
-                          )}
-                        </td>
-
-                        <td className="tabular-nums-pro px-3 py-3 text-right">
-                          <span
-                            className={`inline-flex rounded-lg px-2.5 py-1 text-xs font-bold ${
+                            className={`tabular-nums-pro shrink-0 rounded-lg px-2.5 py-1 text-xs font-bold ${
                               item.suggestedContributionEur > 0
                                 ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
                                 : 'bg-slate-100 text-slate-400 dark:bg-slate-800 dark:text-slate-500'
@@ -537,37 +379,219 @@ export function RebalancePlannerView({ onNotify }: RebalancePlannerViewProps) {
                               privacyMode,
                             )}
                           </span>
-                        </td>
+                        </div>
 
-                        <td className="tabular-nums-pro py-3 pr-5 pl-3 text-right">
-                          <p className="font-semibold text-slate-900 dark:text-white">
-                            {formatPercent(item.projectedPercent, 1)}
-                          </p>
-                          <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                            {formatEur(item.projectedEur, privacyMode)}
-                          </p>
-                        </td>
-                      </tr>
+                        <div className="grid grid-cols-3 gap-2 rounded-xl bg-slate-50/80 p-2 text-center text-[11px] dark:bg-slate-950/50">
+                          <div>
+                            <p className="text-[10px] text-slate-500 dark:text-slate-400">
+                              Actual
+                            </p>
+                            <p className="tabular-nums-pro font-semibold text-slate-900 dark:text-white">
+                              {formatPercent(item.currentPercent, 1)}
+                            </p>
+                            <p className="tabular-nums-pro text-[10px] text-slate-400">
+                              {formatEur(item.currentEur, privacyMode)}
+                            </p>
+                          </div>
+                          <div>
+                            <p className="text-[10px] text-slate-500 dark:text-slate-400">
+                              Objetivo
+                            </p>
+                            <p className="tabular-nums-pro font-semibold text-indigo-600 dark:text-indigo-300">
+                              {formatPercent(item.targetPercent, 1)}
+                            </p>
+                            <p className="tabular-nums-pro text-[10px] text-slate-400">
+                              {item.driftPercent > 0 ? '+' : ''}
+                              {formatPercent(item.driftPercent, 1)}
+                            </p>
+                          </div>
+                          <div>
+                            <p className="text-[10px] text-slate-500 dark:text-slate-400">
+                              Tras aportar
+                            </p>
+                            <p className="tabular-nums-pro font-semibold text-slate-900 dark:text-white">
+                              {formatPercent(item.projectedPercent, 1)}
+                            </p>
+                            <p className="tabular-nums-pro text-[10px] text-slate-400">
+                              {formatEur(item.projectedEur, privacyMode)}
+                            </p>
+                          </div>
+                        </div>
+
+                        {hasBands && (
+                          <div className="flex items-center justify-between text-[11px]">
+                            <span className="text-slate-400">
+                              Horquilla [{item.minBandPercent ?? '0'}% –{' '}
+                              {item.maxBandPercent ?? '100'}%]
+                            </span>
+                            <span
+                              className={`inline-flex rounded-md border px-2 py-0.5 text-[10px] font-semibold ${badge.className}`}
+                            >
+                              {badge.label}
+                            </span>
+                          </div>
+                        )}
+                      </div>
                     );
                   })}
-                </tbody>
-              </table>
-            </div>
-          </div>
+                </div>
 
-          {/* Gráfico comparativo Actual vs Tras Aportación vs Objetivo */}
-          <div className="rounded-2xl border border-slate-200/90 bg-white p-4 shadow-sm sm:p-5 dark:border-slate-800/90 dark:bg-slate-900/70">
-            <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
-              Convergencia hacia tu Distribución Objetivo (%)
-            </h3>
-            <p className="mb-2 text-xs text-slate-500 dark:text-slate-400">
-              Compara tu peso actual frente al resultado inmediato tras aplicar
-              la aportación sugerida
-            </p>
-            <EChartCanvas option={chartOption} height={260} />
-          </div>
+                {/* Tabla compacta optimizada para columna derecha */}
+                <div className="hidden overflow-x-auto md:block">
+                  <table className="w-full text-left text-xs">
+                    <thead>
+                      <tr className="border-b border-slate-100 bg-slate-50/70 text-[10px] uppercase tracking-wider text-slate-500 dark:border-slate-800 dark:bg-slate-950/40 dark:text-slate-400">
+                        <th className="py-2.5 pr-2 pl-4 font-medium">
+                          Elemento
+                        </th>
+                        <th className="px-2 py-2.5 text-right font-medium">
+                          Actual
+                        </th>
+                        <th className="px-2 py-2.5 text-right font-medium">
+                          Objetivo
+                        </th>
+                        <th className="px-2 py-2.5 text-right font-medium">
+                          Desvío
+                        </th>
+                        <th className="px-2 py-2.5 text-right font-medium">
+                          Aportar (€)
+                        </th>
+                        <th className="py-2.5 pr-4 pl-2 text-right font-medium">
+                          Tras aportar
+                        </th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70">
+                      {plan.items.map((item) => {
+                        const hasBands =
+                          item.minBandPercent !== undefined ||
+                          item.maxBandPercent !== undefined;
+                        const badge = BAND_BADGE[item.bandStatus];
+
+                        return (
+                          <tr
+                            key={item.targetId}
+                            className="transition-colors hover:bg-slate-50/80 dark:hover:bg-slate-800/40"
+                          >
+                            <td className="py-2.5 pr-2 pl-4">
+                              <div className="flex items-center gap-2">
+                                <span
+                                  className="h-2.5 w-2.5 shrink-0 rounded-full"
+                                  style={{
+                                    backgroundColor: item.color ?? '#6366f1',
+                                  }}
+                                />
+                                <div className="min-w-0">
+                                  <p className="max-w-[200px] truncate font-medium text-slate-900 dark:text-slate-100">
+                                    {item.label}
+                                  </p>
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    {item.subtitle && (
+                                      <span className="text-[10px] text-slate-500 dark:text-slate-400">
+                                        {item.subtitle}
+                                      </span>
+                                    )}
+                                    {hasBands && (
+                                      <span
+                                        className={`inline-flex rounded border px-1.5 py-0 text-[9px] font-semibold ${badge.className}`}
+                                      >
+                                        {badge.label}
+                                      </span>
+                                    )}
+                                  </div>
+                                </div>
+                              </div>
+                            </td>
+
+                            <td className="tabular-nums-pro px-2 py-2.5 text-right">
+                              <p className="font-semibold text-slate-900 dark:text-white">
+                                {formatPercent(item.currentPercent, 1)}
+                              </p>
+                              <p className="text-[10px] text-slate-500 dark:text-slate-400">
+                                {formatEur(item.currentEur, privacyMode)}
+                              </p>
+                            </td>
+
+                            <td className="tabular-nums-pro px-2 py-2.5 text-right">
+                              <p className="font-semibold text-indigo-600 dark:text-indigo-300">
+                                {formatPercent(item.targetPercent, 1)}
+                              </p>
+                              {hasBands && (
+                                <p className="text-[10px] text-slate-400 dark:text-slate-500">
+                                  [{item.minBandPercent ?? '0'}–
+                                  {item.maxBandPercent ?? '100'}%]
+                                </p>
+                              )}
+                            </td>
+
+                            <td className="tabular-nums-pro px-2 py-2.5 text-right">
+                              <span
+                                className={`inline-flex items-center gap-0.5 font-medium ${
+                                  item.driftPercent > 0.5
+                                    ? 'text-amber-600 dark:text-amber-400'
+                                    : item.driftPercent < -0.5
+                                      ? 'text-cyan-600 dark:text-cyan-400'
+                                      : 'text-emerald-600 dark:text-emerald-400'
+                                }`}
+                              >
+                                {item.driftPercent > 0.5 && (
+                                  <TrendingUp className="h-3 w-3" />
+                                )}
+                                {item.driftPercent < -0.5 && (
+                                  <TrendingDown className="h-3 w-3" />
+                                )}
+                                {item.driftPercent > 0 ? '+' : ''}
+                                {formatPercent(item.driftPercent, 1)}
+                              </span>
+                            </td>
+
+                            <td className="tabular-nums-pro px-2 py-2.5 text-right">
+                              <span
+                                className={`inline-flex rounded-lg px-2 py-1 text-xs font-bold ${
+                                  item.suggestedContributionEur > 0
+                                    ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                                    : 'bg-slate-100 text-slate-400 dark:bg-slate-800 dark:text-slate-500'
+                                }`}
+                              >
+                                +
+                                {formatEur(
+                                  item.suggestedContributionEur,
+                                  privacyMode,
+                                )}
+                              </span>
+                            </td>
+
+                            <td className="tabular-nums-pro py-2.5 pr-4 pl-2 text-right">
+                              <p className="font-semibold text-slate-900 dark:text-white">
+                                {formatPercent(item.projectedPercent, 1)}
+                              </p>
+                              <p className="text-[10px] text-slate-500 dark:text-slate-400">
+                                {formatEur(item.projectedEur, privacyMode)}
+                              </p>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
+              {/* Gráfico comparativo Actual vs Tras Aportación vs Objetivo */}
+              <div className="rounded-2xl border border-slate-200/90 bg-white p-4 shadow-sm dark:border-slate-800/90 dark:bg-slate-900/70">
+                <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
+                  Convergencia hacia tu Distribución Objetivo (%)
+                </h3>
+                <p className="mb-2 text-xs text-slate-500 dark:text-slate-400">
+                  Compara tu peso actual frente al resultado inmediato tras
+                  aplicar la aportación sugerida
+                </p>
+                <EChartCanvas option={chartOption} height={250} />
+              </div>
+            </>
+          )}
         </div>
-      )}
+      </div>
     </section>
   );
 }
