@@ -1,5 +1,13 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
-import { Check, Copy, Pencil, Trash2, TrendingUp, X } from 'lucide-react';
+import {
+  Check,
+  Copy,
+  Pencil,
+  Trash2,
+  TrendingDown,
+  TrendingUp,
+  X,
+} from 'lucide-react';
 import {
   TAX_TREATMENT_LABELS,
   type PortfolioHolding,
@@ -10,6 +18,8 @@ import { formatEur, formatPercent, formatTer } from '../../utils/formatters';
 
 interface HoldingRowProps {
   readonly metric: HoldingMetric;
+  readonly annualReturnPct: number | null;
+  readonly annualReturnHint?: string;
   readonly privacyMode: boolean;
   readonly onUpdateAmount: (id: string, amountEur: number) => void;
   readonly onEdit: (holding: PortfolioHolding) => void;
@@ -30,6 +40,37 @@ const TAX_BADGE_STYLES: Record<TaxTreatment, string> = {
   exento_o_na:
     'border-slate-300/60 bg-slate-100 text-slate-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300',
 };
+
+function formatSignedAnnualPct(value: number | null): string {
+  if (value === null || !Number.isFinite(value)) return '—';
+  const sign = value > 0.005 ? '+' : '';
+  return `${sign}${value.toLocaleString('es-ES', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  })}%`;
+}
+
+function getReturnToneText(value: number | null): string {
+  if (value === null || !Number.isFinite(value)) {
+    return 'text-slate-400 dark:text-slate-500';
+  }
+  if (value > 0.05) return 'text-emerald-600 dark:text-emerald-400';
+  if (value < -0.05) return 'text-rose-600 dark:text-rose-400';
+  return 'text-slate-600 dark:text-slate-300';
+}
+
+function getReturnPillClass(value: number | null): string {
+  if (value === null || !Number.isFinite(value)) {
+    return 'bg-slate-100 text-slate-500 dark:bg-slate-800 dark:text-slate-400';
+  }
+  if (value > 0.05) {
+    return 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300';
+  }
+  if (value < -0.05) {
+    return 'bg-rose-500/15 text-rose-700 dark:text-rose-300';
+  }
+  return 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300';
+}
 
 function useHoldingInlineActions({
   holding,
@@ -131,6 +172,8 @@ function useHoldingInlineActions({
  */
 export function HoldingRow({
   metric,
+  annualReturnPct,
+  annualReturnHint,
   privacyMode,
   onUpdateAmount,
   onEdit,
@@ -170,12 +213,6 @@ export function HoldingRow({
             {holding.isCustom && (
               <span className="rounded bg-fuchsia-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-fuchsia-600 dark:text-fuchsia-300">
                 Personalizado
-              </span>
-            )}
-            {holding.expectedAnnualReturnPct !== undefined && (
-              <span className="tabular-nums-pro inline-flex items-center gap-0.5 rounded bg-indigo-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-600 dark:text-indigo-300">
-                <TrendingUp className="h-2.5 w-2.5" />
-                {formatPercent(holding.expectedAnnualReturnPct, 1)}/año
               </span>
             )}
           </div>
@@ -231,6 +268,29 @@ export function HoldingRow({
       {/* TER */}
       <td className="tabular-nums-pro px-3 py-3 text-right text-xs text-slate-600 dark:text-slate-300">
         {formatTer(holding.ter)}
+      </td>
+
+      {/* Rentabilidad anual media */}
+      <td
+        className="px-3 py-3 text-right"
+        title={annualReturnHint ?? 'Rentabilidad anual media estimada (EUR)'}
+      >
+        <div
+          className={`tabular-nums-pro inline-flex items-center justify-end gap-0.5 text-xs font-semibold ${getReturnToneText(annualReturnPct)}`}
+        >
+          {annualReturnPct !== null && annualReturnPct > 0.05 && (
+            <TrendingUp className="h-3 w-3 shrink-0" />
+          )}
+          {annualReturnPct !== null && annualReturnPct < -0.05 && (
+            <TrendingDown className="h-3 w-3 shrink-0" />
+          )}
+          <span>{formatSignedAnnualPct(annualReturnPct)}</span>
+        </div>
+        {annualReturnHint && (
+          <p className="text-[10px] text-slate-400 dark:text-slate-500">
+            {annualReturnHint}
+          </p>
+        )}
       </td>
 
       {/* Importe EUR con edición inline */}
@@ -316,6 +376,8 @@ export function HoldingRow({
  */
 export function HoldingMobileCard({
   metric,
+  annualReturnPct,
+  annualReturnHint,
   privacyMode,
   onUpdateAmount,
   onEdit,
@@ -356,12 +418,17 @@ export function HoldingMobileCard({
                 Personalizado
               </span>
             )}
-            {holding.expectedAnnualReturnPct !== undefined && (
-              <span className="tabular-nums-pro inline-flex items-center gap-0.5 rounded bg-indigo-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-600 dark:text-indigo-300">
+            <span
+              title={annualReturnHint}
+              className={`tabular-nums-pro inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[10px] font-semibold ${getReturnPillClass(annualReturnPct)}`}
+            >
+              {annualReturnPct !== null && annualReturnPct < -0.05 ? (
+                <TrendingDown className="h-2.5 w-2.5" />
+              ) : (
                 <TrendingUp className="h-2.5 w-2.5" />
-                {formatPercent(holding.expectedAnnualReturnPct, 1)}/año
-              </span>
-            )}
+              )}
+              {formatSignedAnnualPct(annualReturnPct)}/año
+            </span>
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400">

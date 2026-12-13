@@ -133,6 +133,7 @@ export function createDemoPortfolioState(): PortfolioState {
       isCustom: false,
       amountEur: 10.01,
       ter: 0,
+      expectedAnnualReturnPct: 2.5,
       taxTreatment: 'retencion_origen',
       platform: 'Trade Republic',
       platformRegion: 'es',

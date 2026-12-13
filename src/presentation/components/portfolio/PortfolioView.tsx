@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   ChevronDown,
   ChevronRight,
@@ -19,7 +19,18 @@ import {
   type LiquidityGroup,
   type PortfolioHolding,
 } from '../../../domain/models/asset';
+import {
+  HISTORICAL_MAX_YEAR,
+  HISTORICAL_MIN_YEAR,
+  type HistoricalReturnsDatabase,
+  type HoldingHistoricalPerformance,
+} from '../../../domain/models/historical';
 import type { CategoryBreakdown } from '../../../domain/models/metrics';
+import { evaluatePortfolioHistoricalPerformance } from '../../../domain/services/historicalCalculator';
+import {
+  getInitialReturnsDatabase,
+  syncReturnsDatabaseInBackground,
+} from '../../../infrastructure/historical/returnsService';
 import { formatEur, formatPercent } from '../../utils/formatters';
 import type { HudHighlight } from '../layout/KpiBar';
 import { HoldingMobileCard, HoldingRow } from './HoldingRow';
@@ -44,6 +55,28 @@ function normalizeSearch(value: string): string {
     .trim();
 }
 
+function buildReturnHint(
+  holding: PortfolioHolding,
+  perf: HoldingHistoricalPerformance | undefined,
+  startYear: number,
+  endYear: number,
+): string {
+  if (!perf) return 'Sin datos';
+  if (perf.usesCustomReturn) {
+    return holding.category === 'remunerated_account' ? 'TAE' : 'Manual';
+  }
+  if (holding.category === 'non_remunerated_account') {
+    return 'Efectivo';
+  }
+  if (perf.result.cagrPct === null) {
+    return 'Sin histórico';
+  }
+  if (perf.result.isPartialRange && perf.result.effectiveStartYear !== null) {
+    return `Desde ${perf.result.effectiveStartYear}`;
+  }
+  return `${startYear}–${endYear}`;
+}
+
 export function PortfolioView({
   selectedCategory,
   onSelectCategory,
@@ -64,6 +97,37 @@ export function PortfolioView({
   const [collapsedCategories, setCollapsedCategories] = useState<
     Readonly<Record<string, boolean>>
   >({});
+  const [returnsDb, setReturnsDb] = useState<HistoricalReturnsDatabase>(() =>
+    getInitialReturnsDatabase(),
+  );
+
+  useEffect(() => {
+    let active = true;
+    syncReturnsDatabaseInBackground().then((res) => {
+      if (active) setReturnsDb(res.database);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const returnsRange = useMemo(
+    () => ({
+      startYear: Math.max(HISTORICAL_MIN_YEAR, HISTORICAL_MAX_YEAR - 10),
+      endYear: HISTORICAL_MAX_YEAR,
+    }),
+    [],
+  );
+
+  const performanceByHoldingId = useMemo(() => {
+    const evaluated = evaluatePortfolioHistoricalPerformance(
+      state.holdings,
+      returnsDb,
+      returnsRange,
+      { applyFees: false, applyInflation: false },
+    );
+    return new Map(evaluated.items.map((item) => [item.holding.id, item]));
+  }, [returnsDb, returnsRange, state.holdings]);
 
   const privacyMode = state.uiPreferences.privacyMode;
   const hideEmptyCategories = state.uiPreferences.hideEmptyCategories;
@@ -281,17 +345,27 @@ export function PortfolioView({
               <>
                 {/* Vista móvil nativa */}
                 <div className="divide-y divide-slate-100 md:hidden dark:divide-slate-800/70">
-                  {cat.holdings.map((metric) => (
-                    <HoldingMobileCard
-                      key={metric.holding.id}
-                      metric={metric}
-                      privacyMode={privacyMode}
-                      onUpdateAmount={updateHoldingAmount}
-                      onEdit={onEditHolding}
-                      onDelete={handleDeleteHolding}
-                      onNotify={onNotify}
-                    />
-                  ))}
+                  {cat.holdings.map((metric) => {
+                    const perf = performanceByHoldingId.get(metric.holding.id);
+                    return (
+                      <HoldingMobileCard
+                        key={metric.holding.id}
+                        metric={metric}
+                        annualReturnPct={perf?.result.cagrPct ?? null}
+                        annualReturnHint={buildReturnHint(
+                          metric.holding,
+                          perf,
+                          returnsRange.startYear,
+                          returnsRange.endYear,
+                        )}
+                        privacyMode={privacyMode}
+                        onUpdateAmount={updateHoldingAmount}
+                        onEdit={onEditHolding}
+                        onDelete={handleDeleteHolding}
+                        onNotify={onNotify}
+                      />
+                    );
+                  })}
                 </div>
 
                 {/* Vista escritorio */}
@@ -304,6 +378,9 @@ export function PortfolioView({
                         <th className="px-3 py-2.5 font-medium">Fiscalidad</th>
                         <th className="px-3 py-2.5 text-right font-medium">
                           TER
+                        </th>
+                        <th className="px-3 py-2.5 text-right font-medium">
+                          Rent. / año
                         </th>
                         <th className="px-3 py-2.5 text-right font-medium">
                           Importe (€)
@@ -320,17 +397,29 @@ export function PortfolioView({
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70">
-                      {cat.holdings.map((metric) => (
-                        <HoldingRow
-                          key={metric.holding.id}
-                          metric={metric}
-                          privacyMode={privacyMode}
-                          onUpdateAmount={updateHoldingAmount}
-                          onEdit={onEditHolding}
-                          onDelete={handleDeleteHolding}
-                          onNotify={onNotify}
-                        />
-                      ))}
+                      {cat.holdings.map((metric) => {
+                        const perf = performanceByHoldingId.get(
+                          metric.holding.id,
+                        );
+                        return (
+                          <HoldingRow
+                            key={metric.holding.id}
+                            metric={metric}
+                            annualReturnPct={perf?.result.cagrPct ?? null}
+                            annualReturnHint={buildReturnHint(
+                              metric.holding,
+                              perf,
+                              returnsRange.startYear,
+                              returnsRange.endYear,
+                            )}
+                            privacyMode={privacyMode}
+                            onUpdateAmount={updateHoldingAmount}
+                            onEdit={onEditHolding}
+                            onDelete={handleDeleteHolding}
+                            onNotify={onNotify}
+                          />
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>

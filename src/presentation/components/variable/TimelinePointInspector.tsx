@@ -42,6 +42,8 @@ interface TimelinePointInspectorProps {
   readonly isDark: boolean;
   readonly isDesktop: boolean;
   readonly privacyMode: boolean;
+  readonly isCashEnabled?: boolean;
+  readonly isInvestmentEnabled?: boolean;
   readonly onClose: () => void;
 }
 
@@ -51,30 +53,83 @@ export function TimelinePointInspector({
   isDark,
   isDesktop,
   privacyMode,
+  isCashEnabled = true,
+  isInvestmentEnabled = true,
   onClose,
 }: TimelinePointInspectorProps) {
   const wrapperRef = useRef<HTMLDivElement | null>(null);
-  const [bodyMaxHeightPx, setBodyMaxHeightPx] = useState<number>(360);
+  const [containerMaxHeightPx, setContainerMaxHeightPx] = useState<number>(420);
 
-  // Calcula dinámicamente el espacio real restante hasta el borde inferior del viewport (evita cortes en móvil)
+  // Calcula de forma universal el alto máximo real visible hasta el borde inferior del viewport
+  // (y del contenedor scrollable en PC), para que NUNCA se corte el final del último bloque.
   useEffect(() => {
     const updateMaxHeight = () => {
       const el = wrapperRef.current;
       if (!el || typeof window === 'undefined') return;
+
+      const vv = window.visualViewport;
+      let effectiveBottom = vv
+        ? vv.offsetTop + vv.height
+        : window.innerHeight;
+
+      let ancestor = el.parentElement;
+      while (
+        ancestor &&
+        ancestor !== document.body &&
+        ancestor !== document.documentElement
+      ) {
+        const oy = window.getComputedStyle(ancestor).overflowY;
+        if (
+          oy === 'auto' ||
+          oy === 'scroll' ||
+          oy === 'hidden' ||
+          oy === 'clip'
+        ) {
+          effectiveBottom = Math.min(
+            effectiveBottom,
+            ancestor.getBoundingClientRect().bottom,
+          );
+          break;
+        }
+        ancestor = ancestor.parentElement;
+      }
+
       const top = el.getBoundingClientRect().top;
-      // Reserva ~44px para la cabecera fija del inspector + 14px de margen inferior
-      const available = Math.floor(window.innerHeight - top - 58);
-      setBodyMaxHeightPx(Math.max(170, Math.min(isDesktop ? 520 : 480, available)));
+      const available = Math.floor(effectiveBottom - top - 10);
+      const safeMax = Math.max(
+        110,
+        Math.min(isDesktop ? 620 : 560, available),
+      );
+      setContainerMaxHeightPx(safeMax);
     };
 
-    updateMaxHeight();
+    const rafId = window.requestAnimationFrame(updateMaxHeight);
     window.addEventListener('resize', updateMaxHeight);
-    window.addEventListener('scroll', updateMaxHeight, { passive: true });
+    window.addEventListener('scroll', updateMaxHeight, {
+      passive: true,
+      capture: true,
+    });
+    window.visualViewport?.addEventListener('resize', updateMaxHeight);
+    window.visualViewport?.addEventListener('scroll', updateMaxHeight);
+
+    let observer: ResizeObserver | undefined;
+    if (
+      typeof ResizeObserver !== 'undefined' &&
+      wrapperRef.current?.parentElement
+    ) {
+      observer = new ResizeObserver(updateMaxHeight);
+      observer.observe(wrapperRef.current.parentElement);
+    }
+
     return () => {
+      window.cancelAnimationFrame(rafId);
       window.removeEventListener('resize', updateMaxHeight);
-      window.removeEventListener('scroll', updateMaxHeight);
+      window.removeEventListener('scroll', updateMaxHeight, { capture: true });
+      window.visualViewport?.removeEventListener('resize', updateMaxHeight);
+      window.visualViewport?.removeEventListener('scroll', updateMaxHeight);
+      observer?.disconnect();
     };
-  }, [isDesktop, data.title]);
+  }, [isDesktop, data.title, data.rows.length]);
 
   // 1. Agregación por categoría (para la rueda "Distribución por Categoría")
   const categoryBreakdown = useMemo(() => {
@@ -202,20 +257,22 @@ export function TimelinePointInspector({
       value: number;
       itemStyle: { color: string };
     }> = [];
-    if (investVsCash.investedEur > 0) {
+    if (isInvestmentEnabled && investVsCash.investedEur > 0) {
       slices.push({
         name: 'Inversión',
         value: investVsCash.investedEur,
         itemStyle: { color: '#8b5cf6' },
       });
     }
-    if (investVsCash.cashEur > 0) {
+    if (isCashEnabled && investVsCash.cashEur > 0) {
       slices.push({
         name: 'Efectivo',
         value: investVsCash.cashEur,
         itemStyle: { color: '#10b981' },
       });
     }
+
+    const showCashCenter = !isInvestmentEnabled && isCashEnabled;
 
     return {
       backgroundColor: 'transparent',
@@ -238,8 +295,11 @@ export function TimelinePointInspector({
         },
       },
       title: {
-        text: formatPercent(investVsCash.investedPct, 1),
-        subtext: 'INVERTIDO',
+        text: formatPercent(
+          showCashCenter ? investVsCash.cashPct : investVsCash.investedPct,
+          1,
+        ),
+        subtext: showCashCenter ? 'EFECTIVO' : 'INVERTIDO',
         left: 'center',
         top: '39%',
         itemGap: 2,
@@ -273,7 +333,7 @@ export function TimelinePointInspector({
         },
       ],
     };
-  }, [investVsCash, isDark, privacyMode]);
+  }, [investVsCash, isCashEnabled, isDark, isInvestmentEnabled, privacyMode]);
 
   const hasPositiveTotal = investVsCash.total > 0;
 
@@ -282,68 +342,67 @@ export function TimelinePointInspector({
       ref={wrapperRef}
       role="status"
       aria-live="polite"
-      className="absolute top-full right-0 left-0 z-30 mt-1.5 overflow-hidden rounded-2xl border border-indigo-500/40 bg-white/98 shadow-2xl backdrop-blur-md dark:border-slate-700 dark:bg-slate-900/98"
+      style={{ maxHeight: `${containerMaxHeightPx}px` }}
+      className="absolute top-full right-0 left-0 z-30 mt-1.5 flex flex-col overflow-hidden rounded-2xl border border-indigo-500/40 bg-white/98 shadow-2xl backdrop-blur-md dark:border-slate-700 dark:bg-slate-900/98"
     >
-      {/* Cabecera fija del inspector */}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 bg-slate-50/70 px-3 py-2 dark:border-slate-800 dark:bg-slate-950/60">
-        <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-          <span className="tabular-nums-pro text-xs font-bold text-slate-900 dark:text-white">
-            {data.title}
-          </span>
-          {data.badge && (
-            <span
-              className={`rounded-full px-1.5 py-0 text-[9px] font-bold ${
-                data.badge.tone === 'deficit'
-                  ? 'bg-rose-500/20 text-rose-600 dark:text-rose-300'
-                  : data.badge.tone === 'today'
-                    ? 'bg-indigo-500/15 text-indigo-600 dark:text-indigo-300'
-                    : 'bg-cyan-500/15 text-cyan-700 dark:text-cyan-300'
-              }`}
-            >
-              {data.badge.label}
+      {/* Cabecera fija: la X SIEMPRE anclada arriba a la derecha, nunca junto a los euros */}
+      <div className="flex shrink-0 items-start justify-between gap-2 border-b border-slate-100 bg-slate-50/70 px-3 py-2 dark:border-slate-800 dark:bg-slate-950/60">
+        <div className="flex min-w-0 flex-1 flex-wrap items-center justify-between gap-x-3 gap-y-1">
+          <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+            <span className="tabular-nums-pro text-xs font-bold text-slate-900 dark:text-white">
+              {data.title}
             </span>
-          )}
-          {isPinned ? (
-            <span className="inline-flex items-center gap-0.5 rounded-full bg-indigo-500/15 px-1.5 py-0 text-[9px] font-bold text-indigo-600 dark:text-indigo-300">
-              <Pin className="h-2.5 w-2.5" />
-              Fijado
-            </span>
-          ) : (
-            isDesktop && (
-              <span className="text-[10px] text-slate-400 dark:text-slate-500">
-                · Clic en el gráfico para fijar e interactuar con las ruedas
+            {data.badge && (
+              <span
+                className={`rounded-full px-1.5 py-0 text-[9px] font-bold ${
+                  data.badge.tone === 'deficit'
+                    ? 'bg-rose-500/20 text-rose-600 dark:text-rose-300'
+                    : data.badge.tone === 'today'
+                      ? 'bg-indigo-500/15 text-indigo-600 dark:text-indigo-300'
+                      : 'bg-cyan-500/15 text-cyan-700 dark:text-cyan-300'
+                }`}
+              >
+                {data.badge.label}
               </span>
-            )
-          )}
-          {data.note && (
-            <span className="truncate text-[10px] text-slate-500 dark:text-slate-400">
-              · {data.note}
-            </span>
-          )}
-        </div>
+            )}
+            {isPinned ? (
+              <span className="inline-flex items-center gap-0.5 rounded-full bg-indigo-500/15 px-1.5 py-0 text-[9px] font-bold text-indigo-600 dark:text-indigo-300">
+                <Pin className="h-2.5 w-2.5" />
+                Fijado
+              </span>
+            ) : (
+              isDesktop && (
+                <span className="text-[10px] text-slate-400 dark:text-slate-500">
+                  · Clic en el gráfico para fijar e interactuar con las ruedas
+                </span>
+              )
+            )}
+            {data.note && (
+              <span className="truncate text-[10px] text-slate-500 dark:text-slate-400">
+                · {data.note}
+              </span>
+            )}
+          </div>
 
-        <div className="flex shrink-0 items-center gap-2">
           {data.totalText && (
-            <span className="tabular-nums-pro text-xs font-bold text-indigo-600 dark:text-cyan-300">
+            <span className="tabular-nums-pro shrink-0 text-xs font-bold text-indigo-600 dark:text-cyan-300">
               Total: {data.totalText}
             </span>
           )}
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Cerrar detalle del punto"
-            className="rounded-md p-0.5 text-slate-400 hover:bg-slate-200/70 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200"
-          >
-            <X className="h-3.5 w-3.5" />
-          </button>
         </div>
+
+        <button
+          type="button"
+          onClick={onClose}
+          aria-label="Cerrar detalle del punto"
+          className="shrink-0 rounded-md p-1 text-slate-400 hover:bg-slate-200/70 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200"
+        >
+          <X className="h-4 w-4" />
+        </button>
       </div>
 
-      {/* Cuerpo deslizable acotado al espacio real de pantalla (sin cortes en móvil) */}
-      <div
-        style={{ maxHeight: `${bodyMaxHeightPx}px` }}
-        className="space-y-3 overflow-y-auto overscroll-contain p-3 pb-5"
-      >
+      {/* Cuerpo deslizable: ocupa exactamente el alto disponible dentro del contenedor */}
+      <div className="min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain touch-pan-y p-3 pb-6">
         {data.deficitWarning && (
           <div className="flex items-center gap-1.5 rounded-lg bg-rose-500/12 px-2.5 py-1.5 text-[10px] font-semibold text-rose-700 dark:text-rose-300">
             <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-rose-500" />
@@ -410,9 +469,7 @@ export function TimelinePointInspector({
                     />
                     <span>{item.label}</span>
                     <span className="text-slate-400">
-                      {item.pct < 0.1
-                        ? '<0,1%'
-                        : formatPercent(item.pct, 1)}
+                      {item.pct < 0.1 ? '<0,1%' : formatPercent(item.pct, 1)}
                     </span>
                   </span>
                 ))}
@@ -433,30 +490,70 @@ export function TimelinePointInspector({
               <EChartCanvas option={investVsCashDonutOption} height={145} />
 
               <div className="mt-1.5 grid grid-cols-2 gap-1.5">
-                <div className="rounded-lg border border-violet-500/25 bg-violet-500/10 px-2 py-1">
+                {/* Tarjeta Inversión */}
+                <div
+                  className={`rounded-lg border px-2 py-1.5 transition-opacity ${
+                    isInvestmentEnabled
+                      ? 'border-violet-500/25 bg-violet-500/10'
+                      : 'border-violet-500/20 bg-violet-500/5 opacity-35'
+                  }`}
+                >
                   <div className="flex items-center gap-1 text-[10px] font-medium text-violet-700 dark:text-violet-300">
                     <span className="h-2 w-2 rounded-full bg-violet-500" />
                     <span>Inversión</span>
                   </div>
-                  <p className="tabular-nums-pro mt-0.5 truncate text-[11px] font-bold text-slate-900 dark:text-white">
-                    {formatCompactEur(investVsCash.investedEur, privacyMode)}
-                  </p>
-                  <p className="tabular-nums-pro text-[9px] text-slate-500 dark:text-slate-400">
-                    {formatPercent(investVsCash.investedPct, 1)}
-                  </p>
+                  {isInvestmentEnabled ? (
+                    <>
+                      <p className="tabular-nums-pro mt-0.5 truncate text-[11px] font-bold text-slate-900 dark:text-white">
+                        {formatCompactEur(investVsCash.investedEur, privacyMode)}
+                      </p>
+                      <p className="tabular-nums-pro text-[9px] text-slate-500 dark:text-slate-400">
+                        {formatPercent(investVsCash.investedPct, 1)}
+                      </p>
+                    </>
+                  ) : (
+                    <>
+                      <p className="mt-0.5 truncate text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                        Desactivado
+                      </p>
+                      <p className="text-[9px] text-slate-400 dark:text-slate-500">
+                        Oculto en selección
+                      </p>
+                    </>
+                  )}
                 </div>
 
-                <div className="rounded-lg border border-emerald-500/25 bg-emerald-500/10 px-2 py-1">
+                {/* Tarjeta Efectivo (oscuro + "Desactivado" cuando está en Solo inversiones) */}
+                <div
+                  className={`rounded-lg border px-2 py-1.5 transition-opacity ${
+                    isCashEnabled
+                      ? 'border-emerald-500/25 bg-emerald-500/10'
+                      : 'border-emerald-500/20 bg-emerald-500/5 opacity-35'
+                  }`}
+                >
                   <div className="flex items-center gap-1 text-[10px] font-medium text-emerald-700 dark:text-emerald-300">
                     <span className="h-2 w-2 rounded-full bg-emerald-500" />
                     <span>Efectivo</span>
                   </div>
-                  <p className="tabular-nums-pro mt-0.5 truncate text-[11px] font-bold text-slate-900 dark:text-white">
-                    {formatCompactEur(investVsCash.cashEur, privacyMode)}
-                  </p>
-                  <p className="tabular-nums-pro text-[9px] text-slate-500 dark:text-slate-400">
-                    {formatPercent(investVsCash.cashPct, 1)}
-                  </p>
+                  {isCashEnabled ? (
+                    <>
+                      <p className="tabular-nums-pro mt-0.5 truncate text-[11px] font-bold text-slate-900 dark:text-white">
+                        {formatCompactEur(investVsCash.cashEur, privacyMode)}
+                      </p>
+                      <p className="tabular-nums-pro text-[9px] text-slate-500 dark:text-slate-400">
+                        {formatPercent(investVsCash.cashPct, 1)}
+                      </p>
+                    </>
+                  ) : (
+                    <>
+                      <p className="mt-0.5 truncate text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                        Desactivado
+                      </p>
+                      <p className="text-[9px] text-slate-400 dark:text-slate-500">
+                        Oculto en selección
+                      </p>
+                    </>
+                  )}
                 </div>
               </div>
             </div>

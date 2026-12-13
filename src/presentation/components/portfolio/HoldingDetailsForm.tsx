@@ -35,6 +35,8 @@ interface HoldingDetailsFormProps {
   readonly onSubmit: (data: NewHoldingInput) => void;
 }
 
+const DEFAULT_REMUNERATED_TAE_TEXT = '2.5';
+
 const REGION_OPTIONS: ReadonlyArray<{
   readonly value: PlatformRegion;
   readonly label: string;
@@ -97,11 +99,15 @@ export function HoldingDetailsForm({
         ? String(selectedVariant.ter)
         : '',
   );
-  const [expectedReturnText, setExpectedReturnText] = useState<string>(
-    existingHolding?.expectedAnnualReturnPct !== undefined
-      ? String(existingHolding.expectedAnnualReturnPct)
-      : '',
-  );
+  const [expectedReturnText, setExpectedReturnText] = useState<string>(() => {
+    if (existingHolding?.expectedAnnualReturnPct !== undefined) {
+      return String(existingHolding.expectedAnnualReturnPct);
+    }
+    if (mode !== 'edit' && resolvedCategory === 'remunerated_account') {
+      return DEFAULT_REMUNERATED_TAE_TEXT;
+    }
+    return '';
+  });
   const [taxTreatment, setTaxTreatment] = useState<TaxTreatment>(
     existingHolding?.taxTreatment ??
       selectedVariant?.taxTreatment ??
@@ -113,6 +119,10 @@ export function HoldingDetailsForm({
   const [showAllPlatforms, setShowAllPlatforms] = useState(false);
   const [showAdvanced, setShowAdvanced] = useState<boolean>(mode !== 'catalog');
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+
+  const showTopReturnField =
+    mode === 'custom' ||
+    (mode === 'catalog' && category === 'remunerated_account');
 
   const quickPickPlatforms = useMemo(
     () =>
@@ -126,6 +136,12 @@ export function HoldingDetailsForm({
     setCategory(nextCategory);
     if (mode === 'custom') {
       setTaxTreatment(CATEGORY_METADATA[nextCategory].defaultTaxTreatment);
+    }
+    if (
+      nextCategory === 'remunerated_account' &&
+      expectedReturnText.trim() === ''
+    ) {
+      setExpectedReturnText(DEFAULT_REMUNERATED_TAE_TEXT);
     }
   };
 
@@ -262,7 +278,7 @@ export function HoldingDetailsForm({
             <span>
               Estás creando un <strong>activo personalizado</strong>. Incluye su{' '}
               <strong>rentabilidad anual media (%)</strong> para que pueda
-              simularse en el futuro Gráfico Variable.
+              simularse en el Gráfico Variable y en Cartera.
             </span>
           </div>
           {onBack && (
@@ -365,25 +381,29 @@ export function HoldingDetailsForm({
         </div>
       </div>
 
-      {/* Rentabilidad anual media destacada para activos personalizados */}
-      {mode === 'custom' && (
+      {/* Rentabilidad anual media destacada para personalizados y cuentas remuneradas (2,5% por defecto) */}
+      {showTopReturnField && (
         <div className="rounded-xl border border-indigo-500/30 bg-indigo-500/5 p-3.5">
           <label
-            htmlFor="holding-expected-return-custom"
+            htmlFor="holding-expected-return-top"
             className="mb-1.5 flex items-center gap-1.5 text-xs font-semibold text-slate-800 dark:text-slate-100"
           >
             <TrendingUp className="h-3.5 w-3.5 text-indigo-500" />
-            <span>Rentabilidad anual media estimada (%) *</span>
+            <span>
+              {category === 'remunerated_account'
+                ? 'Rentabilidad anual / TAE (%)'
+                : 'Rentabilidad anual media estimada (%) *'}
+            </span>
           </label>
           <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
             <div className="relative w-full sm:w-44">
               <input
-                id="holding-expected-return-custom"
+                id="holding-expected-return-top"
                 type="text"
                 inputMode="decimal"
                 value={expectedReturnText}
                 onChange={(e) => setExpectedReturnText(e.target.value)}
-                placeholder="Ej: 7,5"
+                placeholder={category === 'remunerated_account' ? '2,5' : 'Ej: 7,5'}
                 className="tabular-nums-pro w-full rounded-xl border border-slate-300 bg-white py-2 pr-8 pl-3 text-sm font-semibold text-slate-900 placeholder:font-normal placeholder:text-slate-400 focus:border-indigo-500 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-white"
               />
               <span className="pointer-events-none absolute top-1/2 right-3 -translate-y-1/2 text-xs font-semibold text-slate-400">
@@ -391,7 +411,9 @@ export function HoldingDetailsForm({
               </span>
             </div>
             <p className="text-[11px] text-slate-500 dark:text-slate-400">
-              Estimación anual compuesta (ej. 0% efectivo, 3% renta fija, 7–9% bolsa).
+              {category === 'remunerated_account'
+                ? 'Por defecto 2,5% TAE. Déjalo vacío para seguir la curva histórica del BCE.'
+                : 'Estimación anual compuesta (ej. 0% efectivo, 3% renta fija, 7–9% bolsa).'}
             </p>
           </div>
         </div>
@@ -529,14 +551,18 @@ export function HoldingDetailsForm({
               />
             </div>
 
-            {mode !== 'custom' && (
+            {!showTopReturnField && (
               <div>
                 <label
                   htmlFor="holding-expected-return"
                   className="mb-1 block text-[11px] font-medium text-slate-600 dark:text-slate-300"
                 >
                   Rentabilidad media %{' '}
-                  {isCustomAsset ? '(personalizado)' : '(opcional)'}
+                  {isCustomAsset
+                    ? '(personalizado)'
+                    : category === 'remunerated_account'
+                      ? '(TAE)'
+                      : '(opcional)'}
                 </label>
                 <input
                   id="holding-expected-return"
@@ -544,7 +570,7 @@ export function HoldingDetailsForm({
                   inputMode="decimal"
                   value={expectedReturnText}
                   onChange={(e) => setExpectedReturnText(e.target.value)}
-                  placeholder="Ej: 7,5"
+                  placeholder={category === 'remunerated_account' ? '2,5' : 'Ej: 7,5'}
                   className="tabular-nums-pro w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 focus:border-indigo-500 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
                 />
               </div>

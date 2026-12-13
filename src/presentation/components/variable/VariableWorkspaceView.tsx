@@ -1755,6 +1755,32 @@ export function VariableWorkspaceView({
 
   const firstDeficit = simulatedProjection.deficits[0];
 
+  const isCashEnabledInChart = useMemo(() => {
+    if (chartMode === 'future') {
+      return visibleFutureWindow.series.some(
+        (s) => CATEGORY_METADATA[s.category].group === 'cash',
+      );
+    }
+    return state.holdings.some(
+      (h) =>
+        CATEGORY_METADATA[h.category].group === 'cash' &&
+        enabledHoldingIds.has(h.id),
+    );
+  }, [chartMode, enabledHoldingIds, state.holdings, visibleFutureWindow.series]);
+
+  const isInvestmentEnabledInChart = useMemo(() => {
+    if (chartMode === 'future') {
+      return visibleFutureWindow.series.some(
+        (s) => CATEGORY_METADATA[s.category].group === 'investment',
+      );
+    }
+    return state.holdings.some(
+      (h) =>
+        CATEGORY_METADATA[h.category].group === 'investment' &&
+        enabledHoldingIds.has(h.id),
+    );
+  }, [chartMode, enabledHoldingIds, state.holdings, visibleFutureWindow.series]);
+
   const leftStackPanels = (
     <div className="space-y-4">
       <CheckpointsManagerPanel privacyMode={privacyMode} onNotify={onNotify} />
@@ -2073,6 +2099,8 @@ export function VariableWorkspaceView({
                   isDark={isDark}
                   isDesktop={isDesktop}
                   privacyMode={privacyMode}
+                  isCashEnabled={isCashEnabledInChart}
+                  isInvestmentEnabled={isInvestmentEnabledInChart}
                   onClose={dismissInspector}
                 />
               )}
