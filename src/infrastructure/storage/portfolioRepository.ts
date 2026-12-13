@@ -34,13 +34,17 @@ import {
   type OperationFrequency,
   type OperationKind,
   type OperationTaxMode,
+  type OperationTaxOverride,
   type SalaryRoutingRule,
+  type SellAllocationMode,
+  type SellAmountBasis,
   type SimulationPlan,
 } from '../../domain/models/simulation';
 import {
   isValidDateKey,
   sanitizeCheckpoints,
 } from '../../domain/services/checkpointService';
+import { sanitizeTaxConfig } from '../../domain/services/taxEngine';
 
 export const PORTFOLIO_STORAGE_KEY = 'patrimonio_pro_portfolio_v1';
 
@@ -248,6 +252,12 @@ function sanitizeOperationAssetLine(raw: unknown): OperationAssetLine | null {
     return null;
   }
 
+  const taxTreatment =
+    typeof raw.taxTreatment === 'string' &&
+    VALID_TAX_TREATMENTS.has(raw.taxTreatment as TaxTreatment)
+      ? (raw.taxTreatment as TaxTreatment)
+      : undefined;
+
   const customAnnualReturnPct =
     typeof raw.customAnnualReturnPct === 'number' &&
     Number.isFinite(raw.customAnnualReturnPct) &&
@@ -269,6 +279,7 @@ function sanitizeOperationAssetLine(raw: unknown): OperationAssetLine | null {
     ...(asOptionalString(raw.catalogProductId)
       ? { catalogProductId: asOptionalString(raw.catalogProductId) }
       : {}),
+    ...(taxTreatment ? { taxTreatment } : {}),
     amountEur: asNonNegativeNumber(raw.amountEur, 0),
     ...(customAnnualReturnPct !== undefined ? { customAnnualReturnPct } : {}),
     ...(ter !== undefined ? { ter } : {}),
@@ -345,14 +356,36 @@ function sanitizeFutureOperation(raw: unknown): FutureOperation | null {
       ? raw.expenseAmountEur
       : undefined;
 
+  const totalAmountEur =
+    typeof raw.totalAmountEur === 'number' &&
+    Number.isFinite(raw.totalAmountEur) &&
+    raw.totalAmountEur >= 0
+      ? raw.totalAmountEur
+      : undefined;
+
+  const sellAllocationMode: SellAllocationMode | undefined =
+    raw.sellAllocationMode === 'proportional'
+      ? 'proportional'
+      : raw.sellAllocationMode === 'custom'
+        ? 'custom'
+        : undefined;
+
+  const amountBasis: SellAmountBasis | undefined =
+    raw.amountBasis === 'net'
+      ? 'net'
+      : raw.amountBasis === 'gross'
+        ? 'gross'
+        : undefined;
+
+  const taxOverride: OperationTaxOverride | undefined =
+    raw.taxOverride === 'auto' ||
+    raw.taxOverride === 'taxable' ||
+    raw.taxOverride === 'exempt'
+      ? raw.taxOverride
+      : undefined;
+
   const applyTaxes =
-    typeof raw.applyTaxes === 'boolean'
-      ? raw.applyTaxes
-      : safeKind === 'sell'
-        ? true
-        : safeKind === 'transfer'
-          ? false
-          : undefined;
+    typeof raw.applyTaxes === 'boolean' ? raw.applyTaxes : undefined;
 
   const taxMode: OperationTaxMode | undefined =
     raw.taxMode === 'custom_flat'
@@ -382,9 +415,13 @@ function sanitizeFutureOperation(raw: unknown): FutureOperation | null {
       typeof raw.adjustForInflation === 'boolean'
         ? raw.adjustForInflation
         : true,
+    ...(taxOverride !== undefined ? { taxOverride } : {}),
     ...(applyTaxes !== undefined ? { applyTaxes } : {}),
     ...(taxMode !== undefined ? { taxMode } : {}),
     ...(customTaxRatePct !== undefined ? { customTaxRatePct } : {}),
+    ...(sellAllocationMode !== undefined ? { sellAllocationMode } : {}),
+    ...(amountBasis !== undefined ? { amountBasis } : {}),
+    ...(totalAmountEur !== undefined ? { totalAmountEur } : {}),
     lines,
     ...(sourceAsset ? { sourceAsset } : {}),
     ...(cashAccount ? { cashAccount } : {}),
@@ -404,6 +441,8 @@ function sanitizeSimulationPlan(raw: unknown): SimulationPlan | undefined {
     MIN_HORIZON_YEARS,
     Math.min(MAX_HORIZON_YEARS, Math.round(rawHorizon)),
   );
+
+  const taxConfig = sanitizeTaxConfig(raw.taxConfig);
 
   const rawCf = isRecord(raw.cashflow) ? raw.cashflow : {};
   const monthlySalaryEur = asNonNegativeNumber(
@@ -492,6 +531,7 @@ function sanitizeSimulationPlan(raw: unknown): SimulationPlan | undefined {
 
   return {
     horizonYears,
+    taxConfig,
     cashflow,
     operations,
   };

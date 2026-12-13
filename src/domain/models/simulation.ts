@@ -1,9 +1,10 @@
-import type { AssetCategoryId } from './asset';
+import type { AssetCategoryId, TaxTreatment } from './asset';
 import type {
   ContinuousTimelineProjection,
   TimelineAssetSeries,
   TimelinePointMeta,
 } from './checkpoint';
+import { DEFAULT_TAX_CONFIG, type TaxConfig } from './tax';
 
 export type CashflowPeriodView = 'monthly' | 'annual';
 
@@ -55,6 +56,9 @@ export type DateAnchorMode =
   | 'next_operation';
 
 export type OperationTaxMode = 'spain_brackets' | 'custom_flat';
+export type OperationTaxOverride = 'auto' | 'taxable' | 'exempt';
+export type SellAllocationMode = 'proportional' | 'custom';
+export type SellAmountBasis = 'net' | 'gross';
 
 export interface OperationDateSpec {
   readonly mode: DateAnchorMode;
@@ -72,6 +76,7 @@ export interface OperationAssetLine {
   readonly assetName: string;
   readonly category: AssetCategoryId;
   readonly catalogProductId?: string;
+  readonly taxTreatment?: TaxTreatment;
   /** Importe en EUR por ejecución (mensual, anual o puntual) */
   readonly amountEur: number;
   readonly customAnnualReturnPct?: number;
@@ -100,14 +105,22 @@ export interface FutureOperation {
   /** Si es true, el importe crece con la inflación anual configurada */
   readonly adjustForInflation: boolean;
   /**
-   * Fiscalidad sobre plusvalías en Ventas y Transferencias:
-   * - En 'sell': true por defecto (siempre tributa salvo que se desmarque).
-   * - En 'transfer': false por defecto (traspaso exento entre fondos en España), activable si hay peaje fiscal.
+   * Control fiscal de la operación:
+   * - 'auto' (por defecto): el motor detecta automáticamente si tributa según país y activos.
+   * - 'taxable' / 'exempt': anulación manual del usuario.
    */
+  readonly taxOverride?: OperationTaxOverride;
+  /** Compatibilidad con estados previos */
   readonly applyTaxes?: boolean;
   readonly taxMode?: OperationTaxMode;
   /** Porcentaje fijo sobre plusvalías cuando taxMode === 'custom_flat' (ej. 19) */
   readonly customTaxRatePct?: number;
+  /** En ventas: 'proportional' reparte según el peso real de los activos; 'custom' usa los importes de `lines` */
+  readonly sellAllocationMode?: SellAllocationMode;
+  /** En ventas: 'net' = importe limpio que entra en efectivo tras impuestos; 'gross' = importe bruto vendido */
+  readonly amountBasis?: SellAmountBasis;
+  /** Importe total en EUR (usado en ventas en modo 'proportional') */
+  readonly totalAmountEur?: number;
   /** Líneas multi-activo (para buy, sell y destinos de transfer) */
   readonly lines: readonly OperationAssetLine[];
   /** Origen en transferencias únicas (activo o cuenta) */
@@ -122,6 +135,8 @@ export interface FutureOperation {
 export interface SimulationPlan {
   /** Horizonte en años (mínimo dinámico = fin de la última operación; máx. 80) */
   readonly horizonYears: number;
+  /** Régimen fiscal del simulador (12 países o personalizado, indexado a inflación) */
+  readonly taxConfig?: TaxConfig;
   readonly cashflow: CashflowConfig;
   readonly operations: readonly FutureOperation[];
 }
@@ -160,8 +175,15 @@ export interface SaleOperationMetrics {
   readonly operationId: string;
   readonly startDate: string;
   readonly portfolioValueAtStartEur: number;
+  /** Importe bruto mensual al inicio de la venta (expresado en la unidad del gráfico: real o nominal) */
   readonly monthlyAmountEur: number;
+  /** Importe bruto anual al inicio de la venta */
   readonly annualAmountEur: number;
+  /** Importe neto mensual tras impuestos al inicio de la venta */
+  readonly monthlyNetAmountEur: number;
+  /** Importe neto anual tras impuestos al inicio de la venta */
+  readonly annualNetAmountEur: number;
+  /** Tasa anual bruta de retirada sobre el patrimonio (%) */
   readonly annualPortfolioPct: number;
   readonly rateStyle: WithdrawalRateStyle;
   readonly assetBreakdown: readonly SaleAssetBreakdownMetric[];
@@ -212,7 +234,7 @@ export interface SimulatedTimelineProjection
   readonly saleMetricsByOpId: Readonly<Record<string, SaleOperationMetrics>>;
   readonly deficits: readonly DeficitEvent[];
   readonly hasAnyDeficit: boolean;
-  /** Suma total de impuestos pagados en ventas y transferencias tributables a lo largo del horizonte */
+  /** Suma total de impuestos pagados (ventas, transferencias tributables e intereses) */
   readonly totalTaxesPaidEur: number;
   readonly monthlyInvertibleTodayEur: number;
   readonly annualInvertibleTodayEur: number;
@@ -220,7 +242,7 @@ export interface SimulatedTimelineProjection
 
 export const SALARY_CASH_ID = '__salary_cash__';
 export const SALARY_CASH_NAME = 'Efectivo (Sueldo · 0%)';
-export const MIN_HORIZON_YEARS = 5;
+export const MIN_HORIZON_YEARS = 1;
 export const MAX_HORIZON_YEARS = 80;
 export const DEFAULT_CHAIN_OFFSET_YEARS = 10;
 export const DEFAULT_CUSTOM_TAX_RATE_PCT = 19;
@@ -242,6 +264,7 @@ export const DEFAULT_CASHFLOW_CONFIG: CashflowConfig = {
 
 export const DEFAULT_SIMULATION_PLAN: SimulationPlan = {
   horizonYears: 50,
+  taxConfig: DEFAULT_TAX_CONFIG,
   cashflow: DEFAULT_CASHFLOW_CONFIG,
   operations: [],
 };

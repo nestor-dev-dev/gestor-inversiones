@@ -72,12 +72,10 @@ describe('simulationEngine', () => {
   });
 
   it('calcula tramos progresivos IRPF del ahorro España (19%–30%) y tipo fijo personalizado', () => {
-    // 10.000 € de plusvalía: 6.000 * 19% (1.140 €) + 4.000 * 21% (840 €) = 1.980 €
     expect(computeMarginalCapitalGainsTax(10000, 0, 'spain_brackets')).toBeCloseTo(
       1980,
       2,
     );
-    // Tipo fijo 25% sobre 10.000 € = 2.500 €
     expect(computeMarginalCapitalGainsTax(10000, 0, 'custom_flat', 25)).toBe(2500);
   });
 
@@ -236,6 +234,7 @@ describe('simulationEngine', () => {
 
     const plan: SimulationPlan = {
       horizonYears: 5,
+      taxConfig: { country: 'ES', scale: 'ahorro', custom: null },
       cashflow: {
         ...DEFAULT_CASHFLOW_CONFIG,
         monthlySalaryEur: 1000,
@@ -249,15 +248,15 @@ describe('simulationEngine', () => {
           kind: 'sell',
           start: { mode: 'relative_years', relativeYears: 1 },
           adjustForInflation: false,
-          applyTaxes: true,
-          taxMode: 'spain_brackets',
+          taxOverride: 'auto',
+          amountBasis: 'gross',
           lines: [
             {
               id: 'ls-1',
               assetId: 'h-acwi',
               assetName: 'ACWI',
               category: 'equity_funds',
-              amountEur: 25000, // Pide más que los 20k disponibles -> vende solo 20k, NO salta rojo porque hay efectivo
+              amountEur: 25000,
             },
           ],
           cashAccount: {
@@ -278,13 +277,12 @@ describe('simulationEngine', () => {
       yearRange: { startYear: 2020, endYear: 2025 },
       applyFees: false,
       applyInflation: false,
+      inflationRatePct: 0,
       todayDateKey: '2026-12-13',
       includeSalaryCashBucket: true,
     });
 
-    // No salta rojo porque el efectivo recibido es 18.020 € (> 0 €)
     expect(result.hasAnyDeficit).toBe(false);
-    // Impuestos IRPF sobre 10.000 € de plusvalía = 1.980 € -> quedan 18.020 € netos
     expect(result.totalTaxesPaidEur).toBeCloseTo(1980, 0);
     const cashSeries = result.assetSeries.find(
       (s) => s.holdingId === SALARY_CASH_ID,
@@ -345,6 +343,7 @@ describe('simulationEngine', () => {
       yearRange: { startYear: 2020, endYear: 2025 },
       applyFees: false,
       applyInflation: false,
+      inflationRatePct: 0,
       todayDateKey: '2026-12-13',
       includeSalaryCashBucket: true,
     });
@@ -353,7 +352,7 @@ describe('simulationEngine', () => {
     expect(result.deficits[0]?.shortfallEur).toBe(3000);
   });
 
-  it('detiene el ingreso del sueldo exactamente al alcanzar salaryEndYears (jubilación)', () => {
+  it('detiene el sueldo al llegar a salaryEndYears mientras los gastos continúan mes a mes', () => {
     const holdings: PortfolioHolding[] = [
       createHolding({
         id: 'h-acwi',
@@ -370,8 +369,10 @@ describe('simulationEngine', () => {
       { applyFees: false, applyInflation: false },
     );
 
+    // 2 años ganando 2000 € y gastando 1000 € (+24.000 € en efectivo),
+    // luego 1 año sin sueldo gastando 1000 €/mes (-12.000 €) -> deben quedar 12.000 € exactos
     const plan: SimulationPlan = {
-      horizonYears: 5,
+      horizonYears: 3,
       cashflow: {
         ...DEFAULT_CASHFLOW_CONFIG,
         monthlySalaryEur: 2000,
@@ -392,6 +393,222 @@ describe('simulationEngine', () => {
       yearRange: { startYear: 2020, endYear: 2025 },
       applyFees: false,
       applyInflation: false,
+      inflationRatePct: 0,
+      todayDateKey: '2026-12-13',
+      includeSalaryCashBucket: true,
+    });
+
+    expect(result.hasAnyDeficit).toBe(false);
+    const cashSeries = result.assetSeries.find(
+      (s) => s.holdingId === SALARY_CASH_ID,
+    );
+    expect(cashSeries?.finalValueEur).toBe(12000);
+  });
+
+  it('en jubilación con retirada proporcional NETA: efectivo nunca llega a 0 € y la curva se aplana estrictamente', () => {
+    const holdings: PortfolioHolding[] = [
+      createHolding({
+        id: 'h-acwi',
+        name: 'ACWI',
+        amountEur: 50000,
+        expectedAnnualReturnPct: 8,
+      }),
+      createHolding({
+        id: 'h-tr',
+        category: 'remunerated_account',
+        name: 'Trade Republic',
+        amountEur: 10000,
+        expectedAnnualReturnPct: 2,
+        taxTreatment: 'retencion_origen',
+      }),
+    ];
+
+    const perfSummary = evaluatePortfolioHistoricalPerformance(
+      holdings,
+      BASELINE_RETURNS_DATABASE,
+      { startYear: 2020, endYear: 2025 },
+      { applyFees: false, applyInflation: true, inflationRatePct: 2.5 },
+    );
+
+    const plan: SimulationPlan = {
+      horizonYears: 40,
+      taxConfig: { country: 'ES', scale: 'ahorro', custom: null },
+      cashflow: {
+        ...DEFAULT_CASHFLOW_CONFIG,
+        monthlySalaryEur: 2500,
+        expenses: [{ id: 'e1', name: 'Vida', monthlyAmountEur: 1500 }],
+        salaryTracksInflation: true,
+        expensesTrackInflation: true,
+        salaryEndYears: 20,
+        salaryRouting: [
+          {
+            id: 'r1',
+            targetAccountId: 'h-tr',
+            targetAccountName: 'Trade Republic',
+            targetCategory: 'remunerated_account',
+            percentOfSalary: 4,
+            customAnnualReturnPct: 2,
+          },
+        ],
+      },
+      operations: [
+        {
+          id: 'buy-phase',
+          name: 'Aporte 20a',
+          frequency: 'monthly',
+          kind: 'buy',
+          start: { mode: 'relative_years', relativeYears: 0 },
+          end: { mode: 'relative_years', relativeYears: 20 },
+          adjustForInflation: true,
+          lines: [
+            {
+              id: 'l-buy',
+              assetId: 'h-acwi',
+              assetName: 'ACWI',
+              category: 'equity_funds',
+              amountEur: 900,
+            },
+          ],
+        },
+        {
+          id: 'retire-net',
+          name: 'Jubilación Neta Proporcional',
+          frequency: 'monthly',
+          kind: 'sell',
+          start: { mode: 'relative_years', relativeYears: 20 },
+          end: { mode: 'relative_years', relativeYears: 40 },
+          adjustForInflation: true,
+          taxOverride: 'auto',
+          sellAllocationMode: 'proportional',
+          amountBasis: 'net',
+          totalAmountEur: 1500,
+          lines: [],
+          cashAccount: {
+            accountId: 'h-tr',
+            accountName: 'Trade Republic',
+            category: 'remunerated_account',
+          },
+        },
+      ],
+    };
+
+    const result = buildSimulatedTimelineProjection({
+      checkpoints: [],
+      performances: perfSummary.items,
+      enabledHoldingIds: new Set(['h-acwi', 'h-tr']),
+      simulationPlan: plan,
+      database: BASELINE_RETURNS_DATABASE,
+      yearRange: { startYear: 2020, endYear: 2025 },
+      applyFees: false,
+      applyInflation: true,
+      inflationRatePct: 2.5,
+      todayDateKey: '2026-12-13',
+      includeSalaryCashBucket: true,
+    });
+
+    // 1. El efectivo JAMÁS llega a 0 € porque la retirada neta cubre exactamente los 1.500 €/mes reales
+    expect(result.hasAnyDeficit).toBe(false);
+    // 2. Se pagan impuestos reales (IRPF plusvalías + retención intereses)
+    expect(result.totalTaxesPaidEur).toBeGreaterThan(10000);
+    // 3. El colchón en Trade Republic sigue intacto al año 40 (> 10.000 € reales)
+    const trSeries = result.assetSeries.find((s) => s.holdingId === 'h-tr');
+    expect(trSeries?.finalValueEur).toBeGreaterThan(10000);
+
+    // 4. Invariante matemático: al jubilarte en año 20, la tasa de crecimiento del año 20->21
+    //    es ESTRICTAMENTE MENOR que la del año 19->20 (aplanamiento inmediato garantizado)
+    const valAtYear = (yr: number) => {
+      const targetDate = `${2026 + yr}-12-13`;
+      const idx = result.timeline.findIndex((t) => t.date === targetDate);
+      return result.totalPoints[idx]?.[1] ?? 0;
+    };
+    const v19 = valAtYear(19);
+    const v20 = valAtYear(20);
+    const v21 = valAtYear(21);
+    const growthBeforeRetire = (v20 - v19) / v19;
+    const growthAfterRetire = (v21 - v20) / v20;
+
+    expect(v20).toBeGreaterThan(v19);
+    expect(growthAfterRetire).toBeLessThan(growthBeforeRetire);
+
+    // 5. En euros de hoy (applyInflation=true), el neto mensual reportado en métricas es exactamente 1.500 €
+    const saleMetric = result.saleMetricsByOpId['retire-net'];
+    expect(saleMetric.monthlyNetAmountEur).toBeCloseTo(1500, 0);
+    expect(saleMetric.monthlyAmountEur).toBeGreaterThan(1500);
+  });
+
+  it('excluye de la simulación las inversiones desmarcadas (cero dinero fantasma)', () => {
+    const holdings: PortfolioHolding[] = [
+      createHolding({
+        id: 'h-acwi',
+        name: 'ACWI',
+        amountEur: 10000,
+        expectedAnnualReturnPct: 6,
+      }),
+      createHolding({
+        id: 'h-btc',
+        category: 'crypto',
+        name: 'Bitcoin',
+        amountEur: 50000,
+        expectedAnnualReturnPct: 80,
+        taxTreatment: 'no_traspasable',
+      }),
+    ];
+
+    const perfSummary = evaluatePortfolioHistoricalPerformance(
+      holdings,
+      BASELINE_RETURNS_DATABASE,
+      { startYear: 2020, endYear: 2025 },
+      { applyFees: false, applyInflation: false },
+    );
+
+    const plan: SimulationPlan = {
+      horizonYears: 10,
+      cashflow: {
+        ...DEFAULT_CASHFLOW_CONFIG,
+        monthlySalaryEur: 1000,
+        expenses: [{ id: 'e1', name: 'Básicos', monthlyAmountEur: 1000 }],
+      },
+      operations: [
+        {
+          id: 'sell-btc-and-acwi',
+          name: 'Venta anual',
+          frequency: 'annual',
+          kind: 'sell',
+          start: { mode: 'relative_years', relativeYears: 2 },
+          end: { mode: 'relative_years', relativeYears: 10 },
+          adjustForInflation: false,
+          taxOverride: 'exempt',
+          sellAllocationMode: 'custom',
+          amountBasis: 'gross',
+          lines: [
+            {
+              id: 'l-btc',
+              assetId: 'h-btc',
+              assetName: 'Bitcoin',
+              category: 'crypto',
+              amountEur: 20000,
+            },
+          ],
+          cashAccount: {
+            accountId: SALARY_CASH_ID,
+            accountName: 'Efectivo',
+            category: 'non_remunerated_account',
+          },
+        },
+      ],
+    };
+
+    // BTC está DESMARCADO -> no debe inyectar 20.000 €/año fantasma al efectivo
+    const result = buildSimulatedTimelineProjection({
+      checkpoints: [],
+      performances: perfSummary.items,
+      enabledHoldingIds: new Set(['h-acwi']),
+      simulationPlan: plan,
+      database: BASELINE_RETURNS_DATABASE,
+      yearRange: { startYear: 2020, endYear: 2025 },
+      applyFees: false,
+      applyInflation: false,
+      inflationRatePct: 0,
       todayDateKey: '2026-12-13',
       includeSalaryCashBucket: true,
     });
@@ -399,6 +616,173 @@ describe('simulationEngine', () => {
     const cashSeries = result.assetSeries.find(
       (s) => s.holdingId === SALARY_CASH_ID,
     );
-    expect(cashSeries?.finalValueEur).toBe(24000);
+    expect(cashSeries?.finalValueEur).toBe(0);
+  });
+
+  it('autodetecta traspaso exento (0 €) entre fondos en España frente a tributación en Alemania o con Cripto', () => {
+    const holdings: PortfolioHolding[] = [
+      createHolding({
+        id: 'h-ndq',
+        category: 'equity_funds',
+        name: 'Nasdaq FI',
+        amountEur: 10000,
+        expectedAnnualReturnPct: 100, // En 1 año vale 20.000 € (+10.000 € ganancia)
+        taxTreatment: 'traspasable',
+      }),
+      createHolding({
+        id: 'h-acwi',
+        category: 'equity_funds',
+        name: 'ACWI FI',
+        amountEur: 0,
+        expectedAnnualReturnPct: 0,
+        taxTreatment: 'traspasable',
+      }),
+    ];
+
+    const perfSummary = evaluatePortfolioHistoricalPerformance(
+      holdings,
+      BASELINE_RETURNS_DATABASE,
+      { startYear: 2020, endYear: 2025 },
+      { applyFees: false, applyInflation: false },
+    );
+
+    const makeTransferPlan = (country: string): SimulationPlan => ({
+      horizonYears: 2,
+      taxConfig: { country, scale: null, custom: null },
+      cashflow: {
+        ...DEFAULT_CASHFLOW_CONFIG,
+        monthlySalaryEur: 1000,
+        expenses: [{ id: 'e1', name: 'Básicos', monthlyAmountEur: 1000 }],
+      },
+      operations: [
+        {
+          id: 'tr-1',
+          name: 'Traspaso Nasdaq -> ACWI',
+          frequency: 'once',
+          kind: 'transfer',
+          start: { mode: 'relative_years', relativeYears: 1 },
+          adjustForInflation: false,
+          taxOverride: 'auto',
+          sourceAsset: {
+            id: 'src',
+            assetId: 'h-ndq',
+            assetName: 'Nasdaq FI',
+            category: 'equity_funds',
+            taxTreatment: 'traspasable',
+            amountEur: 20000,
+          },
+          lines: [
+            {
+              id: 'dst',
+              assetId: 'h-acwi',
+              assetName: 'ACWI FI',
+              category: 'equity_funds',
+              taxTreatment: 'traspasable',
+              amountEur: 20000,
+            },
+          ],
+        },
+      ],
+    });
+
+    // España: Fondo -> Fondo = 0 € impuestos
+    const esResult = buildSimulatedTimelineProjection({
+      checkpoints: [],
+      performances: perfSummary.items,
+      enabledHoldingIds: new Set(['h-ndq', 'h-acwi']),
+      simulationPlan: makeTransferPlan('ES'),
+      database: BASELINE_RETURNS_DATABASE,
+      yearRange: { startYear: 2020, endYear: 2025 },
+      applyFees: false,
+      applyInflation: false,
+      inflationRatePct: 0,
+      todayDateKey: '2026-12-13',
+    });
+    expect(esResult.totalTaxesPaidEur).toBe(0);
+
+    // Alemania: Fondo -> Fondo SÍ tributa (Abgeltungsteuer 26,375% tras 1.000 € exentos -> 9.000 * 26,375% = 2.373,75 €)
+    const deResult = buildSimulatedTimelineProjection({
+      checkpoints: [],
+      performances: perfSummary.items,
+      enabledHoldingIds: new Set(['h-ndq', 'h-acwi']),
+      simulationPlan: makeTransferPlan('DE'),
+      database: BASELINE_RETURNS_DATABASE,
+      yearRange: { startYear: 2020, endYear: 2025 },
+      applyFees: false,
+      applyInflation: false,
+      inflationRatePct: 0,
+      todayDateKey: '2026-12-13',
+    });
+    expect(deResult.totalTaxesPaidEur).toBeCloseTo(2373.75, 0);
+  });
+
+  it('indexa los tramos fiscales a la inflación en la jubilación (0% progresividad en frío)', () => {
+    const holdings: PortfolioHolding[] = [
+      createHolding({
+        id: 'h-acwi',
+        name: 'ACWI',
+        amountEur: 100000,
+        expectedAnnualReturnPct: 10,
+      }),
+    ];
+
+    const perfSummary = evaluatePortfolioHistoricalPerformance(
+      holdings,
+      BASELINE_RETURNS_DATABASE,
+      { startYear: 2020, endYear: 2025 },
+      { applyFees: false, applyInflation: true, inflationRatePct: 2.5 },
+    );
+
+    const runWithInflation = (inflPct: number) =>
+      buildSimulatedTimelineProjection({
+        checkpoints: [],
+        performances: perfSummary.items,
+        enabledHoldingIds: new Set(['h-acwi']),
+        simulationPlan: {
+          horizonYears: 31,
+          taxConfig: { country: 'ES', scale: 'ahorro', custom: null },
+          cashflow: {
+            ...DEFAULT_CASHFLOW_CONFIG,
+            monthlySalaryEur: 1000,
+            expenses: [{ id: 'e1', name: 'Básicos', monthlyAmountEur: 1000 }],
+          },
+          operations: [
+            {
+              id: 'sell-y30',
+              name: 'Retirada año 30',
+              frequency: 'once',
+              kind: 'sell',
+              start: { mode: 'relative_years', relativeYears: 30 },
+              adjustForInflation: true,
+              taxOverride: 'auto',
+              sellAllocationMode: 'proportional',
+              amountBasis: 'net',
+              totalAmountEur: 5000, // 5.000 € reales -> cae entero en tramo 19% (<= 6.000 € reales)
+              lines: [],
+              cashAccount: {
+                accountId: SALARY_CASH_ID,
+                accountName: 'Efectivo',
+                category: 'non_remunerated_account',
+              },
+            },
+          ],
+        },
+        database: BASELINE_RETURNS_DATABASE,
+        yearRange: { startYear: 2020, endYear: 2025 },
+        applyFees: false,
+        applyInflation: true,
+        inflationRatePct: inflPct,
+        todayDateKey: '2026-12-13',
+      });
+
+    const resWithInfl = runWithInflation(2.5);
+    const metric = resWithInfl.saleMetricsByOpId['sell-y30'];
+    // En 30 años al 2,5% de inflación, 5.000 € reales serían ~10.488 € nominales;
+    // gracias a la indexación de tramos, el tipo efectivo sobre plusvalía sigue siendo 19% (no salta al 21%).
+    const effectiveTaxOnGross =
+      (metric.annualAmountEur - metric.annualNetAmountEur) /
+      metric.annualAmountEur;
+    expect(effectiveTaxOnGross).toBeLessThan(0.195);
+    expect(metric.annualNetAmountEur).toBeCloseTo(5000, 0);
   });
 });

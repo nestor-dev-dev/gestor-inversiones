@@ -1,5 +1,10 @@
 import { resolveSeriesIdForHolding } from '../../data/historical/catalogSeriesMap';
-import type { AssetCategoryId, PortfolioHolding } from '../models/asset';
+import {
+  CATEGORY_METADATA,
+  type AssetCategoryId,
+  type PortfolioHolding,
+  type TaxTreatment,
+} from '../models/asset';
 import type {
   PortfolioCheckpoint,
   TimelineAssetSeries,
@@ -32,6 +37,7 @@ import {
   type TimelineGanttItem,
   type WithdrawalRateStyle,
 } from '../models/simulation';
+import { DEFAULT_TAX_CONFIG, type ResolvedTaxDefinition } from '../models/tax';
 import {
   dateKeyToUtcNoonMs,
   getLocalTodayDateKey,
@@ -39,6 +45,13 @@ import {
   sortCheckpointsChronologically,
 } from './checkpointService';
 import { calculateCagrFromAnnualReturns } from './historicalCalculator';
+import {
+  calculateGrossForNetReal,
+  calculateMarginalTaxReal,
+  detectOperationTaxability,
+  getInterestAndDividendTaxRate,
+  resolveTaxDefinition,
+} from './taxEngine';
 import { addYearsToDateKey } from './timelineProjection';
 
 function roundTo2(value: number): number {
@@ -51,7 +64,7 @@ function sanitizeNonNegative(value: number): number {
 }
 
 // =============================================================================
-// 1. UTILIDADES DE FECHAS, CASHFLOW E IMPUESTOS (IRPF DEL AHORRO ESPAÑA)
+// 1. UTILIDADES DE FECHAS, CASHFLOW Y FISCALIDAD DE OPERACIONES
 // =============================================================================
 
 export function addMonthsToDateKey(dateKey: string, monthsToAdd: number): string {
@@ -80,47 +93,15 @@ export function monthsBetweenDateKeys(fromDate: string, toDate: string): number 
 }
 
 /**
- * Escala progresiva IRPF base del ahorro en España (2025/2026):
- * 0 – 6.000 €: 19% | 6k – 50k €: 21% | 50k – 200k €: 23% | 200k – 300k €: 27% | > 300k €: 30%
- */
-const SPAIN_SAVINGS_TAX_BRACKETS: ReadonlyArray<{
-  readonly upperLimitEur: number;
-  readonly rate: number;
-}> = [
-  { upperLimitEur: 6000, rate: 0.19 },
-  { upperLimitEur: 50000, rate: 0.21 },
-  { upperLimitEur: 200000, rate: 0.23 },
-  { upperLimitEur: 300000, rate: 0.27 },
-  { upperLimitEur: Number.POSITIVE_INFINITY, rate: 0.3 },
-];
-
-export function computeSpanishSavingsTaxTotal(totalAnnualGainEur: number): number {
-  const safeGain = sanitizeNonNegative(totalAnnualGainEur);
-  if (safeGain <= 0) return 0;
-
-  let tax = 0;
-  let prevLimit = 0;
-
-  for (const bracket of SPAIN_SAVINGS_TAX_BRACKETS) {
-    if (safeGain <= prevLimit) break;
-    const taxableInBracket = Math.min(safeGain, bracket.upperLimitEur) - prevLimit;
-    if (taxableInBracket > 0) {
-      tax += taxableInBracket * bracket.rate;
-    }
-    prevLimit = bracket.upperLimitEur;
-  }
-
-  return tax;
-}
-
-/**
- * Calcula el impuesto marginal exacto sobre una nueva plusvalía realizada en el mismo año natural.
+ * Helper compatible con llamadas previas: calcula el impuesto marginal en EUR de hoy
+ * usando el régimen fiscal de España por defecto o un tipo fijo personalizado.
  */
 export function computeMarginalCapitalGainsTax(
   newGainEur: number,
   priorAnnualGainsEur: number,
   taxMode: OperationTaxMode = 'spain_brackets',
   customTaxRatePct?: number,
+  taxDef?: ResolvedTaxDefinition,
 ): number {
   const safeGain = sanitizeNonNegative(newGainEur);
   if (safeGain <= 0) return 0;
@@ -133,19 +114,40 @@ export function computeMarginalCapitalGainsTax(
     return safeGain * (pct / 100);
   }
 
-  const prevTax = computeSpanishSavingsTaxTotal(priorAnnualGainsEur);
-  const nextTax = computeSpanishSavingsTaxTotal(priorAnnualGainsEur + safeGain);
-  return Math.max(0, nextTax - prevTax);
+  const activeDef = taxDef ?? resolveTaxDefinition(DEFAULT_TAX_CONFIG);
+  return calculateMarginalTaxReal(activeDef, safeGain, priorAnnualGainsEur);
 }
 
-export function doesOperationPayTaxes(op: FutureOperation): boolean {
-  if (op.kind === 'sell') {
-    return op.applyTaxes ?? true;
+/**
+ * Resuelve si una operación tributa (respetando `taxOverride: 'auto' | 'taxable' | 'exempt'`,
+ * la autodetección por país y activos, y la retrocompatibilidad con `applyTaxes`).
+ */
+export function doesOperationPayTaxes(
+  op: FutureOperation,
+  taxDef: ResolvedTaxDefinition = resolveTaxDefinition(DEFAULT_TAX_CONFIG),
+): boolean {
+  if (op.kind === 'buy' || op.kind === 'expense') return false;
+  if (op.taxOverride === 'exempt') return false;
+  if (op.taxOverride === 'taxable') return true;
+
+  if (op.taxOverride === 'auto' || op.applyTaxes === undefined) {
+    return detectOperationTaxability({
+      kind: op.kind,
+      taxDef,
+      sourceAsset: op.sourceAsset
+        ? {
+            category: op.sourceAsset.category,
+            taxTreatment: op.sourceAsset.taxTreatment,
+          }
+        : undefined,
+      targetAssets: op.lines.map((l) => ({
+        category: l.category,
+        taxTreatment: l.taxTreatment,
+      })),
+    }).taxable;
   }
-  if (op.kind === 'transfer') {
-    return op.applyTaxes ?? false;
-  }
-  return false;
+
+  return op.applyTaxes;
 }
 
 export function computeCashflowTotals(cashflow: CashflowConfig): {
@@ -459,6 +461,14 @@ export function getOperationTotalAmountEur(op: FutureOperation): number {
   if (op.kind === 'expense') {
     return roundTo2(sanitizeNonNegative(op.expenseAmountEur ?? 0));
   }
+  if (
+    op.kind === 'sell' &&
+    op.sellAllocationMode === 'proportional' &&
+    typeof op.totalAmountEur === 'number' &&
+    Number.isFinite(op.totalAmountEur)
+  ) {
+    return roundTo2(sanitizeNonNegative(op.totalAmountEur));
+  }
   return roundTo2(
     op.lines.reduce((sum, l) => sum + sanitizeNonNegative(l.amountEur), 0),
   );
@@ -634,19 +644,22 @@ export function buildTimelineLayoutLanes(
 }
 
 // =============================================================================
-// 6. MOTOR CONTINUO MENSUAL (CONSERVATIVO + IMPUESTOS + DÉFICIT SOLO SI CASH=0)
+// 6. MOTOR CONTINUO MENSUAL (CONSERVATIVO + MULTI-PAÍS INDEXADO A IPC + PROPORCIONAL)
 // =============================================================================
 
 interface SimAssetState {
   readonly id: string;
   readonly name: string;
   readonly category: AssetCategoryId;
+  readonly taxTreatment: TaxTreatment;
   readonly nominalAnnualRatePct: number;
   readonly monthlyFactor: number;
   readonly isCashAsset: boolean;
+  /** true si participa en la simulación (inversiones desmarcadas = false -> 0 dinero fantasma) */
+  readonly isActiveInSimulation: boolean;
   readonly isHistoricalClosed?: boolean;
   balanceEur: number;
-  /** Precio de adquisición acumulado (coste base) para calcular plusvalías reales */
+  /** Precio de adquisición acumulado (coste base nominal) para calcular plusvalías reales */
   costBasisEur: number;
   readonly todayValueEur: number;
 }
@@ -710,14 +723,22 @@ function resolveNominalAnnualRateForAsset(
   return cagrRes.exactCagrPct ?? cagrRes.cagrPct ?? 0;
 }
 
+const OP_EXECUTION_ORDER: Readonly<Record<FutureOperation['kind'], number>> = {
+  transfer: 0,
+  sell: 1,
+  buy: 2,
+  expense: 3,
+};
+
 /**
- * Motor unificado de proyección temporal continua:
- * - Rastrea el coste base (`costBasisEur`) de cada activo para cobrar impuestos SOLO sobre plusvalías.
- * - Soporta impuestos progresivos IRPF España (19%–30%) o tipo fijo en Ventas y Transferencias tributables.
- * - Conservación estricta de liquidez: nunca crea dinero al vaciarse un activo.
- * - Regla de alerta roja: solo salta cuando se agota la SUMA DE TODO EL EFECTIVO (total efectivo = 0 €)
- *   al intentar cubrir un pago/gasto/compra.
- * - Muestreo bimestral para curvas exponenciales suaves sin codos artificiales al hacer zoom.
+ * Motor contable mensual continuo de máxima fiabilidad:
+ * 1. Exclusión estricta de inversiones desmarcadas (cero inyecciones fantasma al simular sin BTC u otro activo).
+ * 2. Flujo de caja continuo: el sueldo entra mientras `m <= salaryEndMonth`; los gastos de vida
+ *    (`cashflow.expenses`) se cobran TODOS los meses (antes y después de la jubilación).
+ * 3. Impuestos multi-país (12 países o personalizados) con tramos indexados automáticamente a la inflación
+ *    de cada año futuro + retención automática sobre intereses de cuentas remuneradas.
+ * 4. Retiradas en modo Proporcional o Por Activo, con importe en Neto (gross-up exacto por tramos) o Bruto.
+ * 5. Alerta roja únicamente cuando la SUMA DE TODO EL EFECTIVO llega a 0 € y queda un pago/gasto sin cubrir.
  */
 export function buildSimulatedTimelineProjection(params: {
   readonly checkpoints: readonly PortfolioCheckpoint[];
@@ -754,6 +775,11 @@ export function buildSimulatedTimelineProjection(params: {
       ? params.inflationRatePct
       : DEFAULT_INFLATION_RATE_PCT;
 
+  const taxDef = resolveTaxDefinition(
+    simulationPlan.taxConfig ?? DEFAULT_TAX_CONFIG,
+  );
+  const interestTaxRate = getInterestAndDividendTaxRate(taxDef);
+
   const minRequiredHorizonYears = computeMinRequiredHorizonYears(
     simulationPlan.operations,
     todayDate,
@@ -770,6 +796,11 @@ export function buildSimulatedTimelineProjection(params: {
     effectiveHorizonYears,
   );
 
+  // Orden determinista dentro del mismo mes: traspasos -> ventas -> compras -> gastos
+  const orderedOperations = [...simulationPlan.operations].sort(
+    (a, b) => OP_EXECUTION_ORDER[a.kind] - OP_EXECUTION_ORDER[b.kind],
+  );
+
   const cashflowTotals = computeCashflowTotals(simulationPlan.cashflow);
   const salaryEndMonth: number | null =
     typeof simulationPlan.cashflow.salaryEndYears === 'number' &&
@@ -777,11 +808,6 @@ export function buildSimulatedTimelineProjection(params: {
     simulationPlan.cashflow.salaryEndYears >= 0
       ? Math.round(simulationPlan.cashflow.salaryEndYears * 12)
       : null;
-
-  const hasCashflowActivity =
-    cashflowTotals.monthlyInvertibleEur > 0 ||
-    simulationPlan.cashflow.salaryRouting.length > 0 ||
-    simulationPlan.operations.length > 0;
 
   // 1. Inicializar mapa de activos simulados
   const assetsMap = new Map<string, SimAssetState>();
@@ -791,14 +817,17 @@ export function buildSimulatedTimelineProjection(params: {
     readonly id: string;
     readonly name: string;
     readonly category: AssetCategoryId;
+    readonly taxTreatment?: TaxTreatment;
     readonly catalogProductId?: string;
     readonly customAnnualReturnPct?: number;
     readonly ter?: number;
     readonly initialBalanceEur?: number;
+    readonly isActiveInSimulation?: boolean;
   }): SimAssetState => {
     const existing = assetsMap.get(spec.id);
     if (existing) return existing;
 
+    const cash = spec.id === SALARY_CASH_ID || isCashCategory(spec.category);
     const nominalRatePct = resolveNominalAnnualRateForAsset(
       spec,
       database,
@@ -808,15 +837,21 @@ export function buildSimulatedTimelineProjection(params: {
     );
     const annualFactor = Math.max(0, 1 + nominalRatePct / 100);
     const monthlyFactor = Math.pow(annualFactor, 1 / 12);
-    const initBal = roundTo2(sanitizeNonNegative(spec.initialBalanceEur ?? 0));
+    const active = spec.isActiveInSimulation ?? true;
+    const initBal = active
+      ? roundTo2(sanitizeNonNegative(spec.initialBalanceEur ?? 0))
+      : 0;
 
     const created: SimAssetState = {
       id: spec.id,
       name: spec.name,
       category: spec.category,
+      taxTreatment:
+        spec.taxTreatment ?? CATEGORY_METADATA[spec.category].defaultTaxTreatment,
       nominalAnnualRatePct: nominalRatePct,
       monthlyFactor,
-      isCashAsset: spec.id === SALARY_CASH_ID || isCashCategory(spec.category),
+      isCashAsset: cash,
+      isActiveInSimulation: active,
       balanceEur: initBal,
       costBasisEur: initBal,
       todayValueEur: initBal,
@@ -825,15 +860,22 @@ export function buildSimulatedTimelineProjection(params: {
     return created;
   };
 
+  // Posiciones actuales de cartera:
+  // - Cuentas de efectivo siempre participan en la liquidez interna.
+  // - Inversiones solo participan si están marcadas en `enabledHoldingIds` (0 dinero fantasma).
   for (const perf of performances) {
+    const isCash = isCashCategory(perf.holding.category);
+    const isActive = isCash || enabledHoldingIds.has(perf.holding.id);
     ensureAsset({
       id: perf.holding.id,
       name: perf.holding.name,
       category: perf.holding.category,
+      taxTreatment: perf.holding.taxTreatment,
       catalogProductId: perf.holding.catalogProductId,
       customAnnualReturnPct: perf.holding.expectedAnnualReturnPct,
       ter: perf.holding.ter,
       initialBalanceEur: perf.holding.amountEur,
+      isActiveInSimulation: isActive,
     });
   }
 
@@ -841,7 +883,9 @@ export function buildSimulatedTimelineProjection(params: {
     id: SALARY_CASH_ID,
     name: SALARY_CASH_NAME,
     category: 'non_remunerated_account',
+    taxTreatment: 'exento_o_na',
     initialBalanceEur: 0,
+    isActiveInSimulation: true,
   });
 
   for (const route of simulationPlan.cashflow.salaryRouting) {
@@ -851,6 +895,7 @@ export function buildSimulatedTimelineProjection(params: {
       category: route.targetCategory,
       customAnnualReturnPct: route.customAnnualReturnPct,
       initialBalanceEur: 0,
+      isActiveInSimulation: true,
     });
   }
 
@@ -860,6 +905,7 @@ export function buildSimulatedTimelineProjection(params: {
         id: op.sourceAsset.assetId,
         name: op.sourceAsset.assetName,
         category: op.sourceAsset.category,
+        taxTreatment: op.sourceAsset.taxTreatment,
         catalogProductId: op.sourceAsset.catalogProductId,
         customAnnualReturnPct: op.sourceAsset.customAnnualReturnPct,
         ter: op.sourceAsset.ter,
@@ -874,6 +920,7 @@ export function buildSimulatedTimelineProjection(params: {
         catalogProductId: op.cashAccount.catalogProductId,
         customAnnualReturnPct: op.cashAccount.customAnnualReturnPct,
         initialBalanceEur: 0,
+        isActiveInSimulation: true,
       });
     }
     for (const line of op.lines) {
@@ -881,6 +928,7 @@ export function buildSimulatedTimelineProjection(params: {
         id: line.assetId,
         name: line.assetName,
         category: line.category,
+        taxTreatment: line.taxTreatment,
         catalogProductId: line.catalogProductId,
         customAnnualReturnPct: line.customAnnualReturnPct,
         ter: line.ter,
@@ -889,8 +937,10 @@ export function buildSimulatedTimelineProjection(params: {
     }
   }
 
+  // Qué series se pintan en la gráfica
   const visibleAssetIds = new Set<string>(enabledHoldingIds);
-  for (const assetId of assetsMap.keys()) {
+  for (const [assetId, asset] of assetsMap.entries()) {
+    if (!asset.isActiveInSimulation) continue;
     if (assetId === SALARY_CASH_ID) {
       if (params.includeSalaryCashBucket ?? false) {
         visibleAssetIds.add(SALARY_CASH_ID);
@@ -902,8 +952,7 @@ export function buildSimulatedTimelineProjection(params: {
     }
   }
 
-  // Helper: extrae efectivo de la cuenta preferida y, si falta, tira del resto de cuentas de efectivo
-  // antes de declarar que la suma total del efectivo ha llegado a 0 €.
+  // Extrae efectivo empezando por la cuenta preferida y recurriendo al resto de liquidez si hace falta
   const withdrawFromCashPool = (
     preferredAccount: SimAssetState,
     requestedEur: number,
@@ -913,7 +962,6 @@ export function buildSimulatedTimelineProjection(params: {
       return { actualWithdrawnEur: 0, unmetShortfallEur: 0 };
     }
 
-    // Orden de liquidez: cuenta elegida -> Efectivo sueldo -> cuentas no remuneradas -> cuentas remuneradas
     const orderedCash: SimAssetState[] = [preferredAccount];
     if (preferredAccount.id !== SALARY_CASH_ID) {
       orderedCash.push(salaryCashAsset);
@@ -941,12 +989,12 @@ export function buildSimulatedTimelineProjection(params: {
 
     let withdrawn = 0;
     for (const acc of orderedCash) {
-      if (remaining <= 0.0001) break;
+      if (remaining <= 1e-6) break;
       const avail = Math.max(0, acc.balanceEur);
       if (avail <= 0) continue;
       const take = Math.min(remaining, avail);
       const basisRatio = avail > 0 ? Math.min(1, acc.costBasisEur / avail) : 1;
-      acc.balanceEur = avail - take;
+      acc.balanceEur = Math.max(0, avail - take);
       acc.costBasisEur = Math.max(0, acc.costBasisEur - take * basisRatio);
       withdrawn += take;
       remaining -= take;
@@ -968,7 +1016,17 @@ export function buildSimulatedTimelineProjection(params: {
     return total;
   };
 
-  // 2. Puntos de muestreo temporal (cada 2 meses para curvas exponenciales suaves sin codos falsos)
+  const getActiveInvestmentAssets = (): SimAssetState[] => {
+    const list: SimAssetState[] = [];
+    for (const asset of assetsMap.values()) {
+      if (!asset.isCashAsset && asset.isActiveInSimulation) {
+        list.push(asset);
+      }
+    }
+    return list;
+  };
+
+  // 2. Puntos de muestreo temporal (suaves sin codos artificiales)
   const sampleStepMonths = effectiveHorizonYears <= 30 ? 1 : 2;
   const sampleMonthSet = new Set<number>([0, totalMonths]);
   for (let m = sampleStepMonths; m <= totalMonths; m += sampleStepMonths) {
@@ -1023,7 +1081,9 @@ export function buildSimulatedTimelineProjection(params: {
 
     const map = new Map<string, number>();
     for (const [id, asset] of assetsMap.entries()) {
-      const clampedNominal = Math.max(0, asset.balanceEur);
+      const clampedNominal = asset.isActiveInSimulation
+        ? Math.max(0, asset.balanceEur)
+        : 0;
       map.set(id, roundTo2(clampedNominal / deflator));
     }
 
@@ -1043,7 +1103,8 @@ export function buildSimulatedTimelineProjection(params: {
   const deficits: DeficitEvent[] = [];
   const saleMetricsByOpId: Record<string, SaleOperationMetrics> = {};
   const recordedSaleOps = new Set<string>();
-  const yearlyRealizedGains = new Map<number, number>();
+  // Base imponible anual acumulada en EUR DE HOY (indexa automáticamente los tramos a la inflación)
+  const yearlyTaxBaseReal = new Map<number, number>();
 
   const monthlyInflationFactor = Math.pow(1 + inflationPct / 100, 1 / 12);
 
@@ -1051,53 +1112,91 @@ export function buildSimulatedTimelineProjection(params: {
     const currentDate = addMonthsToDateKey(todayDate, m);
     const currentYear = Number(currentDate.slice(0, 4));
     const cumulativeInflation = Math.pow(monthlyInflationFactor, m);
+    const displayDeflator =
+      applyInflation && inflationPct > 0 ? cumulativeInflation : 1;
+
     let monthDeficitEur = 0;
     const monthDeficitLabels: string[] = [];
 
-    // 3.1 Crecimiento compuesto mensual (el coste base no crece con la revalorización)
+    const recordZeroCashDeficit = (rawShortfall: number, sourceLabel: string) => {
+      const shortfall = roundTo2(rawShortfall);
+      // Regla estricta: solo alerta en rojo si la suma de TODO el efectivo es 0 €
+      if (shortfall <= 0 || getTotalCashEur() > 0.005) return;
+      monthDeficitEur += shortfall;
+      monthDeficitLabels.push(
+        `Efectivo agotado (0 €) · ${sourceLabel} (-${shortfall.toLocaleString('es-ES')} €)`,
+      );
+      deficits.push({
+        date: currentDate,
+        monthOffset: m,
+        assetId: SALARY_CASH_ID,
+        assetName: 'Efectivo total',
+        shortfallEur: shortfall,
+        operationName: sourceLabel,
+      });
+    };
+
+    // 3.1 Crecimiento compuesto mensual de activos activos + tributación de intereses remunerados
     for (const asset of assetsMap.values()) {
-      if (asset.balanceEur > 0 && asset.monthlyFactor !== 1) {
+      if (!asset.isActiveInSimulation || asset.balanceEur <= 0) continue;
+      if (asset.monthlyFactor === 1) continue;
+
+      if (asset.category === 'remunerated_account') {
+        const grossInterest = asset.balanceEur * (asset.monthlyFactor - 1);
+        if (grossInterest > 0) {
+          const taxOnInterest = grossInterest * interestTaxRate;
+          const netInterest = grossInterest - taxOnInterest;
+          asset.balanceEur += netInterest;
+          asset.costBasisEur += netInterest;
+          cumulativeTaxesPaidNominal += taxOnInterest;
+        } else {
+          asset.balanceEur = Math.max(0, asset.balanceEur + grossInterest);
+        }
+      } else {
         asset.balanceEur *= asset.monthlyFactor;
       }
     }
 
-    // 3.2 Ingreso neto del sueldo (solo mientras m <= salaryEndMonth)
+    // 3.2 Cálculo de Sueldo y Gastos de vida del mes
     const isEarningSalary = salaryEndMonth === null || m <= salaryEndMonth;
-    if (hasCashflowActivity && isEarningSalary) {
-      const salaryMult = simulationPlan.cashflow.salaryTracksInflation
-        ? cumulativeInflation
-        : 1;
-      const expenseMult = simulationPlan.cashflow.expensesTrackInflation
-        ? cumulativeInflation
-        : 1;
+    const salaryMult = simulationPlan.cashflow.salaryTracksInflation
+      ? cumulativeInflation
+      : 1;
+    const expenseMult = simulationPlan.cashflow.expensesTrackInflation
+      ? cumulativeInflation
+      : 1;
 
-      const nominalSalary = cashflowTotals.monthlySalaryEur * salaryMult;
-      const nominalExpenses = Math.min(
-        nominalSalary,
-        cashflowTotals.monthlyExpensesEur * expenseMult,
-      );
-      const nominalInvertible = Math.max(0, nominalSalary - nominalExpenses);
+    const nominalSalary = isEarningSalary
+      ? cashflowTotals.monthlySalaryEur * salaryMult
+      : 0;
+    const nominalLivingExpenses =
+      cashflowTotals.monthlyExpensesEur * expenseMult;
 
-      let remainingForCashPool = nominalInvertible;
+    // Si hay superávit laboral (Sueldo > Gastos), entra en efectivo ANTES de las compras mensuales
+    if (nominalSalary > nominalLivingExpenses) {
+      let remainingSurplus = nominalSalary - nominalLivingExpenses;
 
       for (const route of simulationPlan.cashflow.salaryRouting) {
         const target = assetsMap.get(route.targetAccountId);
         if (!target || route.percentOfSalary <= 0) continue;
         const routedAmount = Math.min(
-          remainingForCashPool,
+          remainingSurplus,
           (nominalSalary * route.percentOfSalary) / 100,
         );
         target.balanceEur += routedAmount;
         target.costBasisEur += routedAmount;
-        remainingForCashPool -= routedAmount;
+        remainingSurplus -= routedAmount;
       }
 
-      salaryCashAsset.balanceEur += remainingForCashPool;
-      salaryCashAsset.costBasisEur += remainingForCashPool;
+      salaryCashAsset.balanceEur += remainingSurplus;
+      salaryCashAsset.costBasisEur += remainingSurplus;
     }
 
-    // 3.3 Ejecutar operaciones activas en el mes `m`
-    for (const op of simulationPlan.operations) {
+    // Recuerda la última cuenta de efectivo que recibió ventas este mes (para pagar ahí los gastos de jubilación)
+    let preferredExpenseCashAccount: SimAssetState = salaryCashAsset;
+
+    // 3.3 Ejecutar operaciones activas del mes `m` (traspasos -> ventas -> compras -> gastos extra)
+    for (const op of orderedOperations) {
       const w = resolvedOperations[op.id];
       if (!w) continue;
 
@@ -1119,106 +1218,68 @@ export function buildSimulatedTimelineProjection(params: {
       if (!shouldRun) continue;
 
       const opInflationMult = op.adjustForInflation ? cumulativeInflation : 1;
-      const opPaysTaxes = doesOperationPayTaxes(op);
-      const opTaxMode: OperationTaxMode = op.taxMode ?? 'spain_brackets';
+      const opPaysTaxes = doesOperationPayTaxes(op, taxDef);
+      const isFlatTaxOverride = op.taxMode === 'custom_flat';
 
-      const recordCashOutDeficit = (rawShortfall: number) => {
-        const shortfall = roundTo2(rawShortfall);
-        // Regla estricta: SOLO se marca en rojo si la suma total de TODO el efectivo es 0 €
-        if (shortfall <= 0 || getTotalCashEur() > 0.005) return;
-        monthDeficitEur += shortfall;
-        monthDeficitLabels.push(
-          `Efectivo agotado (0 €) · ${op.name} (-${shortfall.toLocaleString('es-ES')} €)`,
-        );
-        deficits.push({
-          date: currentDate,
-          monthOffset: m,
-          assetId: SALARY_CASH_ID,
-          assetName: 'Efectivo total',
-          shortfallEur: shortfall,
-          operationName: op.name,
-        });
+      // Helper para calcular impuesto nominal indexado a la inflación
+      const computeTaxNominalAndAccumulate = (
+        taxableBaseNominal: number,
+      ): number => {
+        if (!opPaysTaxes || taxableBaseNominal <= 1e-9) return 0;
+        if (isFlatTaxOverride) {
+          const pct =
+            typeof op.customTaxRatePct === 'number' &&
+            Number.isFinite(op.customTaxRatePct)
+              ? Math.max(0, Math.min(100, op.customTaxRatePct))
+              : DEFAULT_CUSTOM_TAX_RATE_PCT;
+          const tax = taxableBaseNominal * (pct / 100);
+          cumulativeTaxesPaidNominal += tax;
+          return tax;
+        }
+
+        const baseReal = taxableBaseNominal / cumulativeInflation;
+        const priorBaseReal = yearlyTaxBaseReal.get(currentYear) ?? 0;
+        const taxReal = calculateMarginalTaxReal(taxDef, baseReal, priorBaseReal);
+        yearlyTaxBaseReal.set(currentYear, priorBaseReal + baseReal);
+        const taxNominal = taxReal * cumulativeInflation;
+        cumulativeTaxesPaidNominal += taxNominal;
+        return taxNominal;
       };
 
-      // Métricas de retirada coherentes (numerador y denominador sobre los mismos activos visibles)
-      if (op.kind === 'sell' && !recordedSaleOps.has(op.id)) {
-        recordedSaleOps.add(op.id);
+      // Helper para calcular bruto nominal necesario para un neto nominal deseado (indexado a IPC)
+      const computeGrossNominalForDesiredNet = (
+        desiredNetNominal: number,
+        gainFraction: number,
+      ): number => {
+        if (!opPaysTaxes || desiredNetNominal <= 1e-9) return desiredNetNominal;
+        const mFrac =
+          taxDef.on === 'all'
+            ? 1
+            : Math.max(0, Math.min(1, gainFraction));
+        if (mFrac <= 1e-9) return desiredNetNominal;
 
-        let portfolioValAtStart = 0;
-        for (const [id, asset] of assetsMap.entries()) {
-          if (visibleAssetIds.has(id)) {
-            portfolioValAtStart += Math.max(0, asset.balanceEur);
-          }
+        if (isFlatTaxOverride) {
+          const pct =
+            typeof op.customTaxRatePct === 'number' &&
+            Number.isFinite(op.customTaxRatePct)
+              ? Math.max(0, Math.min(99, op.customTaxRatePct))
+              : DEFAULT_CUSTOM_TAX_RATE_PCT;
+          const rate = (pct / 100) * mFrac;
+          return rate < 1 ? desiredNetNominal / (1 - rate) : desiredNetNominal;
         }
 
-        const visibleLines = op.lines.filter((l) =>
-          visibleAssetIds.has(l.assetId),
+        const desiredNetReal = desiredNetNominal / cumulativeInflation;
+        const priorBaseReal = yearlyTaxBaseReal.get(currentYear) ?? 0;
+        const grossReal = calculateGrossForNetReal(
+          taxDef,
+          desiredNetReal,
+          gainFraction,
+          priorBaseReal,
         );
-        const linesForRate = visibleLines.length > 0 ? visibleLines : op.lines;
-        if (visibleLines.length === 0) {
-          portfolioValAtStart = 0;
-          for (const asset of assetsMap.values()) {
-            portfolioValAtStart += Math.max(0, asset.balanceEur);
-          }
-        }
+        return grossReal * cumulativeInflation;
+      };
 
-        const totalOpNominal = linesForRate.reduce(
-          (sum, l) => sum + sanitizeNonNegative(l.amountEur) * opInflationMult,
-          0,
-        );
-        const monthlyEq =
-          op.frequency === 'monthly' ? totalOpNominal : totalOpNominal / 12;
-        const annualEq =
-          op.frequency === 'monthly' ? totalOpNominal * 12 : totalOpNominal;
-
-        const annualPortfolioPct =
-          portfolioValAtStart > 0
-            ? (annualEq / portfolioValAtStart) * 100
-            : annualEq > 0
-              ? 100
-              : 0;
-
-        const assetBreakdown: SaleAssetBreakdownMetric[] = op.lines.map(
-          (line) => {
-            const targetAsset = assetsMap.get(line.assetId);
-            const bal = Math.max(0, targetAsset?.balanceEur ?? 0);
-            const perPeriod =
-              sanitizeNonNegative(line.amountEur) * opInflationMult;
-            const lineAnnual =
-              op.frequency === 'monthly' ? perPeriod * 12 : perPeriod;
-            const lineMonthly =
-              op.frequency === 'monthly' ? perPeriod : perPeriod / 12;
-
-            return {
-              assetId: line.assetId,
-              assetName: line.assetName,
-              amountPerPeriodEur: roundTo2(perPeriod),
-              monthlyEquivalentEur: roundTo2(lineMonthly),
-              annualEquivalentEur: roundTo2(lineAnnual),
-              assetBalanceAtStartEur: roundTo2(bal),
-              annualAssetPct:
-                bal > 0 ? roundTo2((lineAnnual / bal) * 100) : null,
-              singleShotAssetPct:
-                op.frequency === 'once' && bal > 0
-                  ? roundTo2((perPeriod / bal) * 100)
-                  : null,
-            };
-          },
-        );
-
-        saleMetricsByOpId[op.id] = {
-          operationId: op.id,
-          startDate: currentDate,
-          portfolioValueAtStartEur: roundTo2(portfolioValAtStart),
-          monthlyAmountEur: roundTo2(monthlyEq),
-          annualAmountEur: roundTo2(annualEq),
-          annualPortfolioPct: roundTo2(annualPortfolioPct),
-          rateStyle: interpolateWithdrawalColor(annualPortfolioPct),
-          assetBreakdown,
-        };
-      }
-
-      // Flujo contable conservativo + impuestos sobre plusvalías reales
+      // ----- COMPRA -----
       if (op.kind === 'buy') {
         const fundingAccountId =
           op.frequency === 'once'
@@ -1226,7 +1287,13 @@ export function buildSimulatedTimelineProjection(params: {
             : SALARY_CASH_ID;
         const fundingAsset = assetsMap.get(fundingAccountId) ?? salaryCashAsset;
 
-        const totalRequested = op.lines.reduce(
+        // Solo líneas cuyos activos destino están activos en la simulación
+        const activeLines = op.lines.filter((l) => {
+          const dest = assetsMap.get(l.assetId);
+          return dest !== undefined && dest.isActiveInSimulation && l.amountEur > 0;
+        });
+
+        const totalRequested = activeLines.reduce(
           (sum, l) => sum + sanitizeNonNegative(l.amountEur) * opInflationMult,
           0,
         );
@@ -1239,10 +1306,10 @@ export function buildSimulatedTimelineProjection(params: {
           const fillRatio = actualWithdrawnEur / totalRequested;
 
           if (unmetShortfallEur > 0) {
-            recordCashOutDeficit(unmetShortfallEur);
+            recordZeroCashDeficit(unmetShortfallEur, op.name);
           }
 
-          for (const line of op.lines) {
+          for (const line of activeLines) {
             const amt =
               sanitizeNonNegative(line.amountEur) * opInflationMult * fillRatio;
             if (amt <= 0) continue;
@@ -1253,97 +1320,314 @@ export function buildSimulatedTimelineProjection(params: {
             }
           }
         }
-      } else if (op.kind === 'sell') {
+      }
+
+      // ----- VENTA / RETIRADA (Proporcional o Por Activo · Neto o Bruto · Impuestos indexados) -----
+      else if (op.kind === 'sell') {
         const destAccountId = op.cashAccount?.accountId ?? SALARY_CASH_ID;
         const destCash = assetsMap.get(destAccountId) ?? salaryCashAsset;
+        preferredExpenseCashAccount = destCash;
 
-        let totalNetIntoCash = 0;
-        for (const line of op.lines) {
-          const amt = sanitizeNonNegative(line.amountEur) * opInflationMult;
-          if (amt <= 0) continue;
-          const src = assetsMap.get(line.assetId);
-          if (!src) continue;
+        const isProportional = op.sellAllocationMode === 'proportional';
+        const isNetBasis = op.amountBasis === 'net';
 
-          const available = Math.max(0, src.balanceEur);
-          const actualOut = Math.min(amt, available);
-          if (actualOut <= 0) continue;
-
-          const outFraction = actualOut / available;
-          const basisConsumed = src.costBasisEur * outFraction;
-          const realizedGain = Math.max(0, actualOut - basisConsumed);
-
-          src.balanceEur = available - actualOut;
-          src.costBasisEur = Math.max(0, src.costBasisEur - basisConsumed);
-
-          let taxEur = 0;
-          if (opPaysTaxes && realizedGain > 0) {
-            const priorGains = yearlyRealizedGains.get(currentYear) ?? 0;
-            taxEur = computeMarginalCapitalGainsTax(
-              realizedGain,
-              priorGains,
-              opTaxMode,
-              op.customTaxRatePct,
-            );
-            yearlyRealizedGains.set(currentYear, priorGains + realizedGain);
-            cumulativeTaxesPaidNominal += taxEur;
+        // Capturar patrimonio activo total antes de la venta (para métricas SWR)
+        let portfolioValAtStartNominal = 0;
+        for (const asset of assetsMap.values()) {
+          if (asset.isActiveInSimulation) {
+            portfolioValAtStartNominal += Math.max(0, asset.balanceEur);
           }
-
-          totalNetIntoCash += Math.max(0, actualOut - taxEur);
         }
 
-        destCash.balanceEur += totalNetIntoCash;
-        destCash.costBasisEur += totalNetIntoCash;
-      } else if (op.kind === 'transfer' && op.sourceAsset) {
+        // Construir cesta de activos origen a vender este mes
+        interface SaleLeg {
+          readonly asset: SimAssetState;
+          readonly balanceBefore: number;
+          readonly grossSoldNominal: number;
+        }
+
+        const executedLegs: SaleLeg[] = [];
+        let totalGrossSoldNominal = 0;
+        let totalTaxableBaseNominal = 0;
+
+        if (isProportional) {
+          const requestedAmount =
+            sanitizeNonNegative(
+              op.totalAmountEur ??
+                op.lines.reduce((s, l) => s + sanitizeNonNegative(l.amountEur), 0),
+            ) * opInflationMult;
+
+          // Si se especifican activos en `op.lines`, reparte proporcionalmente entre ellos;
+          // si `op.lines` está vacío, reparte entre TODAS las inversiones activas.
+          const candidateAssets =
+            op.lines.length > 0
+              ? op.lines
+                  .map((l) => assetsMap.get(l.assetId))
+                  .filter(
+                    (a): a is SimAssetState =>
+                      a !== undefined &&
+                      a.isActiveInSimulation &&
+                      a.balanceEur > 1e-6,
+                  )
+              : getActiveInvestmentAssets().filter((a) => a.balanceEur > 1e-6);
+
+          const totalPoolVal = candidateAssets.reduce(
+            (sum, a) => sum + a.balanceEur,
+            0,
+          );
+
+          if (requestedAmount > 0 && totalPoolVal > 1e-6) {
+            // Fracción media ponderada de plusvalía de la cesta
+            let weightedGainFrac = 0;
+            for (const a of candidateAssets) {
+              const q = Math.max(0, Math.min(1, 1 - a.costBasisEur / a.balanceEur));
+              weightedGainFrac += (a.balanceEur / totalPoolVal) * q;
+            }
+
+            const targetGrossNominal = isNetBasis
+              ? computeGrossNominalForDesiredNet(requestedAmount, weightedGainFrac)
+              : requestedAmount;
+
+            const actualGrossTotal = Math.min(targetGrossNominal, totalPoolVal);
+            const sellFractionOfPool = actualGrossTotal / totalPoolVal;
+
+            for (const src of candidateAssets) {
+              const balBefore = src.balanceEur;
+              const grossOut = balBefore * sellFractionOfPool;
+              if (grossOut <= 1e-9) continue;
+
+              const basisConsumed = src.costBasisEur * sellFractionOfPool;
+              const realizedGain = Math.max(0, grossOut - basisConsumed);
+
+              src.balanceEur = Math.max(0, balBefore - grossOut);
+              src.costBasisEur = Math.max(0, src.costBasisEur - basisConsumed);
+
+              totalGrossSoldNominal += grossOut;
+              totalTaxableBaseNominal +=
+                taxDef.on === 'all' ? grossOut : realizedGain;
+              executedLegs.push({
+                asset: src,
+                balanceBefore: balBefore,
+                grossSoldNominal: grossOut,
+              });
+            }
+          }
+        } else {
+          // Modo por activo (`custom`): cada línea indica su importe en €
+          const activeLines = op.lines
+            .map((line) => ({
+              line,
+              src: assetsMap.get(line.assetId),
+            }))
+            .filter(
+              (
+                item,
+              ): item is {
+                line: (typeof op.lines)[number];
+                src: SimAssetState;
+              } =>
+                item.src !== undefined &&
+                item.src.isActiveInSimulation &&
+                item.src.balanceEur > 1e-6 &&
+                item.line.amountEur > 0,
+            );
+
+          const totalRequested = activeLines.reduce(
+            (sum, x) => sum + sanitizeNonNegative(x.line.amountEur) * opInflationMult,
+            0,
+          );
+
+          // Si el usuario pidió modo Neto en líneas personalizadas, escalamos proporcionalmente por el factor bruto/neto
+          let grossMultiplier = 1;
+          if (isNetBasis && totalRequested > 0) {
+            let weightedGainFrac = 0;
+            for (const { line, src } of activeLines) {
+              const wLine =
+                (sanitizeNonNegative(line.amountEur) * opInflationMult) /
+                totalRequested;
+              const q = Math.max(
+                0,
+                Math.min(1, 1 - src.costBasisEur / src.balanceEur),
+              );
+              weightedGainFrac += wLine * q;
+            }
+            const neededGross = computeGrossNominalForDesiredNet(
+              totalRequested,
+              weightedGainFrac,
+            );
+            grossMultiplier = neededGross / totalRequested;
+          }
+
+          for (const { line, src } of activeLines) {
+            const balBefore = src.balanceEur;
+            const reqGross =
+              sanitizeNonNegative(line.amountEur) *
+              opInflationMult *
+              grossMultiplier;
+            const grossOut = Math.min(reqGross, balBefore);
+            if (grossOut <= 1e-9) continue;
+
+            const outFraction = grossOut / balBefore;
+            const basisConsumed = src.costBasisEur * outFraction;
+            const realizedGain = Math.max(0, grossOut - basisConsumed);
+
+            src.balanceEur = Math.max(0, balBefore - grossOut);
+            src.costBasisEur = Math.max(0, src.costBasisEur - basisConsumed);
+
+            totalGrossSoldNominal += grossOut;
+            totalTaxableBaseNominal +=
+              taxDef.on === 'all' ? grossOut : realizedGain;
+            executedLegs.push({
+              asset: src,
+              balanceBefore: balBefore,
+              grossSoldNominal: grossOut,
+            });
+          }
+        }
+
+        const taxPaidNominal = computeTaxNominalAndAccumulate(
+          totalTaxableBaseNominal,
+        );
+        const netIntoCashNominal = Math.max(
+          0,
+          totalGrossSoldNominal - taxPaidNominal,
+        );
+
+        destCash.balanceEur += netIntoCashNominal;
+        destCash.costBasisEur += netIntoCashNominal;
+
+        // Registrar métricas de retirada en la primera ejecución de esta operación
+        if (!recordedSaleOps.has(op.id)) {
+          recordedSaleOps.add(op.id);
+
+          const annualGrossNominal =
+            op.frequency === 'monthly'
+              ? totalGrossSoldNominal * 12
+              : totalGrossSoldNominal;
+          const monthlyGrossNominal =
+            op.frequency === 'monthly'
+              ? totalGrossSoldNominal
+              : totalGrossSoldNominal / 12;
+
+          const annualNetNominal =
+            op.frequency === 'monthly'
+              ? netIntoCashNominal * 12
+              : netIntoCashNominal;
+          const monthlyNetNominal =
+            op.frequency === 'monthly'
+              ? netIntoCashNominal
+              : netIntoCashNominal / 12;
+
+          // Tasa anual bruta sobre el patrimonio (invariante a inflación: nominal/nominal == real/real)
+          const annualPortfolioPct =
+            portfolioValAtStartNominal > 0
+              ? (annualGrossNominal / portfolioValAtStartNominal) * 100
+              : annualGrossNominal > 0
+                ? 100
+                : 0;
+
+          const assetBreakdown: SaleAssetBreakdownMetric[] = executedLegs.map(
+            (leg) => {
+              const perPeriodDisplay = leg.grossSoldNominal / displayDeflator;
+              const annualLegNominal =
+                op.frequency === 'monthly'
+                  ? leg.grossSoldNominal * 12
+                  : leg.grossSoldNominal;
+              const monthlyLegNominal =
+                op.frequency === 'monthly'
+                  ? leg.grossSoldNominal
+                  : leg.grossSoldNominal / 12;
+
+              return {
+                assetId: leg.asset.id,
+                assetName: leg.asset.name,
+                amountPerPeriodEur: roundTo2(perPeriodDisplay),
+                monthlyEquivalentEur: roundTo2(
+                  monthlyLegNominal / displayDeflator,
+                ),
+                annualEquivalentEur: roundTo2(
+                  annualLegNominal / displayDeflator,
+                ),
+                assetBalanceAtStartEur: roundTo2(
+                  leg.balanceBefore / displayDeflator,
+                ),
+                annualAssetPct:
+                  leg.balanceBefore > 0
+                    ? roundTo2((annualLegNominal / leg.balanceBefore) * 100)
+                    : null,
+                singleShotAssetPct:
+                  op.frequency === 'once' && leg.balanceBefore > 0
+                    ? roundTo2((leg.grossSoldNominal / leg.balanceBefore) * 100)
+                    : null,
+              };
+            },
+          );
+
+          saleMetricsByOpId[op.id] = {
+            operationId: op.id,
+            startDate: currentDate,
+            portfolioValueAtStartEur: roundTo2(
+              portfolioValAtStartNominal / displayDeflator,
+            ),
+            monthlyAmountEur: roundTo2(monthlyGrossNominal / displayDeflator),
+            annualAmountEur: roundTo2(annualGrossNominal / displayDeflator),
+            monthlyNetAmountEur: roundTo2(monthlyNetNominal / displayDeflator),
+            annualNetAmountEur: roundTo2(annualNetNominal / displayDeflator),
+            annualPortfolioPct: roundTo2(annualPortfolioPct),
+            rateStyle: interpolateWithdrawalColor(annualPortfolioPct),
+            assetBreakdown,
+          };
+        }
+      }
+
+      // ----- TRANSFERENCIA / TRASPASO -----
+      else if (op.kind === 'transfer' && op.sourceAsset) {
         const src = assetsMap.get(op.sourceAsset.assetId);
-        const totalRequested = op.lines.reduce(
+        const activeDestLines = op.lines.filter((l) => {
+          const dest = assetsMap.get(l.assetId);
+          return dest !== undefined && dest.isActiveInSimulation && l.amountEur > 0;
+        });
+
+        const totalRequested = activeDestLines.reduce(
           (sum, l) => sum + sanitizeNonNegative(l.amountEur) * opInflationMult,
           0,
         );
 
-        if (src && totalRequested > 0) {
+        if (src && src.isActiveInSimulation && totalRequested > 0) {
           const available = Math.max(0, src.balanceEur);
           const actualMoved = Math.min(totalRequested, available);
 
-          if (actualMoved > 0) {
+          if (actualMoved > 1e-9) {
             const outFraction = actualMoved / available;
             const basisMoved = src.costBasisEur * outFraction;
             const realizedGain = Math.max(0, actualMoved - basisMoved);
 
-            src.balanceEur = available - actualMoved;
+            src.balanceEur = Math.max(0, available - actualMoved);
             src.costBasisEur = Math.max(0, src.costBasisEur - basisMoved);
 
-            let taxEur = 0;
-            if (opPaysTaxes && realizedGain > 0) {
-              const priorGains = yearlyRealizedGains.get(currentYear) ?? 0;
-              taxEur = computeMarginalCapitalGainsTax(
-                realizedGain,
-                priorGains,
-                opTaxMode,
-                op.customTaxRatePct,
-              );
-              yearlyRealizedGains.set(currentYear, priorGains + realizedGain);
-              cumulativeTaxesPaidNominal += taxEur;
-            }
+            const taxableBase =
+              taxDef.on === 'all' ? actualMoved : realizedGain;
+            const taxPaid = computeTaxNominalAndAccumulate(taxableBase);
+            const netToDistribute = Math.max(0, actualMoved - taxPaid);
 
-            const netToDistribute = Math.max(0, actualMoved - taxEur);
-
-            for (const line of op.lines) {
+            for (const line of activeDestLines) {
               const lineRequested =
                 sanitizeNonNegative(line.amountEur) * opInflationMult;
-              if (lineRequested <= 0) continue;
               const weight = lineRequested / totalRequested;
               const dest = assetsMap.get(line.assetId);
               if (!dest) continue;
 
               const destIn = netToDistribute * weight;
               dest.balanceEur += destIn;
-              // Si es traspaso SIN impuestos (España), conserva el coste base diferido;
-              // si pagó impuestos, el nuevo coste base se actualiza al importe neto recibido.
+              // Si es traspaso exento (0 €), difiere el coste base original; si tributó, actualiza coste base
               dest.costBasisEur += opPaysTaxes ? destIn : basisMoved * weight;
             }
           }
         }
-      } else if (op.kind === 'expense') {
+      }
+
+      // ----- GASTO EXTRA (puntual o periódico, ej. coche o hipoteca) -----
+      else if (op.kind === 'expense') {
         const fundingId = op.cashAccount?.accountId ?? SALARY_CASH_ID;
         const fundingAsset = assetsMap.get(fundingId) ?? salaryCashAsset;
         const expenseAmt =
@@ -1354,8 +1638,21 @@ export function buildSimulatedTimelineProjection(params: {
           expenseAmt,
         );
         if (unmetShortfallEur > 0) {
-          recordCashOutDeficit(unmetShortfallEur);
+          recordZeroCashDeficit(unmetShortfallEur, op.name);
         }
+      }
+    }
+
+    // 3.4 Gastos de vida mensuales cuando Sueldo < Gastos (jubilación o déficit mensual):
+    //     se pagan DESPUÉS de recibir las ventas/retiradas del mes.
+    if (nominalLivingExpenses > nominalSalary) {
+      const livingShortfall = nominalLivingExpenses - nominalSalary;
+      const { unmetShortfallEur } = withdrawFromCashPool(
+        preferredExpenseCashAccount,
+        livingShortfall,
+      );
+      if (unmetShortfallEur > 0) {
+        recordZeroCashDeficit(unmetShortfallEur, 'Gastos mensuales');
       }
     }
 
@@ -1416,7 +1713,7 @@ export function buildSimulatedTimelineProjection(params: {
 
   // 5. Curvas por activo visible ordenadas de menor a mayor rentabilidad
   const visibleAssets = [...assetsMap.values()]
-    .filter((a) => visibleAssetIds.has(a.id))
+    .filter((a) => visibleAssetIds.has(a.id) && a.isActiveInSimulation)
     .sort((a, b) => {
       if (a.nominalAnnualRatePct !== b.nominalAnnualRatePct) {
         return a.nominalAnnualRatePct - b.nominalAnnualRatePct;

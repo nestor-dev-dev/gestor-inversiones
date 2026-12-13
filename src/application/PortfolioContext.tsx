@@ -45,6 +45,7 @@ import {
   type OperationAssetLine,
   type SimulationPlan,
 } from '../domain/models/simulation';
+import { DEFAULT_TAX_CONFIG, type TaxConfig } from '../domain/models/tax';
 import {
   addManualCheckpoint as addManualCheckpointDomain,
   deleteCheckpoint as deleteCheckpointDomain,
@@ -112,6 +113,7 @@ export interface PortfolioContextValue {
   ) => CheckpointMutationResult;
   readonly setSimulationPlan: (plan: SimulationPlan) => void;
   readonly setCashflowConfig: (cashflow: CashflowConfig) => void;
+  readonly setTaxConfig: (taxConfig: TaxConfig) => void;
   readonly setSimulationHorizonYears: (years: number) => void;
   readonly addFutureOperation: (operation: FutureOperation) => void;
   readonly updateFutureOperation: (
@@ -151,9 +153,7 @@ function offsetDateKeyFromToday(daysAgo: number): string {
 }
 
 /**
- * Genera 12 checkpoints realistas a lo largo de 24 meses previos a la fase fuerte de inversión:
- * empieza construyendo el colchón y compras manuales modestas hasta enlazar con Hoy,
- * incluyendo 3 puntos seguidos recientes para probar la fusión en 1 clic.
+ * Genera 12 checkpoints realistas a lo largo de 24 meses previos a la fase fuerte de inversión.
  */
 function buildDemoCheckpoints(
   holdings: readonly PortfolioHolding[],
@@ -313,6 +313,7 @@ function buildLineFromHoldingOrFallback(
       assetId: holding.id,
       assetName: holding.name,
       category: holding.category,
+      taxTreatment: holding.taxTreatment,
       ...(holding.catalogProductId
         ? { catalogProductId: holding.catalogProductId }
         : {}),
@@ -329,6 +330,7 @@ function buildLineFromHoldingOrFallback(
     assetId: fallback.id,
     assetName: fallback.name,
     category: fallback.category,
+    taxTreatment: CATEGORY_METADATA[fallback.category].defaultTaxTreatment,
     ...(fallback.catalogProductId
       ? { catalogProductId: fallback.catalogProductId }
       : {}),
@@ -368,13 +370,14 @@ function matchHoldingByIsinOrKeywords(
 }
 
 /**
- * Construye el plan maestro por defecto (3 Etapas · 50 años) alineado con la hoja de ruta oficial:
- * - Sueldo 2.500 €/mes hasta Año 30 (jubilación) · Gastos 1.500 €/mes -> Invertible 1.000 €/mes
+ * Plan Maestro por defecto (3 Etapas · 50 años) alineado con la especificación oficial:
+ * - Sueldo 2.500 €/mes hasta Año 30 (jubilación) · Gastos 1.500 €/mes (+IPC continuos toda la vida)
  * - 4% del sueldo (100 €/mes) a Cuenta Remunerada Trade Republic (colchón)
  * - Etapa 1 (0–20a): 900 €/mes (+IPC) -> 80% MSCI ACWI IMI, 18% Nasdaq 100, 2% Bitcoin (0% Oro)
  * - Etapa 2 (20–30a): 900 €/mes (+IPC) -> 50% Vanguard RF Corto Plazo, 40% Oro Físico, 10% ACWI
- *   + Traspasos fiscales 0 €: Nasdaq -> ACWI (Año 22) y Escudo RF ACWI -> Vanguard RF (Año 25)
- * - Etapa 3 (30–50a): Retirada proporcional de 1.500 €/mes (+IPC) + Gasto de vida de 1.500 €/mes (+IPC)
+ *   + Traspasos exentos automáticos en España (0 €): Nasdaq -> ACWI (Año 22) y Escudo RF ACWI -> Bonos (Año 25)
+ * - Etapa 3 (30–50a): Retirada mensual PROPORCIONAL de 1.500 €/mes NETOS (+IPC) hacia Trade Republic
+ *   (los impuestos IRPF indexados a inflación se calculan automáticamente y el neto cubre exactamente los 1.500 €/mes de gastos).
  */
 function buildMasterStrategyPlan(
   holdings: readonly PortfolioHolding[],
@@ -451,14 +454,14 @@ function buildMasterStrategyPlan(
     id: 'plan-vanguard-rf-st',
     name: 'Vanguard Global Short-Term Bond EUR Hedged',
     category: 'fixed_income_funds',
-    catalogProductId: 'fi-global-st',
+    catalogProductId: 'rf-global-short-term',
     ter: 0.15,
   };
   const GOLD_FALLBACK: AssetFallbackSpec = {
     id: 'plan-ishares-gold',
     name: 'iShares Physical Gold ETC',
     category: 'gold',
-    catalogProductId: 'gold-physical',
+    catalogProductId: 'gold-physical-etc',
     ter: 0.12,
   };
   const BTC_FALLBACK: AssetFallbackSpec = {
@@ -518,7 +521,7 @@ function buildMasterStrategyPlan(
       notes: '50% Renta Fija Corto Plazo · 40% Oro Físico · 10% RV Global (sin BTC)',
     },
 
-    // ETAPA 2 (Traspaso 0 € impuestos): Desmontar riesgo Nasdaq -> ACWI en Año 22
+    // ETAPA 2 (Traspaso automático: 0 € en España, tributable fuera de España)
     {
       id: 'master-op-traspaso-ndq',
       name: 'Traspaso Nasdaq → ACWI',
@@ -526,6 +529,7 @@ function buildMasterStrategyPlan(
       kind: 'transfer',
       start: { mode: 'relative_years', relativeYears: 22 },
       adjustForInflation: false,
+      taxOverride: 'auto',
       sourceAsset: buildLineFromHoldingOrFallback(
         'm-tr1-src',
         nasdaqHolding,
@@ -540,10 +544,10 @@ function buildMasterStrategyPlan(
           25000,
         ),
       ],
-      notes: 'Reducción programada de volatilidad tecnológica (traspaso exento 0 €)',
+      notes: 'Reducción programada de volatilidad tecnológica (traspaso exento entre fondos en España)',
     },
 
-    // ETAPA 2 (Traspaso 0 € impuestos): Construir cubo defensivo ACWI -> Vanguard RF en Año 25
+    // ETAPA 2 (Traspaso automático: construir cubo defensivo ACWI -> Vanguard RF en Año 25)
     {
       id: 'master-op-traspaso-rf',
       name: 'Escudo RF (ACWI → Bonos)',
@@ -551,6 +555,7 @@ function buildMasterStrategyPlan(
       kind: 'transfer',
       start: { mode: 'relative_years', relativeYears: 25 },
       adjustForInflation: false,
+      taxOverride: 'auto',
       sourceAsset: buildLineFromHoldingOrFallback(
         'm-tr2-src',
         acwiHolding,
@@ -568,7 +573,8 @@ function buildMasterStrategyPlan(
       notes: 'Construcción del cubo de 3–5 años de gastos en Renta Fija Corto Plazo',
     },
 
-    // ETAPA 3: Jubilación y retirada proporcional (Año 30 -> Año 50) · 1.500 €/mes +IPC
+    // ETAPA 3: Jubilación y retirada proporcional NETA (Año 30 -> Año 50) · 1.500 €/mes netos (+IPC)
+    // Los gastos mensuales de 1.500 €/mes (+IPC) configurados en Sueldo y Gastos se pagan automáticamente con esta retirada.
     {
       id: 'master-op-stage3',
       name: 'Etapa 3 · Jubilación (Retirada)',
@@ -577,34 +583,19 @@ function buildMasterStrategyPlan(
       start: { mode: 'relative_years', relativeYears: 30 },
       end: { mode: 'relative_years', relativeYears: 50 },
       adjustForInflation: true,
-      lines: [
-        buildLineFromHoldingOrFallback('m-l3-acwi', acwiHolding, ACWI_FALLBACK, 975),
-        buildLineFromHoldingOrFallback('m-l3-rf', rfHolding, RF_FALLBACK, 300),
-        buildLineFromHoldingOrFallback('m-l3-gold', goldHolding, GOLD_FALLBACK, 150),
-        buildLineFromHoldingOrFallback('m-l3-btc', btcHolding, BTC_FALLBACK, 75),
-      ],
-      cashAccount: remAccountRef,
-      notes: 'Retirada mensual proporcional (~1.500 €/mes reales) hacia liquidez',
-    },
-
-    // ETAPA 3: Consumo mensual real en jubilación (gasta los 1.500 €/mes retirados)
-    {
-      id: 'master-op-stage3-expense',
-      name: 'Etapa 3 · Gasto de vida',
-      frequency: 'monthly',
-      kind: 'expense',
-      start: { mode: 'relative_years', relativeYears: 30 },
-      end: { mode: 'relative_years', relativeYears: 50 },
-      adjustForInflation: true,
+      taxOverride: 'auto',
+      sellAllocationMode: 'proportional',
+      amountBasis: 'net',
+      totalAmountEur: 1500,
       lines: [],
-      expenseAmountEur: 1500,
       cashAccount: remAccountRef,
-      notes: 'Coste de vida mensual en jubilación financiado con las retiradas',
+      notes: 'Retirada mensual proporcional de 1.500 €/mes netos (+IPC) sobre todos los activos invertidos',
     },
   ];
 
   return {
     horizonYears: 50,
+    taxConfig: { ...DEFAULT_TAX_CONFIG },
     cashflow: {
       monthlySalaryEur: 2500,
       periodView: 'monthly',
@@ -661,7 +652,7 @@ export function PortfolioProvider({
     [state.checkpoints],
   );
 
-  // Si aún no hay plan guardado y ya hay activos en cartera, arranca con el Plan Maestro del documento
+  // Si aún no hay plan guardado y ya hay activos en cartera, arranca con el Plan Maestro
   const simulationPlan = useMemo<SimulationPlan>(() => {
     if (state.simulationPlan) return state.simulationPlan;
     if (state.holdings.length > 0) {
@@ -786,6 +777,16 @@ export function PortfolioProvider({
       dispatch({
         type: 'SET_SIMULATION_PLAN',
         payload: { ...simulationPlan, cashflow },
+      });
+    },
+    [simulationPlan],
+  );
+
+  const setTaxConfig = useCallback(
+    (taxConfig: TaxConfig) => {
+      dispatch({
+        type: 'SET_SIMULATION_PLAN',
+        payload: { ...simulationPlan, taxConfig },
       });
     },
     [simulationPlan],
@@ -962,6 +963,7 @@ export function PortfolioProvider({
       mergeCheckpoints,
       setSimulationPlan,
       setCashflowConfig,
+      setTaxConfig,
       setSimulationHorizonYears,
       addFutureOperation,
       updateFutureOperation,
@@ -997,6 +999,7 @@ export function PortfolioProvider({
       mergeCheckpoints,
       setSimulationPlan,
       setCashflowConfig,
+      setTaxConfig,
       setSimulationHorizonYears,
       addFutureOperation,
       updateFutureOperation,

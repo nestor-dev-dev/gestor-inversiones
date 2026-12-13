@@ -4,6 +4,7 @@ import {
   AlertTriangle,
   BookmarkCheck,
   CalendarClock,
+  Globe,
   History,
   Info,
   Lock,
@@ -33,6 +34,7 @@ import {
   SALARY_CASH_NAME,
   type OperationKind,
 } from '../../../domain/models/simulation';
+import { DEFAULT_TAX_CONFIG, type TaxConfig } from '../../../domain/models/tax';
 import {
   dateKeyToUtcNoonMs,
   getLocalTodayDateKey,
@@ -43,6 +45,7 @@ import {
   evaluatePortfolioHistoricalPerformance,
 } from '../../../domain/services/historicalCalculator';
 import { buildSimulatedTimelineProjection } from '../../../domain/services/simulationEngine';
+import { resolveTaxDefinition } from '../../../domain/services/taxEngine';
 import { addYearsToDateKey } from '../../../domain/services/timelineProjection';
 import {
   getInitialReturnsDatabase,
@@ -63,6 +66,7 @@ import { CheckpointsManagerPanel } from './CheckpointsManagerPanel';
 import { DataFreshnessPopover } from './DataFreshnessPopover';
 import { DualYearRangeSlider } from './DualYearRangeSlider';
 import { OperationsTimelinePanel } from './OperationsTimelinePanel';
+import { TaxSettingsModal } from './TaxSettingsModal';
 import {
   TimelinePointInspector,
   type InspectedPointData,
@@ -272,12 +276,13 @@ export function VariableWorkspaceView({
   onOpenAddAsset,
   onNotify,
 }: VariableWorkspaceViewProps) {
-  const { state, checkpoints, simulationPlan } = usePortfolio();
+  const { state, checkpoints, simulationPlan, setTaxConfig } = usePortfolio();
 
   const [database, setDatabase] = useState<HistoricalReturnsDatabase>(() =>
     getInitialReturnsDatabase(),
   );
   const [isSyncing, setIsSyncing] = useState(false);
+  const [isTaxModalOpen, setIsTaxModalOpen] = useState(false);
 
   const [chartMode, setChartMode] = useState<VariableChartMode>('future');
   const [accumulateFuture, setAccumulateFuture] = useState(true);
@@ -340,6 +345,12 @@ export function VariableWorkspaceView({
   const activeZoom = chartMode === 'future' ? futureZoom : pastZoom;
   const activeAxisValue = pinnedAxisValue ?? hoveredAxisValue;
 
+  const activeTaxConfig = simulationPlan.taxConfig ?? DEFAULT_TAX_CONFIG;
+  const activeTaxDef = useMemo(
+    () => resolveTaxDefinition(activeTaxConfig),
+    [activeTaxConfig],
+  );
+
   const chartHeight = isDesktop
     ? 240
     : Math.max(105, Math.min(135, Math.round(viewportHeight * 0.18)));
@@ -358,6 +369,18 @@ export function VariableWorkspaceView({
     setPinnedAxisValue(val);
     setHoveredAxisValue(val);
   }, []);
+
+  const handleSaveTaxConfig = useCallback(
+    (next: TaxConfig) => {
+      setTaxConfig(next);
+      setIsTaxModalOpen(false);
+      onNotify?.(
+        `Régimen fiscal actualizado: ${resolveTaxDefinition(next).label}.`,
+        'success',
+      );
+    },
+    [onNotify, setTaxConfig],
+  );
 
   useEffect(() => {
     if (activeAxisValue === null) return;
@@ -1670,7 +1693,11 @@ export function VariableWorkspaceView({
 
   const chartRenderKey = `${chartMode}-${isAccumulated ? 'stack' : 'line'}-${effectiveHorizonYears}-${
     isSalaryCashEnabled ? 'cash' : 'nocash'
-  }-${[...enabledHoldingIds].sort().join(',')}`;
+  }-${activeTaxDef.id}-${activeTaxDef.scaleId ?? 'default'}-${[
+    ...enabledHoldingIds,
+  ]
+    .sort()
+    .join(',')}`;
 
   const hasEnabledAssets =
     enabledHoldingIds.size > 0 ||
@@ -1739,6 +1766,7 @@ export function VariableWorkspaceView({
         minRequiredHorizonYears={simulatedProjection.minRequiredHorizonYears}
         resolvedOperations={simulatedProjection.resolvedOperations}
         saleMetricsByOpId={simulatedProjection.saleMetricsByOpId}
+        onOpenTaxSettings={() => setIsTaxModalOpen(true)}
         onNotify={onNotify}
       />
     </div>
@@ -1761,7 +1789,7 @@ export function VariableWorkspaceView({
       aria-label="Espacio de trabajo del Gráfico Variable"
       className="space-y-3 sm:space-y-3.5"
     >
-      {/* Cabecera de sección + accesos rápidos en móvil */}
+      {/* Cabecera de sección + accesos rápidos */}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
           <h2 className="text-sm font-semibold tracking-tight text-slate-900 sm:text-base dark:text-white">
@@ -1769,16 +1797,25 @@ export function VariableWorkspaceView({
           </h2>
           <p className="hidden text-xs text-slate-500 sm:block dark:text-slate-400">
             Evolución real con checkpoints hasta Hoy, sueldo y gastos,
-            operaciones futuras con impuestos y proyección a{' '}
-            {effectiveHorizonYears} años
+            operaciones futuras con impuestos indexados a inflación y proyección
+            a {effectiveHorizonYears} años
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-1.5 lg:hidden">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => setIsTaxModalOpen(true)}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-amber-500/40 bg-amber-500/10 px-2.5 py-1 text-[11px] font-semibold text-amber-700 transition-colors hover:bg-amber-500/20 dark:text-amber-300"
+          >
+            <Globe className="h-3.5 w-3.5 shrink-0" />
+            <span>Impuestos: {activeTaxDef.label}</span>
+          </button>
+
           <button
             type="button"
             onClick={() => scrollToElement('variable-checkpoints-panel')}
-            className="inline-flex items-center gap-1 rounded-xl border border-cyan-500/35 bg-cyan-500/10 px-2.5 py-1 text-[11px] font-semibold text-cyan-700 dark:text-cyan-300"
+            className="inline-flex items-center gap-1 rounded-xl border border-cyan-500/35 bg-cyan-500/10 px-2.5 py-1 text-[11px] font-semibold text-cyan-700 lg:hidden dark:text-cyan-300"
           >
             <BookmarkCheck className="h-3 w-3" />
             <span>Checkpoints ({checkpoints.length})</span>
@@ -1786,7 +1823,7 @@ export function VariableWorkspaceView({
           <button
             type="button"
             onClick={() => scrollToElement('variable-operations-panel')}
-            className="inline-flex items-center gap-1 rounded-xl border border-indigo-500/35 bg-indigo-500/10 px-2.5 py-1 text-[11px] font-semibold text-indigo-700 dark:text-indigo-300"
+            className="inline-flex items-center gap-1 rounded-xl border border-indigo-500/35 bg-indigo-500/10 px-2.5 py-1 text-[11px] font-semibold text-indigo-700 lg:hidden dark:text-indigo-300"
           >
             <CalendarClock className="h-3 w-3" />
             <span>Operaciones ({simulationPlan.operations.length})</span>
@@ -1937,7 +1974,7 @@ export function VariableWorkspaceView({
                     : `Comparativa histórica Base 100 (${yearRange.startYear}–${yearRange.endYear})`}
                 {chartMode === 'future' &&
                 simulatedProjection.totalTaxesPaidEur > 0
-                  ? ` · Impuestos: ${formatCompactEur(simulatedProjection.totalTaxesPaidEur, privacyMode)}`
+                  ? ` · Impuestos (${activeTaxDef.name}): ${formatCompactEur(simulatedProjection.totalTaxesPaidEur, privacyMode)}`
                   : ''}
                 {applyFees ? ' · Netas de comisiones' : ''}
                 {applyInflation
@@ -2344,6 +2381,14 @@ export function VariableWorkspaceView({
           <div className="lg:hidden">{leftStackPanels}</div>
         </div>
       </div>
+
+      {/* Modal único de configuración fiscal por país y tramos editables */}
+      <TaxSettingsModal
+        isOpen={isTaxModalOpen}
+        value={activeTaxConfig}
+        onClose={() => setIsTaxModalOpen(false)}
+        onSave={handleSaveTaxConfig}
+      />
     </section>
   );
 }
