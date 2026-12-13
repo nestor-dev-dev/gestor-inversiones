@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { EChartsOption } from 'echarts';
 import { AlertTriangle, Pin, X } from 'lucide-react';
 import {
@@ -53,6 +53,29 @@ export function TimelinePointInspector({
   privacyMode,
   onClose,
 }: TimelinePointInspectorProps) {
+  const wrapperRef = useRef<HTMLDivElement | null>(null);
+  const [bodyMaxHeightPx, setBodyMaxHeightPx] = useState<number>(360);
+
+  // Calcula dinámicamente el espacio real restante hasta el borde inferior del viewport (evita cortes en móvil)
+  useEffect(() => {
+    const updateMaxHeight = () => {
+      const el = wrapperRef.current;
+      if (!el || typeof window === 'undefined') return;
+      const top = el.getBoundingClientRect().top;
+      // Reserva ~44px para la cabecera fija del inspector + 14px de margen inferior
+      const available = Math.floor(window.innerHeight - top - 58);
+      setBodyMaxHeightPx(Math.max(170, Math.min(isDesktop ? 520 : 480, available)));
+    };
+
+    updateMaxHeight();
+    window.addEventListener('resize', updateMaxHeight);
+    window.addEventListener('scroll', updateMaxHeight, { passive: true });
+    return () => {
+      window.removeEventListener('resize', updateMaxHeight);
+      window.removeEventListener('scroll', updateMaxHeight);
+    };
+  }, [isDesktop, data.title]);
+
   // 1. Agregación por categoría (para la rueda "Distribución por Categoría")
   const categoryBreakdown = useMemo(() => {
     const totals = new Map<AssetCategoryId, number>();
@@ -256,6 +279,7 @@ export function TimelinePointInspector({
 
   return (
     <div
+      ref={wrapperRef}
       role="status"
       aria-live="polite"
       className="absolute top-full right-0 left-0 z-30 mt-1.5 overflow-hidden rounded-2xl border border-indigo-500/40 bg-white/98 shadow-2xl backdrop-blur-md dark:border-slate-700 dark:bg-slate-900/98"
@@ -315,8 +339,11 @@ export function TimelinePointInspector({
         </div>
       </div>
 
-      {/* Cuerpo deslizable: lista de activos + ambas ruedas de donut (en móvil 1 debajo de la otra) */}
-      <div className="max-h-[48vh] space-y-3 overflow-y-auto p-3 sm:max-h-[54vh]">
+      {/* Cuerpo deslizable acotado al espacio real de pantalla (sin cortes en móvil) */}
+      <div
+        style={{ maxHeight: `${bodyMaxHeightPx}px` }}
+        className="space-y-3 overflow-y-auto overscroll-contain p-3 pb-5"
+      >
         {data.deficitWarning && (
           <div className="flex items-center gap-1.5 rounded-lg bg-rose-500/12 px-2.5 py-1.5 text-[10px] font-semibold text-rose-700 dark:text-rose-300">
             <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-rose-500" />
@@ -369,7 +396,7 @@ export function TimelinePointInspector({
                 </span>
               </div>
 
-              <EChartCanvas option={categoryDonutOption} height={150} />
+              <EChartCanvas option={categoryDonutOption} height={145} />
 
               <div className="mt-1.5 flex flex-wrap gap-1">
                 {categoryBreakdown.map((item) => (
@@ -403,7 +430,7 @@ export function TimelinePointInspector({
                 </span>
               </div>
 
-              <EChartCanvas option={investVsCashDonutOption} height={150} />
+              <EChartCanvas option={investVsCashDonutOption} height={145} />
 
               <div className="mt-1.5 grid grid-cols-2 gap-1.5">
                 <div className="rounded-lg border border-violet-500/25 bg-violet-500/10 px-2 py-1">

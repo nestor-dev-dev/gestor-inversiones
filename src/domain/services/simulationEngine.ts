@@ -1,8 +1,5 @@
 import { resolveSeriesIdForHolding } from '../../data/historical/catalogSeriesMap';
-import type {
-  AssetCategoryId,
-  PortfolioHolding,
-} from '../models/asset';
+import type { AssetCategoryId, PortfolioHolding } from '../models/asset';
 import type {
   PortfolioCheckpoint,
   TimelineAssetSeries,
@@ -162,7 +159,10 @@ function lerpRgb(a: RgbTuple, b: RgbTuple, t: number): string {
 export function interpolateWithdrawalColor(
   annualPortfolioPct: number,
 ): WithdrawalRateStyle {
-  const pct = Math.max(0, Number.isFinite(annualPortfolioPct) ? annualPortfolioPct : 0);
+  const pct = Math.max(
+    0,
+    Number.isFinite(annualPortfolioPct) ? annualPortfolioPct : 0,
+  );
 
   let rgbColor: string;
   let severity: WithdrawalRateStyle['severity'];
@@ -220,12 +220,6 @@ function resolveSimpleDateSpec(
   return fallbackDateKey;
 }
 
-/**
- * Calcula la fecha por defecto para una nueva operación según las reglas de encadenado:
- * - Si no hay operaciones: hoy.
- * - Si la última operación es periódica con fin = 'next_operation': inicio_última + 10 años.
- * - En otro caso: fecha de fin de la última operación.
- */
 export function getDefaultStartSpecForNewOperation(
   existingOps: readonly FutureOperation[],
   todayDateKey: string = getLocalTodayDateKey(),
@@ -261,12 +255,6 @@ export function getDefaultStartSpecForNewOperation(
   return { mode: 'last_operation' };
 }
 
-/**
- * Resuelve en dos pasadas las ventanas exactas (startDate, endDate, meses) de todas las operaciones:
- * - Pasada 1: resuelve inicios (incluyendo 'last_operation' y regla +10 años si la anterior acaba en 'next_operation').
- * - Pasada 2: cierra cualquier 'next_operation' en la fecha de inicio de la operación inmediatamente posterior
- *   (o en el límite del horizonte si es la última).
- */
 export function resolveAllOperationWindows(
   operations: readonly FutureOperation[],
   todayDateKey: string,
@@ -296,7 +284,6 @@ export function resolveAllOperationWindows(
       if (!prevDraft) {
         startDate = todayDateKey;
       } else if (prevDraft.endIsNextOp) {
-        // Si la anterior tiene fin = 'next_operation', arranca +10 años desde el inicio de la anterior
         startDate = addYearsToDateKey(
           prevDraft.startDate,
           DEFAULT_CHAIN_OFFSET_YEARS,
@@ -329,12 +316,10 @@ export function resolveAllOperationWindows(
     drafts.push({ op, startDate, endDate, endIsNextOp });
   }
 
-  // Pasada 2: cada operación con fin = 'next_operation' se cierra automáticamente al inicio de la siguiente
   for (let i = 0; i < drafts.length; i += 1) {
     const curr = drafts[i];
     if (!curr.endIsNextOp) continue;
 
-    // Busca la siguiente operación cuyo inicio sea >= inicio actual
     const nextCandidate = drafts
       .slice(i + 1)
       .filter((d) => d.startDate >= curr.startDate)
@@ -367,17 +352,12 @@ export function resolveAllOperationWindows(
   return result;
 }
 
-/**
- * Calcula el horizonte mínimo obligatorio (en años) para que quepa hasta la última operación
- * con fecha explícita (y nunca menos de MIN_HORIZON_YEARS).
- */
 export function computeMinRequiredHorizonYears(
   operations: readonly FutureOperation[],
   todayDateKey: string = getLocalTodayDateKey(),
 ): number {
   if (operations.length === 0) return MIN_HORIZON_YEARS;
 
-  // Resolvemos con MAX_HORIZON_YEARS para no truncar fechas explícitas largas
   const resolved = resolveAllOperationWindows(
     operations,
     todayDateKey,
@@ -392,7 +372,6 @@ export function computeMinRequiredHorizonYears(
     const startYears = Math.ceil(w.startMonthOffset / 12);
     maxYears = Math.max(maxYears, startYears);
 
-    // Si tiene fecha de fin explícita (o cerrada por otra operación), su fin marca el mínimo
     const hasOpenEnd =
       op.frequency !== 'once' &&
       op.end?.mode === 'next_operation' &&
@@ -402,7 +381,6 @@ export function computeMinRequiredHorizonYears(
       const endYears = Math.ceil(w.endMonthOffset / 12);
       maxYears = Math.max(maxYears, endYears);
     } else {
-      // Operación abierta hasta el final: mínimo al menos 1 año tras su inicio
       maxYears = Math.max(maxYears, startYears + 1);
     }
   }
@@ -423,10 +401,6 @@ export function getOperationTotalAmountEur(op: FutureOperation): number {
   );
 }
 
-/**
- * Comprueba que en ningún mes del horizonte las compras periódicas simultáneas
- * superen la capacidad invertible (salario - gastos).
- */
 export function validatePeriodicBuyBudget(
   operations: readonly FutureOperation[],
   cashflow: CashflowConfig,
@@ -450,10 +424,12 @@ export function validatePeriodicBuyBudget(
   const resolved = resolveAllOperationWindows(
     operations,
     todayDateKey,
-    Math.max(horizonYears, computeMinRequiredHorizonYears(operations, todayDateKey)),
+    Math.max(
+      horizonYears,
+      computeMinRequiredHorizonYears(operations, todayDateKey),
+    ),
   );
 
-  // Recoge todos los meses frontera donde arranca o acaba alguna compra periódica
   const checkMonths = new Set<number>();
   for (const op of buyOps) {
     const w = resolved[op.id];
@@ -472,7 +448,6 @@ export function validatePeriodicBuyBudget(
     for (const op of buyOps) {
       const w = resolved[op.id];
       if (!w) continue;
-      // Intervalo semiabierto [start, end) si tiene duración, o puntual si start===end
       const active =
         w.endMonthOffset > w.startMonthOffset
           ? m >= w.startMonthOffset && m < w.endMonthOffset
@@ -489,7 +464,9 @@ export function validatePeriodicBuyBudget(
     }
   }
 
-  const excessEur = roundTo2(Math.max(0, peakMonthlyBuyEur - monthlyInvertibleEur));
+  const excessEur = roundTo2(
+    Math.max(0, peakMonthlyBuyEur - monthlyInvertibleEur),
+  );
   return {
     ok: excessEur <= 0.01,
     monthlyInvertibleEur,
@@ -502,15 +479,9 @@ export function validatePeriodicBuyBudget(
 }
 
 // =============================================================================
-// 5. LAYOUT DE CARRILES VERTICALES (GANTT SIMULTÁNEO)
+// 5. LAYOUT DE CARRILES VERTICALES (GANTT SIMULTÁNEO SIN SOLAPES)
 // =============================================================================
 
-/**
- * Organiza las operaciones en una línea temporal vertical donde:
- * - Operaciones únicas ocupan el espacio mínimo.
- * - Operaciones periódicas escalan su altura proporcionalmente a los años que duran.
- * - Operaciones que se solapan en el tiempo se reparten en carriles paralelos sin pisarse.
- */
 export function buildTimelineLayoutLanes(
   operations: readonly FutureOperation[],
   resolvedMap: Readonly<Record<string, ResolvedOperationWindow>>,
@@ -526,8 +497,8 @@ export function buildTimelineLayoutLanes(
     lane: number;
   }
 
-  // Margen visual mínimo (en meses equivalentes) para colisiones de operaciones únicas
-  const minVisualMonths = Math.max(6, Math.round(totalMonths * 0.045));
+  // Reserva altura visual suficiente para tarjetas únicas (~42px) evitando que dos operaciones cercanas se pisen
+  const minVisualMonths = Math.max(18, Math.round(totalMonths * 0.11));
 
   const sorted: WorkingItem[] = operations
     .map((op) => {
@@ -547,7 +518,6 @@ export function buildTimelineLayoutLanes(
       return b.visualEnd - a.visualEnd;
     });
 
-  // Algoritmo voraz de asignación de carriles (interval partitioning)
   const laneEndMonths: number[] = [];
   for (const item of sorted) {
     let assignedLane = -1;
@@ -565,7 +535,6 @@ export function buildTimelineLayoutLanes(
     item.lane = assignedLane;
   }
 
-  // Para cada operación, calcula cuántos carriles hay activos en su bloque de solape
   return sorted.map((item) => {
     let maxLaneInCluster = item.lane;
     for (const other of sorted) {
@@ -593,14 +562,17 @@ export function buildTimelineLayoutLanes(
       resolved: item.resolved,
       lane: item.lane,
       totalLanesInCluster: maxLaneInCluster + 1,
-      topPct: Math.min(96, Math.max(0, topPct)),
-      heightPct: Math.min(100 - Math.min(96, topPct), Math.max(0, rawHeightPct)),
+      topPct: Math.min(94, Math.max(0, topPct)),
+      heightPct: Math.min(
+        100 - Math.min(94, topPct),
+        Math.max(0, rawHeightPct),
+      ),
     };
   });
 }
 
 // =============================================================================
-// 6. MOTOR CONTINUO MENSUAL (CHECKPOINTS -> HOY -> SIMULACIÓN FUTURA COMPLETA)
+// 6. MOTOR CONTINUO MENSUAL CONSERVATIVO (SIN CREACIÓN DE DINERO EN DÉFICITS)
 // =============================================================================
 
 interface SimAssetState {
@@ -628,7 +600,10 @@ function resolveNominalAnnualRateForAsset(
   applyFees: boolean,
   feeOverrides?: Readonly<Record<string, number>>,
 ): number {
-  if (asset.id === SALARY_CASH_ID || asset.category === 'non_remunerated_account') {
+  if (
+    asset.id === SALARY_CASH_ID ||
+    asset.category === 'non_remunerated_account'
+  ) {
     return 0;
   }
 
@@ -660,22 +635,17 @@ function resolveNominalAnnualRateForAsset(
     series.annualReturns,
     yearRange,
     feePct,
-    0, // Inflación se aplica de forma unificada en el motor mensual
+    0,
   );
   return cagrRes.exactCagrPct ?? cagrRes.cagrPct ?? 0;
 }
 
 /**
- * Motor unificado de proyección temporal continua:
- *  - Pasado real: checkpoints históricos anteriores a hoy.
- *  - Presente: cartera actual (Hoy).
- *  - Futuro (paso mensual exacto):
- *      1. Rendimiento compuesto mensual de cada activo (sobre saldo positivo).
- *      2. Ingreso mensual neto (`Sueldo - Gastos`, con o sin inflación) -> desvío opcional a cuentas + bolsa `Efectivo (Sueldo · 0%)`.
- *      3. Ejecución de operaciones (únicas, mensuales y anuales: compras, ventas, transferencias y gastos).
- *      4. Control de déficits (números negativos se registran en rojo y se acotan a 0 en el gráfico).
- *      5. Métricas de venta (% sobre patrimonio + degradado RGB + % de cada activo).
- *      6. Deflación real opcional (`applyInflation`) en euros de poder adquisitivo de hoy.
+ * Motor unificado de proyección temporal continua (100% conservativo):
+ * - Nunca crea dinero en destino si el activo/cuenta origen no tiene saldo suficiente
+ *   (acota el saldo a 0 € y registra el déficit en rojo).
+ * - Respeta `cashflow.salaryEndYears` (cuando llega la jubilación deja de entrar sueldo).
+ * - Evalúa las métricas de venta de forma coherente sobre los activos visibles.
  */
 export function buildSimulatedTimelineProjection(params: {
   readonly checkpoints: readonly PortfolioCheckpoint[];
@@ -729,11 +699,17 @@ export function buildSimulatedTimelineProjection(params: {
   );
 
   const cashflowTotals = computeCashflowTotals(simulationPlan.cashflow);
-  const hasOperations = simulationPlan.operations.length > 0;
+  const salaryEndMonth: number | null =
+    typeof simulationPlan.cashflow.salaryEndYears === 'number' &&
+    Number.isFinite(simulationPlan.cashflow.salaryEndYears) &&
+    simulationPlan.cashflow.salaryEndYears >= 0
+      ? Math.round(simulationPlan.cashflow.salaryEndYears * 12)
+      : null;
+
   const hasCashflowActivity =
     cashflowTotals.monthlyInvertibleEur > 0 ||
     simulationPlan.cashflow.salaryRouting.length > 0 ||
-    hasOperations;
+    simulationPlan.operations.length > 0;
 
   // 1. Inicializar mapa de activos simulados
   const assetsMap = new Map<string, SimAssetState>();
@@ -777,7 +753,6 @@ export function buildSimulatedTimelineProjection(params: {
     return created;
   };
 
-  // Añadir todas las posiciones actuales de la cartera (las desactivadas se filtran al final)
   for (const perf of performances) {
     ensureAsset({
       id: perf.holding.id,
@@ -790,7 +765,6 @@ export function buildSimulatedTimelineProjection(params: {
     });
   }
 
-  // Bolsa de Efectivo del sueldo (0%)
   const salaryCashAsset = ensureAsset({
     id: SALARY_CASH_ID,
     name: SALARY_CASH_NAME,
@@ -799,7 +773,6 @@ export function buildSimulatedTimelineProjection(params: {
     isVirtualCash: true,
   });
 
-  // Asegurar que existan cuentas destino del desvío de sueldo y activos nuevos de las operaciones
   for (const route of simulationPlan.cashflow.salaryRouting) {
     ensureAsset({
       id: route.targetAccountId,
@@ -845,9 +818,7 @@ export function buildSimulatedTimelineProjection(params: {
     }
   }
 
-  // Determinar qué activos son visibles en el gráfico
   const visibleAssetIds = new Set<string>(enabledHoldingIds);
-  // Activos nuevos introducidos mediante operaciones (que no existían hoy en cartera) se muestran automáticamente
   for (const assetId of assetsMap.keys()) {
     if (assetId === SALARY_CASH_ID) {
       if (params.includeSalaryCashBucket ?? false) {
@@ -860,7 +831,7 @@ export function buildSimulatedTimelineProjection(params: {
     }
   }
 
-  // 2. Preparar puntos de muestreo temporal para mantener el gráfico ligero y exacto
+  // 2. Puntos de muestreo temporal
   const sampleMonthSet = new Set<number>([0, totalMonths]);
   for (let m = 12; m <= totalMonths; m += 12) {
     sampleMonthSet.add(m);
@@ -875,8 +846,10 @@ export function buildSimulatedTimelineProjection(params: {
       sampleMonthSet.add(w.endMonthOffset);
     }
   }
+  if (salaryEndMonth !== null && salaryEndMonth > 0 && salaryEndMonth <= totalMonths) {
+    sampleMonthSet.add(salaryEndMonth);
+  }
 
-  // Almacenamiento por mes muestreado (en EUR ya deflactados si applyInflation = true)
   const monthlySnapshots = new Map<
     number,
     {
@@ -902,7 +875,6 @@ export function buildSimulatedTimelineProjection(params: {
 
     const map = new Map<string, number>();
     for (const [id, asset] of assetsMap.entries()) {
-      // En el gráfico, saldos negativos se muestran a 0 (y se señalizan en rojo mediante déficit)
       const clampedNominal = Math.max(0, asset.balanceEur);
       map.set(id, roundTo2(clampedNominal / deflator));
     }
@@ -916,7 +888,6 @@ export function buildSimulatedTimelineProjection(params: {
     });
   };
 
-  // Mes 0 = Hoy
   captureSnapshot(0, 0, []);
 
   // 3. Simulación mensual paso a paso (mes 1 .. totalMonths)
@@ -932,15 +903,16 @@ export function buildSimulatedTimelineProjection(params: {
     let monthDeficitEur = 0;
     const monthDeficitLabels: string[] = [];
 
-    // 3.1 Crecimiento compuesto mensual (solo sobre saldos positivos)
+    // 3.1 Crecimiento compuesto mensual
     for (const asset of assetsMap.values()) {
       if (asset.balanceEur > 0 && asset.monthlyFactor !== 1) {
         asset.balanceEur *= asset.monthlyFactor;
       }
     }
 
-    // 3.2 Ingreso mensual neto del sueldo -> desvío opcional + Efectivo (Sueldo · 0%)
-    if (hasCashflowActivity) {
+    // 3.2 Ingreso neto del sueldo (solo mientras m <= salaryEndMonth)
+    const isEarningSalary = salaryEndMonth === null || m <= salaryEndMonth;
+    if (hasCashflowActivity && isEarningSalary) {
       const salaryMult = simulationPlan.cashflow.salaryTracksInflation
         ? cumulativeInflation
         : 1;
@@ -995,31 +967,53 @@ export function buildSimulatedTimelineProjection(params: {
 
       const opInflationMult = op.adjustForInflation ? cumulativeInflation : 1;
 
-      // Capturar métricas de retirada al iniciarse una operación de VENTA
+      const recordDeficit = (asset: SimAssetState, rawShortfall: number) => {
+        const shortfall = roundTo2(rawShortfall);
+        if (shortfall <= 0) return;
+        monthDeficitEur += shortfall;
+        monthDeficitLabels.push(
+          `${asset.name} (-${shortfall.toLocaleString('es-ES')} €)`,
+        );
+        deficits.push({
+          date: currentDate,
+          monthOffset: m,
+          assetId: asset.id,
+          assetName: asset.name,
+          shortfallEur: shortfall,
+          operationName: op.name,
+        });
+      };
+
+      // Métricas de retirada coherentes (numerador y denominador sobre los mismos activos visibles)
       if (op.kind === 'sell' && !recordedSaleOps.has(op.id)) {
         recordedSaleOps.add(op.id);
 
         let portfolioValAtStart = 0;
         for (const [id, asset] of assetsMap.entries()) {
-          if (visibleAssetIds.has(id) || id === SALARY_CASH_ID) {
+          if (visibleAssetIds.has(id)) {
             portfolioValAtStart += Math.max(0, asset.balanceEur);
           }
         }
 
-        const totalOpNominal = op.lines.reduce(
+        const visibleLines = op.lines.filter((l) =>
+          visibleAssetIds.has(l.assetId),
+        );
+        const linesForRate = visibleLines.length > 0 ? visibleLines : op.lines;
+        if (visibleLines.length === 0) {
+          portfolioValAtStart = 0;
+          for (const asset of assetsMap.values()) {
+            portfolioValAtStart += Math.max(0, asset.balanceEur);
+          }
+        }
+
+        const totalOpNominal = linesForRate.reduce(
           (sum, l) => sum + sanitizeNonNegative(l.amountEur) * opInflationMult,
           0,
         );
         const monthlyEq =
-          op.frequency === 'monthly'
-            ? totalOpNominal
-            : op.frequency === 'annual'
-              ? totalOpNominal / 12
-              : totalOpNominal / 12;
+          op.frequency === 'monthly' ? totalOpNominal : totalOpNominal / 12;
         const annualEq =
-          op.frequency === 'monthly'
-            ? totalOpNominal * 12
-            : totalOpNominal;
+          op.frequency === 'monthly' ? totalOpNominal * 12 : totalOpNominal;
 
         const annualPortfolioPct =
           portfolioValAtStart > 0
@@ -1068,25 +1062,7 @@ export function buildSimulatedTimelineProjection(params: {
         };
       }
 
-      // Ejecutar flujo contable según tipo de operación
-      const registerIfNegative = (asset: SimAssetState) => {
-        if (asset.balanceEur < -0.005) {
-          const shortfall = roundTo2(Math.abs(asset.balanceEur));
-          monthDeficitEur += shortfall;
-          monthDeficitLabels.push(
-            `${asset.name} (-${shortfall.toLocaleString('es-ES')} €)`,
-          );
-          deficits.push({
-            date: currentDate,
-            monthOffset: m,
-            assetId: asset.id,
-            assetName: asset.name,
-            shortfallEur: shortfall,
-            operationName: op.name,
-          });
-        }
-      };
-
+      // Flujo contable 100% conservativo (nunca crea dinero desde saldos vacíos)
       if (op.kind === 'buy') {
         const fundingAccountId =
           op.frequency === 'once'
@@ -1094,57 +1070,93 @@ export function buildSimulatedTimelineProjection(params: {
             : SALARY_CASH_ID;
         const fundingAsset = assetsMap.get(fundingAccountId) ?? salaryCashAsset;
 
-        let totalBuy = 0;
-        for (const line of op.lines) {
-          const amt = sanitizeNonNegative(line.amountEur) * opInflationMult;
-          if (amt <= 0) continue;
-          const dest = assetsMap.get(line.assetId);
-          if (dest) {
-            dest.balanceEur += amt;
+        const totalRequested = op.lines.reduce(
+          (sum, l) => sum + sanitizeNonNegative(l.amountEur) * opInflationMult,
+          0,
+        );
+
+        if (totalRequested > 0) {
+          const available = Math.max(0, fundingAsset.balanceEur);
+          const actualSpent = Math.min(totalRequested, available);
+          const fillRatio = actualSpent / totalRequested;
+
+          fundingAsset.balanceEur = available - actualSpent;
+          if (totalRequested - actualSpent > 0.005) {
+            recordDeficit(fundingAsset, totalRequested - actualSpent);
           }
-          totalBuy += amt;
+
+          for (const line of op.lines) {
+            const amt =
+              sanitizeNonNegative(line.amountEur) * opInflationMult * fillRatio;
+            if (amt <= 0) continue;
+            const dest = assetsMap.get(line.assetId);
+            if (dest) {
+              dest.balanceEur += amt;
+            }
+          }
         }
-        fundingAsset.balanceEur -= totalBuy;
-        registerIfNegative(fundingAsset);
       } else if (op.kind === 'sell') {
         const destAccountId = op.cashAccount?.accountId ?? SALARY_CASH_ID;
         const destCash = assetsMap.get(destAccountId) ?? salaryCashAsset;
 
-        let totalSold = 0;
+        let totalActuallySold = 0;
         for (const line of op.lines) {
           const amt = sanitizeNonNegative(line.amountEur) * opInflationMult;
           if (amt <= 0) continue;
           const src = assetsMap.get(line.assetId);
           if (src) {
-            src.balanceEur -= amt;
-            registerIfNegative(src);
+            const available = Math.max(0, src.balanceEur);
+            const actualOut = Math.min(amt, available);
+            src.balanceEur = available - actualOut;
+            totalActuallySold += actualOut;
+
+            if (amt - actualOut > 0.005) {
+              recordDeficit(src, amt - actualOut);
+            }
           }
-          totalSold += amt;
         }
-        destCash.balanceEur += totalSold;
+        destCash.balanceEur += totalActuallySold;
       } else if (op.kind === 'transfer' && op.sourceAsset) {
         const src = assetsMap.get(op.sourceAsset.assetId);
-        let totalMoved = 0;
-        for (const line of op.lines) {
-          const amt = sanitizeNonNegative(line.amountEur) * opInflationMult;
-          if (amt <= 0) continue;
-          const dest = assetsMap.get(line.assetId);
-          if (dest) {
-            dest.balanceEur += amt;
+        const totalRequested = op.lines.reduce(
+          (sum, l) => sum + sanitizeNonNegative(l.amountEur) * opInflationMult,
+          0,
+        );
+
+        if (totalRequested > 0) {
+          const available = src ? Math.max(0, src.balanceEur) : 0;
+          const actualMoved = Math.min(totalRequested, available);
+          const fillRatio = actualMoved / totalRequested;
+
+          if (src) {
+            src.balanceEur = available - actualMoved;
+            if (totalRequested - actualMoved > 0.005) {
+              recordDeficit(src, totalRequested - actualMoved);
+            }
           }
-          totalMoved += amt;
-        }
-        if (src) {
-          src.balanceEur -= totalMoved;
-          registerIfNegative(src);
+
+          for (const line of op.lines) {
+            const amt =
+              sanitizeNonNegative(line.amountEur) * opInflationMult * fillRatio;
+            if (amt <= 0) continue;
+            const dest = assetsMap.get(line.assetId);
+            if (dest) {
+              dest.balanceEur += amt;
+            }
+          }
         }
       } else if (op.kind === 'expense') {
         const fundingId = op.cashAccount?.accountId ?? SALARY_CASH_ID;
         const fundingAsset = assetsMap.get(fundingId) ?? salaryCashAsset;
         const expenseAmt =
           sanitizeNonNegative(op.expenseAmountEur ?? 0) * opInflationMult;
-        fundingAsset.balanceEur -= expenseAmt;
-        registerIfNegative(fundingAsset);
+        const available = Math.max(0, fundingAsset.balanceEur);
+        const actualPaid = Math.min(expenseAmt, available);
+
+        fundingAsset.balanceEur = available - actualPaid;
+        if (expenseAmt - actualPaid > 0.005) {
+          recordDeficit(fundingAsset, expenseAmt - actualPaid);
+        }
       }
     }
 
@@ -1154,7 +1166,7 @@ export function buildSimulatedTimelineProjection(params: {
     }
   }
 
-  // 4. Construir la línea temporal unificada (Checkpoints pasados + Hoy + Muestras futuras)
+  // 4. Línea temporal unificada
   const pastCheckpoints = sortCheckpointsChronologically(checkpoints).filter(
     (cp) => cp.date < todayDate,
   );
@@ -1202,7 +1214,7 @@ export function buildSimulatedTimelineProjection(params: {
       }),
   ];
 
-  // 5. Construir curvas por activo visible ordenadas de menor a mayor rentabilidad
+  // 5. Curvas por activo visible ordenadas de menor a mayor rentabilidad
   const visibleAssets = [...assetsMap.values()]
     .filter((a) => visibleAssetIds.has(a.id))
     .sort((a, b) => {
@@ -1215,7 +1227,6 @@ export function buildSimulatedTimelineProjection(params: {
   const assetSeries: TimelineAssetSeries[] = visibleAssets.map((asset) => {
     const points: Array<readonly [number, number]> = [];
 
-    // Tramo pasado (checkpoints)
     for (const cp of pastCheckpoints) {
       const snap =
         cp.holdings.find((h) => h.holdingId === asset.id) ??
@@ -1228,7 +1239,6 @@ export function buildSimulatedTimelineProjection(params: {
       ] as const);
     }
 
-    // Hoy + Futuro
     for (const m of sortedSampleMonths) {
       const snap = monthlySnapshots.get(m);
       const val = snap?.balancesByAssetId.get(asset.id) ?? 0;
@@ -1255,7 +1265,6 @@ export function buildSimulatedTimelineProjection(params: {
     };
   });
 
-  // Total acumulado por punto temporal
   const totalPoints: Array<readonly [number, number]> = timeline.map(
     (pt, idx) => {
       const sum = roundTo2(

@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react';
 import {
   ChevronDown,
   ChevronUp,
+  Clock,
   Flame,
   Landmark,
   Plus,
@@ -9,11 +10,12 @@ import {
   Wallet,
 } from 'lucide-react';
 import { usePortfolio } from '../../../application/PortfolioContext';
-import type {
-  CashflowConfig,
-  CashflowPeriodView,
-  ExpenseCategoryItem,
-  SalaryRoutingRule,
+import {
+  MAX_HORIZON_YEARS,
+  type CashflowConfig,
+  type CashflowPeriodView,
+  type ExpenseCategoryItem,
+  type SalaryRoutingRule,
 } from '../../../domain/models/simulation';
 import { computeCashflowTotals } from '../../../domain/services/simulationEngine';
 import { formatEur } from '../../utils/formatters';
@@ -30,9 +32,6 @@ function createId(prefix: string): string {
   return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
 }
 
-/**
- * Escala proporcionalmente las partidas de gasto para garantizar siempre sum(gastos) <= sueldo.
- */
 function clampExpensesToSalary(
   expenses: readonly ExpenseCategoryItem[],
   maxMonthlySalary: number,
@@ -74,7 +73,6 @@ export function CashflowPanel({ privacyMode }: CashflowPanelProps) {
   const [routingExpanded, setRoutingExpanded] = useState(false);
   const [newExpenseName, setNewExpenseName] = useState('');
 
-  // Campos para crear una regla rápida de desvío del sueldo a una cuenta
   const [routeTargetSelection, setRouteTargetSelection] = useState<string>('__new_rem__');
   const [newRouteAccountName, setNewRouteAccountName] = useState('');
   const [newRouteReturnPct, setNewRouteReturnPct] = useState('2.5');
@@ -83,6 +81,7 @@ export function CashflowPanel({ privacyMode }: CashflowPanelProps) {
   const isAnnual = cashflow.periodView === 'annual';
   const periodMult = isAnnual ? 12 : 1;
   const periodSuffix = isAnnual ? '€/año' : '€/mes';
+  const currentYear = new Date().getFullYear();
 
   const totals = useMemo(() => computeCashflowTotals(cashflow), [cashflow]);
 
@@ -96,7 +95,6 @@ export function CashflowPanel({ privacyMode }: CashflowPanelProps) {
     [state.holdings],
   );
 
-  // Tope dinámico del slider de sueldo para permitir teclear sueldos altos sin perder precisión
   const salarySliderMaxDisplay = useMemo(() => {
     const baseMonthly = Math.max(
       8000,
@@ -213,7 +211,8 @@ export function CashflowPanel({ privacyMode }: CashflowPanelProps) {
   };
 
   const handleAddExpenseItem = () => {
-    const trimmed = newExpenseName.trim() || `Gasto ${cashflow.expenses.length + 1}`;
+    const trimmed =
+      newExpenseName.trim() || `Gasto ${cashflow.expenses.length + 1}`;
     updateCashflow({
       expenses: [
         ...cashflow.expenses,
@@ -319,6 +318,10 @@ export function CashflowPanel({ privacyMode }: CashflowPanelProps) {
     totals.monthlySalaryEur > 0
       ? roundTo2((totals.monthlyExpensesEur / totals.monthlySalaryEur) * 100)
       : 0;
+
+  const hasSalaryEnd =
+    typeof cashflow.salaryEndYears === 'number' &&
+    Number.isFinite(cashflow.salaryEndYears);
 
   return (
     <section
@@ -456,7 +459,6 @@ export function CashflowPanel({ privacyMode }: CashflowPanelProps) {
           className="h-1.5 w-full cursor-pointer appearance-none rounded-lg bg-slate-200 accent-amber-500 disabled:opacity-40 dark:bg-slate-800"
         />
 
-        {/* Botón expandir desglose de partidas de gasto */}
         <button
           type="button"
           onClick={() => setExpensesExpanded((prev) => !prev)}
@@ -473,7 +475,6 @@ export function CashflowPanel({ privacyMode }: CashflowPanelProps) {
           </span>
         </button>
 
-        {/* Desglose expandible editable */}
         {expensesExpanded && (
           <div className="mt-1.5 space-y-2 rounded-xl border border-slate-200/80 bg-slate-50/70 p-2.5 dark:border-slate-800 dark:bg-slate-950/60">
             <div className="space-y-2">
@@ -558,7 +559,6 @@ export function CashflowPanel({ privacyMode }: CashflowPanelProps) {
               })}
             </div>
 
-            {/* Añadir nueva partida */}
             <div className="flex items-center gap-1.5 pt-1">
               <input
                 type="text"
@@ -584,6 +584,58 @@ export function CashflowPanel({ privacyMode }: CashflowPanelProps) {
               </button>
             </div>
           </div>
+        )}
+      </div>
+
+      {/* Fin de cobro de sueldo (jubilación) */}
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200/80 bg-slate-50/70 px-2.5 py-2 dark:border-slate-800 dark:bg-slate-950/50">
+        <label className="flex cursor-pointer items-center gap-1.5 text-[11px] font-medium text-slate-700 select-none dark:text-slate-200">
+          <input
+            type="checkbox"
+            checked={hasSalaryEnd}
+            onChange={(e) =>
+              updateCashflow({
+                salaryEndYears: e.target.checked ? 30 : null,
+              })
+            }
+            className="h-3.5 w-3.5 rounded accent-indigo-600"
+          />
+          <Clock className="h-3.5 w-3.5 shrink-0 text-indigo-500" />
+          <span>Dejar de cobrar sueldo en</span>
+        </label>
+
+        {hasSalaryEnd ? (
+          <div className="flex items-center gap-1.5">
+            <div className="relative w-18">
+              <input
+                type="number"
+                min={0}
+                max={MAX_HORIZON_YEARS}
+                step={1}
+                value={cashflow.salaryEndYears ?? 30}
+                aria-label="Años hasta dejar de cobrar sueldo"
+                onChange={(e) => {
+                  const parsed = Number(e.target.value);
+                  updateCashflow({
+                    salaryEndYears: Number.isFinite(parsed)
+                      ? Math.max(0, Math.min(MAX_HORIZON_YEARS, Math.round(parsed)))
+                      : 0,
+                  });
+                }}
+                className="tabular-nums-pro w-full rounded-md border border-slate-300 bg-white py-0.5 pr-4 pl-1.5 text-right text-[11px] font-bold text-slate-900 focus:border-indigo-500 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-white"
+              />
+              <span className="pointer-events-none absolute top-1/2 right-1.5 -translate-y-1/2 text-[10px] text-slate-400">
+                a
+              </span>
+            </div>
+            <span className="tabular-nums-pro text-[10px] text-slate-500 dark:text-slate-400">
+              ({currentYear + (cashflow.salaryEndYears ?? 30)})
+            </span>
+          </div>
+        ) : (
+          <span className="text-[10px] font-medium text-slate-400 dark:text-slate-500">
+            Todo el horizonte
+          </span>
         )}
       </div>
 
@@ -738,7 +790,6 @@ export function CashflowPanel({ privacyMode }: CashflowPanelProps) {
               </div>
             )}
 
-            {/* Añadir regla de desvío */}
             <div className="space-y-1.5 border-t border-slate-200/80 pt-2 dark:border-slate-800">
               <div className="flex items-center gap-1.5">
                 <select
@@ -768,7 +819,7 @@ export function CashflowPanel({ privacyMode }: CashflowPanelProps) {
                     value={newRoutePct}
                     onChange={(e) => setNewRoutePct(e.target.value)}
                     aria-label="Porcentaje del sueldo a desviar"
-                    className="tabular-nums-pro w-full rounded-lg border border-slate-300 bg-white py-1 pr-4 pl-1.5 text-right text-[11px] font-semibold text-slate-900 focus:border-indigo-500 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-white"
+                    className="tabular-nums-pro w-full rounded-lg border border-slate-300 bg-white py-1 pr-4 pl-1.5 text-right text-[11px] font-semibold text-slate-900 focus:border-indigo-500 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-white"
                   />
                   <span className="pointer-events-none absolute top-1/2 right-1.5 -translate-y-1/2 text-[10px] text-slate-400">
                     %
@@ -802,7 +853,7 @@ export function CashflowPanel({ privacyMode }: CashflowPanelProps) {
                         value={newRouteReturnPct}
                         onChange={(e) => setNewRouteReturnPct(e.target.value)}
                         aria-label="TAE anual de la nueva cuenta remunerada"
-                        className="tabular-nums-pro w-full rounded-lg border border-slate-300 bg-white py-1 pr-4 pl-1.5 text-right text-[11px] font-semibold text-slate-900 focus:border-indigo-500 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-white"
+                        className="tabular-nums-pro w-full rounded-lg border border-slate-300 bg-white py-1 pr-4 pl-1.5 text-right text-[11px] font-semibold text-slate-900 focus:border-indigo-500 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-white"
                       />
                       <span className="pointer-events-none absolute top-1/2 right-1.5 -translate-y-1/2 text-[10px] text-slate-400">
                         %

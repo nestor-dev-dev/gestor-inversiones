@@ -34,6 +34,8 @@ export interface CashflowConfig {
   readonly expenses: readonly ExpenseCategoryItem[];
   readonly salaryTracksInflation: boolean;
   readonly expensesTrackInflation: boolean;
+  /** Años durante los que se cobra sueldo (ej. 30 hasta jubilación). null/undefined = todo el horizonte */
+  readonly salaryEndYears?: number | null;
   readonly salaryRouting: readonly SalaryRoutingRule[];
 }
 
@@ -219,6 +221,7 @@ export const DEFAULT_CASHFLOW_CONFIG: CashflowConfig = {
   expenses: DEFAULT_EXPENSE_ITEMS,
   salaryTracksInflation: true,
   expensesTrackInflation: true,
+  salaryEndYears: null,
   salaryRouting: [],
 };
 

@@ -369,12 +369,12 @@ function matchHoldingByIsinOrKeywords(
 
 /**
  * Construye el plan maestro por defecto (3 Etapas · 50 años) alineado con la hoja de ruta oficial:
- * - Sueldo 2.500 €/mes · Gastos 1.500 €/mes (1.000 € básicos + 500 € otros) -> Invertible 1.000 €/mes
+ * - Sueldo 2.500 €/mes hasta Año 30 (jubilación) · Gastos 1.500 €/mes -> Invertible 1.000 €/mes
  * - 4% del sueldo (100 €/mes) a Cuenta Remunerada Trade Republic (colchón)
  * - Etapa 1 (0–20a): 900 €/mes (+IPC) -> 80% MSCI ACWI IMI, 18% Nasdaq 100, 2% Bitcoin (0% Oro)
  * - Etapa 2 (20–30a): 900 €/mes (+IPC) -> 50% Vanguard RF Corto Plazo, 40% Oro Físico, 10% ACWI
  *   + Traspasos fiscales 0 €: Nasdaq -> ACWI (Año 22) y Escudo RF ACWI -> Vanguard RF (Año 25)
- * - Etapa 3 (30–50a): Retirada proporcional de 1.500 €/mes (+IPC) hacia Cuenta Remunerada Trade Republic
+ * - Etapa 3 (30–50a): Retirada proporcional de 1.500 €/mes (+IPC) + Gasto de vida de 1.500 €/mes (+IPC)
  */
 function buildMasterStrategyPlan(
   holdings: readonly PortfolioHolding[],
@@ -568,7 +568,7 @@ function buildMasterStrategyPlan(
       notes: 'Construcción del cubo de 3–5 años de gastos en Renta Fija Corto Plazo',
     },
 
-    // ETAPA 3: Jubilación y retirada perpetua proporcional (Año 30 -> Año 50) · 1.500 €/mes +IPC
+    // ETAPA 3: Jubilación y retirada proporcional (Año 30 -> Año 50) · 1.500 €/mes +IPC
     {
       id: 'master-op-stage3',
       name: 'Etapa 3 · Jubilación (Retirada)',
@@ -586,6 +586,21 @@ function buildMasterStrategyPlan(
       cashAccount: remAccountRef,
       notes: 'Retirada mensual proporcional (~1.500 €/mes reales) hacia liquidez',
     },
+
+    // ETAPA 3: Consumo mensual real en jubilación (gasta los 1.500 €/mes retirados)
+    {
+      id: 'master-op-stage3-expense',
+      name: 'Etapa 3 · Gasto de vida',
+      frequency: 'monthly',
+      kind: 'expense',
+      start: { mode: 'relative_years', relativeYears: 30 },
+      end: { mode: 'relative_years', relativeYears: 50 },
+      adjustForInflation: true,
+      lines: [],
+      expenseAmountEur: 1500,
+      cashAccount: remAccountRef,
+      notes: 'Coste de vida mensual en jubilación financiado con las retiradas',
+    },
   ];
 
   return {
@@ -599,6 +614,7 @@ function buildMasterStrategyPlan(
       ],
       salaryTracksInflation: true,
       expensesTrackInflation: true,
+      salaryEndYears: 30,
       salaryRouting: remCashHolding
         ? [
             {

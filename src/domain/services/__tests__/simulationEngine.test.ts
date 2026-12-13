@@ -44,7 +44,7 @@ describe('simulationEngine', () => {
       monthlySalaryEur: 2000,
       expenses: [
         { id: 'e1', name: 'Básicos', monthlyAmountEur: 1200 },
-        { id: 'e2', name: 'Ocio', monthlyAmountEur: 1500 }, // supera el sueldo
+        { id: 'e2', name: 'Ocio', monthlyAmountEur: 1500 },
       ],
     };
 
@@ -63,7 +63,6 @@ describe('simulationEngine', () => {
 
     expect(at25.severity).toBe('excellent');
     expect(at30.rgbColor).toBe('rgb(34, 197, 94)');
-    // 3.8% = 20% de (34,197,94) + 80% de (234,179,8) = (194, 183, 25)
     expect(at38.rgbColor).toBe('rgb(194, 183, 25)');
     expect(at38.severity).toBe('moderate');
     expect(at45.severity).toBe('caution');
@@ -113,13 +112,10 @@ describe('simulationEngine', () => {
 
     const resolved = resolveAllOperationWindows(ops, '2026-12-13', 50);
 
-    // op-1 empieza hoy y se cierra automáticamente en +10 años (inicio de op-2)
     expect(resolved['op-1'].startDate).toBe('2026-12-13');
     expect(resolved['op-1'].endDate).toBe('2036-12-13');
     expect(resolved['op-2'].startDate).toBe('2036-12-13');
     expect(resolved['op-2'].endDate).toBe('2056-12-13');
-
-    // El horizonte mínimo obligatorio debe ser 30 años (fin de op-2)
     expect(computeMinRequiredHorizonYears(ops, '2026-12-13')).toBe(30);
   });
 
@@ -127,7 +123,7 @@ describe('simulationEngine', () => {
     const cf: CashflowConfig = {
       ...DEFAULT_CASHFLOW_CONFIG,
       monthlySalaryEur: 2000,
-      expenses: [{ id: 'e1', name: 'Básicos', monthlyAmountEur: 1200 }], // invertible = 800 €/mes
+      expenses: [{ id: 'e1', name: 'Básicos', monthlyAmountEur: 1200 }],
     };
 
     const ops: FutureOperation[] = [
@@ -163,7 +159,7 @@ describe('simulationEngine', () => {
             assetId: 'h-acwi',
             assetName: 'ACWI',
             category: 'equity_funds',
-            amountEur: 3600, // 300 €/mes -> 600 + 300 = 900 > 800
+            amountEur: 3600,
           },
         ],
       },
@@ -210,7 +206,7 @@ describe('simulationEngine', () => {
     expect(layout[0].heightPct).toBeGreaterThan(layout[1].heightPct);
   });
 
-  it('detecta déficits en rojo y los acota a 0 en el gráfico, calculando métricas de venta', () => {
+  it('no crea dinero de la nada al vender un activo agotado y marca el déficit en rojo', () => {
     const holdings: PortfolioHolding[] = [
       createHolding({
         id: 'h-acwi',
@@ -232,7 +228,7 @@ describe('simulationEngine', () => {
       cashflow: {
         ...DEFAULT_CASHFLOW_CONFIG,
         monthlySalaryEur: 1000,
-        expenses: [{ id: 'e1', name: 'Básicos', monthlyAmountEur: 1000 }], // invertible = 0
+        expenses: [{ id: 'e1', name: 'Básicos', monthlyAmountEur: 1000 }],
       },
       operations: [
         {
@@ -249,7 +245,7 @@ describe('simulationEngine', () => {
               assetId: 'h-acwi',
               assetName: 'ACWI',
               category: 'equity_funds',
-              amountEur: 6000, // 60% del patrimonio -> se agota el 2º año
+              amountEur: 6000,
             },
           ],
           cashAccount: {
@@ -271,17 +267,70 @@ describe('simulationEngine', () => {
       applyFees: false,
       applyInflation: false,
       todayDateKey: '2026-12-13',
+      includeSalaryCashBucket: true,
     });
 
     expect(result.hasAnyDeficit).toBe(true);
-    expect(result.deficits.length).toBeGreaterThan(0);
-    // El valor graficado del activo nunca baja de 0
     const acwiSeries = result.assetSeries.find((s) => s.holdingId === 'h-acwi');
+    const cashSeries = result.assetSeries.find(
+      (s) => s.holdingId === SALARY_CASH_ID,
+    );
     expect(acwiSeries?.points.every(([, val]) => val >= 0)).toBe(true);
-    // Métricas de venta calculadas con severidad 'danger' (>5%)
+    // Aunque intente vender 4 * 6000 = 24000 €, el efectivo destino NUNCA puede superar los 10000 € reales que había
+    expect(cashSeries?.finalValueEur).toBe(10000);
+    expect(result.finalTotalEur).toBe(10000);
+
     const saleMetric = result.saleMetricsByOpId['sell-heavy'];
-    expect(saleMetric).toBeDefined();
     expect(saleMetric.annualPortfolioPct).toBe(60);
     expect(saleMetric.rateStyle.severity).toBe('danger');
+  });
+
+  it('detiene el ingreso del sueldo exactamente al alcanzar salaryEndYears (jubilación)', () => {
+    const holdings: PortfolioHolding[] = [
+      createHolding({
+        id: 'h-acwi',
+        name: 'ACWI',
+        amountEur: 0,
+        expectedAnnualReturnPct: 0,
+      }),
+    ];
+
+    const perfSummary = evaluatePortfolioHistoricalPerformance(
+      holdings,
+      BASELINE_RETURNS_DATABASE,
+      { startYear: 2020, endYear: 2025 },
+      { applyFees: false, applyInflation: false },
+    );
+
+    const plan: SimulationPlan = {
+      horizonYears: 5,
+      cashflow: {
+        ...DEFAULT_CASHFLOW_CONFIG,
+        monthlySalaryEur: 2000,
+        expenses: [{ id: 'e1', name: 'Básicos', monthlyAmountEur: 1000 }], // +1000 €/mes
+        salaryTracksInflation: false,
+        expensesTrackInflation: false,
+        salaryEndYears: 2, // solo 24 meses -> 24.000 € exactos
+      },
+      operations: [],
+    };
+
+    const result = buildSimulatedTimelineProjection({
+      checkpoints: [],
+      performances: perfSummary.items,
+      enabledHoldingIds: new Set(['h-acwi']),
+      simulationPlan: plan,
+      database: BASELINE_RETURNS_DATABASE,
+      yearRange: { startYear: 2020, endYear: 2025 },
+      applyFees: false,
+      applyInflation: false,
+      todayDateKey: '2026-12-13',
+      includeSalaryCashBucket: true,
+    });
+
+    const cashSeries = result.assetSeries.find(
+      (s) => s.holdingId === SALARY_CASH_ID,
+    );
+    expect(cashSeries?.finalValueEur).toBe(24000);
   });
 });

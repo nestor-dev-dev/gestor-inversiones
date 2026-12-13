@@ -433,6 +433,13 @@ function sanitizeSimulationPlan(raw: unknown): SimulationPlan | undefined {
         .filter((r): r is SalaryRoutingRule => r !== null)
     : [];
 
+  const salaryEndYears =
+    typeof rawCf.salaryEndYears === 'number' &&
+    Number.isFinite(rawCf.salaryEndYears) &&
+    rawCf.salaryEndYears >= 0
+      ? Math.min(MAX_HORIZON_YEARS, Math.round(rawCf.salaryEndYears))
+      : null;
+
   const cashflow: CashflowConfig = {
     monthlySalaryEur,
     periodView: rawCf.periodView === 'annual' ? 'annual' : 'monthly',
@@ -445,6 +452,7 @@ function sanitizeSimulationPlan(raw: unknown): SimulationPlan | undefined {
       typeof rawCf.expensesTrackInflation === 'boolean'
         ? rawCf.expensesTrackInflation
         : true,
+    salaryEndYears,
     salaryRouting,
   };
 

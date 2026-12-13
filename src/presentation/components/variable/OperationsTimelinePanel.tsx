@@ -1,4 +1,5 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   AlertCircle,
   ArrowLeftRight,
@@ -42,7 +43,11 @@ import {
   getOperationTotalAmountEur,
   validatePeriodicBuyBudget,
 } from '../../../domain/services/simulationEngine';
-import { formatCompactEur, formatEur, formatPercent } from '../../utils/formatters';
+import {
+  formatCompactEur,
+  formatEur,
+  formatPercent,
+} from '../../utils/formatters';
 
 interface OperationsTimelinePanelProps {
   readonly privacyMode: boolean;
@@ -58,7 +63,7 @@ interface OperationsTimelinePanelProps {
 
 interface DraftLine {
   readonly id: string;
-  readonly selectionKey: string; // holdingId | SALARY_CASH_ID | '__new_asset__'
+  readonly selectionKey: string;
   readonly customName: string;
   readonly customCategory: AssetCategoryId;
   readonly customReturnText: string;
@@ -66,7 +71,7 @@ interface DraftLine {
 }
 
 interface DraftCashAccount {
-  readonly selectionKey: string; // SALARY_CASH_ID | holdingId | '__new_rem__' | '__new_non_rem__'
+  readonly selectionKey: string;
   readonly customName: string;
   readonly customReturnText: string;
 }
@@ -199,6 +204,20 @@ export function OperationsTimelinePanel({
   const [editor, setEditor] = useState<OperationEditorState | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
   const [expandedOpId, setExpandedOpId] = useState<string | null>(null);
+  const detailRowRefs = useRef<Record<string, HTMLDivElement | null>>({});
+
+  // Cerrar modal con Escape
+  useEffect(() => {
+    if (!editor) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setEditor(null);
+        setFormError(null);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [editor]);
 
   const investmentHoldings = useMemo(
     () =>
@@ -218,7 +237,6 @@ export function OperationsTimelinePanel({
     [state.holdings],
   );
 
-  // Carriles Gantt para operaciones simultáneas y alturas proporcionales
   const ganttItems = useMemo(
     () =>
       buildTimelineLayoutLanes(
@@ -386,10 +404,17 @@ export function OperationsTimelinePanel({
     });
   };
 
+  const handleSelectGanttBlock = (opId: string) => {
+    setExpandedOpId(opId);
+    const targetRow = detailRowRefs.current[opId];
+    if (targetRow) {
+      targetRow.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+  };
+
   const handleFrequencyChange = (freq: OperationFrequency) => {
     setEditor((prev) => {
       if (!prev) return null;
-      // Transferencia solo permitida en operación única
       const nextKind: OperationKind =
         freq !== 'once' && prev.kind === 'transfer' ? 'buy' : prev.kind;
       return {
@@ -462,15 +487,16 @@ export function OperationsTimelinePanel({
 
     const customReturn = parseOptionalNumber(draft.customReturnText);
     const catMeta = CATEGORY_METADATA[draft.customCategory];
-    const cleanName =
-      draft.customName.trim() || `Nuevo ${catMeta.shortLabel}`;
+    const cleanName = draft.customName.trim() || `Nuevo ${catMeta.shortLabel}`;
     return {
       id: draft.id,
       assetId: `sim-asset-${draft.customCategory}-${cleanName.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`,
       assetName: cleanName,
       category: draft.customCategory,
       amountEur,
-      ...(customReturn !== undefined ? { customAnnualReturnPct: customReturn } : {}),
+      ...(customReturn !== undefined
+        ? { customAnnualReturnPct: customReturn }
+        : {}),
     };
   };
 
@@ -599,7 +625,6 @@ export function OperationsTimelinePanel({
       ...(editor.notes.trim() ? { notes: editor.notes.trim() } : {}),
     };
 
-    // Validación estricta: compras periódicas simultáneas NO pueden superar el Invertible (Sueldo - Gastos)
     const candidateOps =
       editor.mode === 'create'
         ? [...operations, builtOp]
@@ -660,6 +685,661 @@ export function OperationsTimelinePanel({
   const editorMonthlyBuyEq =
     editor?.frequency === 'annual' ? editorTotalEur / 12 : editorTotalEur;
 
+  // Ventana modal flotante centrada (siempre visible delante del usuario, fuera del scroll izquierdo)
+  const editorModal =
+    editor && typeof document !== 'undefined'
+      ? createPortal(
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label={
+              editor.mode === 'create'
+                ? 'Nueva operación futura'
+                : 'Editar operación futura'
+            }
+            onClick={(e) => {
+              if (e.target === e.currentTarget) {
+                setEditor(null);
+                setFormError(null);
+              }
+            }}
+            className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 p-3 backdrop-blur-xs sm:p-4"
+          >
+            <div className="flex max-h-[90dvh] w-full max-w-lg flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-slate-700/90 dark:bg-slate-900">
+              {/* Cabecera del modal */}
+              <div className="flex items-center justify-between gap-2 border-b border-slate-100 px-4 py-3 dark:border-slate-800">
+                <div className="flex items-center gap-2">
+                  <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-indigo-500/15 text-indigo-600 dark:text-indigo-300">
+                    <CalendarClock className="h-4 w-4" />
+                  </div>
+                  <h4 className="text-sm font-bold text-slate-900 dark:text-white">
+                    {editor.mode === 'create'
+                      ? 'Nueva operación futura'
+                      : 'Editar operación'}
+                  </h4>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditor(null);
+                    setFormError(null);
+                  }}
+                  aria-label="Cerrar ventana"
+                  className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+
+              {/* Cuerpo deslizable del modal */}
+              <div className="space-y-3 overflow-y-auto p-4">
+                {/* 1. Frecuencia */}
+                <div className="space-y-1">
+                  <span className="text-[10px] font-semibold tracking-wider text-slate-500 uppercase dark:text-slate-400">
+                    Periodicidad
+                  </span>
+                  <div className="grid grid-cols-3 gap-1.5">
+                    {(['once', 'monthly', 'annual'] as const).map((freq) => (
+                      <button
+                        key={freq}
+                        type="button"
+                        onClick={() => handleFrequencyChange(freq)}
+                        className={`rounded-lg border px-2 py-1.5 text-xs font-semibold transition-all ${
+                          editor.frequency === freq
+                            ? 'border-indigo-500 bg-indigo-600 text-white shadow-xs'
+                            : 'border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-300'
+                        }`}
+                      >
+                        {FREQUENCY_LABELS[freq]}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* 2. Tipo de operación */}
+                <div className="space-y-1">
+                  <span className="text-[10px] font-semibold tracking-wider text-slate-500 uppercase dark:text-slate-400">
+                    Tipo de operación
+                  </span>
+                  <div
+                    className={`grid gap-1.5 ${
+                      editor.frequency === 'once'
+                        ? 'grid-cols-4'
+                        : 'grid-cols-3'
+                    }`}
+                  >
+                    {(editor.frequency === 'once'
+                      ? (['transfer', 'buy', 'sell', 'expense'] as const)
+                      : (['buy', 'sell', 'expense'] as const)
+                    ).map((kind) => (
+                      <button
+                        key={kind}
+                        type="button"
+                        onClick={() =>
+                          setEditor((prev) => (prev ? { ...prev, kind } : null))
+                        }
+                        className={`rounded-lg border px-1.5 py-1.5 text-xs font-semibold transition-all ${
+                          editor.kind === kind
+                            ? 'border-indigo-500 bg-indigo-500/15 text-indigo-700 dark:text-indigo-200'
+                            : 'border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-300'
+                        }`}
+                      >
+                        {KIND_META[kind].label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* 3. Nombre */}
+                <div>
+                  <label
+                    htmlFor="op-name-input"
+                    className="mb-1 block text-[10px] font-semibold text-slate-500 uppercase dark:text-slate-400"
+                  >
+                    Nombre (opcional)
+                  </label>
+                  <input
+                    id="op-name-input"
+                    type="text"
+                    maxLength={60}
+                    placeholder={
+                      editor.kind === 'expense'
+                        ? 'Ej: Compra coche, Hipoteca, Reforma...'
+                        : editor.kind === 'sell'
+                          ? 'Ej: Vivir de rentas, Retirada parcial...'
+                          : 'Ej: Aporte mensual, Rebalanceo...'
+                    }
+                    value={editor.name}
+                    onChange={(e) =>
+                      setEditor((prev) =>
+                        prev ? { ...prev, name: e.target.value } : null,
+                      )
+                    }
+                    className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900 placeholder:text-slate-400 focus:border-indigo-500 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                  />
+                </div>
+
+                {/* 4. Fechas */}
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  <div className="space-y-1.5 rounded-xl border border-slate-200/80 bg-slate-50/70 p-2.5 dark:border-slate-800 dark:bg-slate-950/60">
+                    <span className="text-[10px] font-semibold text-slate-500 uppercase dark:text-slate-400">
+                      {editor.frequency === 'once'
+                        ? 'Fecha realización'
+                        : 'Inicio'}
+                    </span>
+                    <select
+                      value={editor.startMode}
+                      aria-label="Modo de fecha de inicio"
+                      onChange={(e) =>
+                        setEditor((prev) =>
+                          prev
+                            ? {
+                                ...prev,
+                                startMode: e.target.value as DateAnchorMode,
+                              }
+                            : null,
+                        )
+                      }
+                      className="w-full rounded-md border border-slate-300 bg-white px-2 py-1 text-xs font-medium text-slate-900 focus:border-indigo-500 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-white"
+                    >
+                      <option value="last_operation">Última operación</option>
+                      <option value="relative_years">Dentro de X años</option>
+                      <option value="exact">Fecha exacta</option>
+                    </select>
+
+                    {editor.startMode === 'relative_years' && (
+                      <div className="relative">
+                        <input
+                          type="number"
+                          min={0}
+                          max={MAX_HORIZON_YEARS}
+                          step={0.5}
+                          value={editor.startRelativeYears}
+                          aria-label="Años desde hoy para empezar"
+                          onChange={(e) =>
+                            setEditor((prev) =>
+                              prev
+                                ? { ...prev, startRelativeYears: e.target.value }
+                                : null,
+                            )
+                          }
+                          className="tabular-nums-pro w-full rounded-md border border-slate-300 bg-white py-1 pr-11 pl-2 text-xs font-semibold text-slate-900 focus:border-indigo-500 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-white"
+                        />
+                        <span className="pointer-events-none absolute top-1/2 right-2 -translate-y-1/2 text-[10px] text-slate-400">
+                          años
+                        </span>
+                      </div>
+                    )}
+
+                    {editor.startMode === 'exact' && (
+                      <input
+                        type="date"
+                        min={todayKey}
+                        value={editor.startExactDate}
+                        aria-label="Fecha exacta de inicio"
+                        onChange={(e) =>
+                          setEditor((prev) =>
+                            prev
+                              ? { ...prev, startExactDate: e.target.value }
+                              : null,
+                          )
+                        }
+                        className="tabular-nums-pro w-full rounded-md border border-slate-300 bg-white px-2 py-1 text-xs font-medium text-slate-900 focus:border-indigo-500 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-white"
+                      />
+                    )}
+                  </div>
+
+                  {editor.frequency !== 'once' && (
+                    <div className="space-y-1.5 rounded-xl border border-slate-200/80 bg-slate-50/70 p-2.5 dark:border-slate-800 dark:bg-slate-950/60">
+                      <span className="text-[10px] font-semibold text-slate-500 uppercase dark:text-slate-400">
+                        Fin
+                      </span>
+                      <select
+                        value={editor.endMode}
+                        aria-label="Modo de fecha de fin"
+                        onChange={(e) =>
+                          setEditor((prev) =>
+                            prev
+                              ? {
+                                  ...prev,
+                                  endMode: e.target.value as DateAnchorMode,
+                                }
+                              : null,
+                          )
+                        }
+                        className="w-full rounded-md border border-slate-300 bg-white px-2 py-1 text-xs font-medium text-slate-900 focus:border-indigo-500 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-white"
+                      >
+                        <option value="next_operation">Próxima operación</option>
+                        <option value="relative_years">
+                          Hasta dentro de X años
+                        </option>
+                        <option value="exact">Fecha exacta</option>
+                      </select>
+
+                      {editor.endMode === 'relative_years' && (
+                        <div className="relative">
+                          <input
+                            type="number"
+                            min={0}
+                            max={MAX_HORIZON_YEARS}
+                            step={0.5}
+                            value={editor.endRelativeYears}
+                            aria-label="Años desde hoy para finalizar"
+                            onChange={(e) =>
+                              setEditor((prev) =>
+                                prev
+                                  ? {
+                                      ...prev,
+                                      endRelativeYears: e.target.value,
+                                    }
+                                  : null,
+                              )
+                            }
+                            className="tabular-nums-pro w-full rounded-md border border-slate-300 bg-white py-1 pr-11 pl-2 text-xs font-semibold text-slate-900 focus:border-indigo-500 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-white"
+                          />
+                          <span className="pointer-events-none absolute top-1/2 right-2 -translate-y-1/2 text-[10px] text-slate-400">
+                            años
+                          </span>
+                        </div>
+                      )}
+
+                      {editor.endMode === 'exact' && (
+                        <input
+                          type="date"
+                          min={todayKey}
+                          value={editor.endExactDate}
+                          aria-label="Fecha exacta de fin"
+                          onChange={(e) =>
+                            setEditor((prev) =>
+                              prev
+                                ? { ...prev, endExactDate: e.target.value }
+                                : null,
+                            )
+                          }
+                          className="tabular-nums-pro w-full rounded-md border border-slate-300 bg-white px-2 py-1 text-xs font-medium text-slate-900 focus:border-indigo-500 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-white"
+                        />
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                {/* 5. Origen (Transferencia única) */}
+                {editor.kind === 'transfer' && (
+                  <div className="space-y-1.5 rounded-xl border border-cyan-500/30 bg-cyan-500/5 p-2.5">
+                    <span className="text-[10px] font-semibold text-cyan-700 uppercase dark:text-cyan-300">
+                      Activo o cuenta de origen
+                    </span>
+                    <select
+                      value={editor.sourceSelectionKey}
+                      onChange={(e) =>
+                        setEditor((prev) =>
+                          prev
+                            ? { ...prev, sourceSelectionKey: e.target.value }
+                            : null,
+                        )
+                      }
+                      className="w-full rounded-md border border-slate-300 bg-white px-2 py-1.5 text-xs text-slate-900 focus:border-indigo-500 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-white"
+                    >
+                      <option value={SALARY_CASH_ID}>{SALARY_CASH_NAME}</option>
+                      {state.holdings.map((h) => (
+                        <option key={h.id} value={h.id}>
+                          {h.name} ({CATEGORY_METADATA[h.category].shortLabel})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+
+                {/* 6. Cuenta de efectivo asociada */}
+                {(editor.kind === 'sell' ||
+                  editor.kind === 'expense' ||
+                  (editor.kind === 'buy' && editor.frequency === 'once')) && (
+                  <div className="space-y-1.5 rounded-xl border border-slate-200/80 bg-slate-50/70 p-2.5 dark:border-slate-800 dark:bg-slate-950/60">
+                    <span className="text-[10px] font-semibold text-slate-500 uppercase dark:text-slate-400">
+                      {editor.kind === 'sell'
+                        ? 'Cuenta de efectivo destino'
+                        : 'Cuenta de efectivo origen'}
+                    </span>
+                    <select
+                      value={editor.cashAccount.selectionKey}
+                      onChange={(e) =>
+                        setEditor((prev) =>
+                          prev
+                            ? {
+                                ...prev,
+                                cashAccount: {
+                                  ...prev.cashAccount,
+                                  selectionKey: e.target.value,
+                                },
+                              }
+                            : null,
+                        )
+                      }
+                      className="w-full rounded-md border border-slate-300 bg-white px-2 py-1.5 text-xs text-slate-900 focus:border-indigo-500 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-white"
+                    >
+                      <option value={SALARY_CASH_ID}>{SALARY_CASH_NAME}</option>
+                      {cashHoldings.map((h) => (
+                        <option key={h.id} value={h.id}>
+                          {h.name} ({CATEGORY_METADATA[h.category].shortLabel})
+                        </option>
+                      ))}
+                      <option value="__new_rem__">
+                        + Nueva cuenta remunerada
+                      </option>
+                      <option value="__new_non_rem__">
+                        + Nueva cuenta corriente (0%)
+                      </option>
+                    </select>
+
+                    {(editor.cashAccount.selectionKey === '__new_rem__' ||
+                      editor.cashAccount.selectionKey === '__new_non_rem__') && (
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          type="text"
+                          placeholder="Nombre de la nueva cuenta"
+                          value={editor.cashAccount.customName}
+                          onChange={(e) =>
+                            setEditor((prev) =>
+                              prev
+                                ? {
+                                    ...prev,
+                                    cashAccount: {
+                                      ...prev.cashAccount,
+                                      customName: e.target.value,
+                                    },
+                                  }
+                                : null,
+                            )
+                          }
+                          className="min-w-0 flex-1 rounded-md border border-slate-300 bg-white px-2 py-1 text-xs text-slate-900 focus:border-indigo-500 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-white"
+                        />
+                        {editor.cashAccount.selectionKey === '__new_rem__' && (
+                          <div className="relative w-18 shrink-0">
+                            <input
+                              type="number"
+                              min={0}
+                              max={20}
+                              step={0.1}
+                              value={editor.cashAccount.customReturnText}
+                              aria-label="TAE anual de la cuenta nueva"
+                              onChange={(e) =>
+                                setEditor((prev) =>
+                                  prev
+                                    ? {
+                                        ...prev,
+                                        cashAccount: {
+                                          ...prev.cashAccount,
+                                          customReturnText: e.target.value,
+                                        },
+                                      }
+                                    : null,
+                                )
+                              }
+                              className="tabular-nums-pro w-full rounded-md border border-slate-300 bg-white py-1 pr-4 pl-1.5 text-right text-xs font-semibold text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-white"
+                            />
+                            <span className="pointer-events-none absolute top-1/2 right-1.5 -translate-y-1/2 text-[10px] text-slate-400">
+                              %
+                            </span>
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* 7. Gasto o Líneas Multi-Activo */}
+                {editor.kind === 'expense' ? (
+                  <div className="space-y-1">
+                    <label
+                      htmlFor="op-expense-amount"
+                      className="block text-[10px] font-semibold text-slate-500 uppercase dark:text-slate-400"
+                    >
+                      Importe del gasto (
+                      {editor.frequency === 'monthly'
+                        ? '€/mes'
+                        : editor.frequency === 'annual'
+                          ? '€/año'
+                          : '€ único'}
+                      )
+                    </label>
+                    <div className="relative">
+                      <input
+                        id="op-expense-amount"
+                        type="text"
+                        inputMode="decimal"
+                        value={editor.expenseAmountText}
+                        onChange={(e) =>
+                          setEditor((prev) =>
+                            prev
+                              ? { ...prev, expenseAmountText: e.target.value }
+                              : null,
+                          )
+                        }
+                        className="tabular-nums-pro w-full rounded-lg border border-slate-300 bg-white py-1.5 pr-7 pl-2.5 text-xs font-bold text-slate-900 focus:border-indigo-500 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                      />
+                      <span className="pointer-events-none absolute top-1/2 right-2.5 -translate-y-1/2 text-xs text-slate-400">
+                        €
+                      </span>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[10px] font-semibold text-slate-500 uppercase dark:text-slate-400">
+                        {editor.kind === 'sell'
+                          ? 'Activos a vender (multi-activo)'
+                          : editor.kind === 'transfer'
+                            ? 'Destinos de la transferencia'
+                            : 'Activos a comprar (multi-activo)'}
+                      </span>
+                      <span className="tabular-nums-pro text-xs font-bold text-indigo-600 dark:text-indigo-300">
+                        Total: {formatEur(editorTotalEur, privacyMode)}
+                        {editor.frequency === 'monthly'
+                          ? '/mes'
+                          : editor.frequency === 'annual'
+                            ? '/año'
+                            : ''}
+                      </span>
+                    </div>
+
+                    <div className="space-y-1.5">
+                      {editor.lines.map((line) => (
+                        <div
+                          key={line.id}
+                          className="space-y-1.5 rounded-xl border border-slate-200/90 bg-slate-50/70 p-2 dark:border-slate-800 dark:bg-slate-950/60"
+                        >
+                          <div className="flex items-center gap-1.5">
+                            <select
+                              value={line.selectionKey}
+                              aria-label="Seleccionar activo"
+                              onChange={(e) =>
+                                handleLineUpdate(line.id, {
+                                  selectionKey: e.target.value,
+                                })
+                              }
+                              className="min-w-0 flex-1 rounded-md border border-slate-300 bg-white px-2 py-1 text-xs text-slate-900 focus:border-indigo-500 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-white"
+                            >
+                              {state.holdings.map((h) => (
+                                <option key={h.id} value={h.id}>
+                                  {h.name} (
+                                  {CATEGORY_METADATA[h.category].shortLabel})
+                                </option>
+                              ))}
+                              {editor.kind === 'transfer' && (
+                                <option value={SALARY_CASH_ID}>
+                                  {SALARY_CASH_NAME}
+                                </option>
+                              )}
+                              <option value="__new_asset__">
+                                + Nuevo activo / categoría...
+                              </option>
+                            </select>
+
+                            <div className="relative w-24 shrink-0">
+                              <input
+                                type="text"
+                                inputMode="decimal"
+                                value={line.amountText}
+                                aria-label="Importe en euros"
+                                onChange={(e) =>
+                                  handleLineUpdate(line.id, {
+                                    amountText: e.target.value,
+                                  })
+                                }
+                                className="tabular-nums-pro w-full rounded-md border border-slate-300 bg-white py-1 pr-5 pl-2 text-right text-xs font-semibold text-slate-900 focus:border-indigo-500 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-white"
+                              />
+                              <span className="pointer-events-none absolute top-1/2 right-1.5 -translate-y-1/2 text-[10px] text-slate-400">
+                                €
+                              </span>
+                            </div>
+
+                            {editor.lines.length > 1 && (
+                              <button
+                                type="button"
+                                onClick={() => handleRemoveLine(line.id)}
+                                aria-label="Eliminar activo de esta operación"
+                                className="rounded-md p-1 text-slate-400 hover:bg-rose-500/15 hover:text-rose-500"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
+                            )}
+                          </div>
+
+                          {line.selectionKey === '__new_asset__' && (
+                            <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-3">
+                              <input
+                                type="text"
+                                placeholder="Nombre (ej. MSCI World)"
+                                value={line.customName}
+                                onChange={(e) =>
+                                  handleLineUpdate(line.id, {
+                                    customName: e.target.value,
+                                  })
+                                }
+                                className="rounded-md border border-slate-300 bg-white px-2 py-1 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-white"
+                              />
+                              <select
+                                value={line.customCategory}
+                                onChange={(e) =>
+                                  handleLineUpdate(line.id, {
+                                    customCategory: e.target
+                                      .value as AssetCategoryId,
+                                  })
+                                }
+                                className="rounded-md border border-slate-300 bg-white px-2 py-1 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-white"
+                              >
+                                {ASSET_CATEGORIES.map((cat) => (
+                                  <option key={cat} value={cat}>
+                                    {CATEGORY_METADATA[cat].shortLabel}
+                                  </option>
+                                ))}
+                              </select>
+                              <div className="relative">
+                                <input
+                                  type="text"
+                                  inputMode="decimal"
+                                  placeholder="Rent. % (auto)"
+                                  value={line.customReturnText}
+                                  onChange={(e) =>
+                                    handleLineUpdate(line.id, {
+                                      customReturnText: e.target.value,
+                                    })
+                                  }
+                                  className="tabular-nums-pro w-full rounded-md border border-slate-300 bg-white py-1 pr-5 pl-2 text-right text-xs text-slate-900 placeholder:text-slate-400 dark:border-slate-700 dark:bg-slate-900 dark:text-white"
+                                />
+                                <span className="pointer-events-none absolute top-1/2 right-1.5 -translate-y-1/2 text-[10px] text-slate-400">
+                                  %
+                                </span>
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={handleAddLine}
+                      className="inline-flex items-center gap-1 text-xs font-semibold text-indigo-600 hover:text-indigo-500 dark:text-indigo-300"
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                      <span>Añadir otro activo a esta operación</span>
+                    </button>
+
+                    {isEditorPeriodicBuy && (
+                      <p
+                        className={`tabular-nums-pro text-[11px] ${
+                          editorMonthlyBuyEq >
+                          cashflowTotals.monthlyInvertibleEur + 0.01
+                            ? 'font-semibold text-rose-600 dark:text-rose-400'
+                            : 'text-slate-500 dark:text-slate-400'
+                        }`}
+                      >
+                        Tope invertible actual:{' '}
+                        {formatEur(
+                          cashflowTotals.monthlyInvertibleEur,
+                          privacyMode,
+                        )}
+                        /mes · Esta operación:{' '}
+                        {formatEur(editorMonthlyBuyEq, privacyMode)}/mes
+                      </p>
+                    )}
+                  </div>
+                )}
+
+                {/* 8. Ajuste por inflación */}
+                <label className="flex cursor-pointer items-center gap-2 rounded-xl border border-slate-200/80 bg-slate-50/70 px-3 py-2 text-xs font-medium text-slate-700 select-none dark:border-slate-800 dark:bg-slate-950/60 dark:text-slate-200">
+                  <input
+                    type="checkbox"
+                    checked={editor.adjustForInflation}
+                    onChange={(e) =>
+                      setEditor((prev) =>
+                        prev
+                          ? { ...prev, adjustForInflation: e.target.checked }
+                          : null,
+                      )
+                    }
+                    className="h-3.5 w-3.5 rounded accent-indigo-600"
+                  />
+                  <Flame className="h-3.5 w-3.5 shrink-0 text-amber-500" />
+                  <span>Ajustar importe con la inflación cada año</span>
+                </label>
+
+                {formError && (
+                  <div className="flex items-start gap-1.5 rounded-xl border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-xs text-rose-700 dark:text-rose-300">
+                    <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+                    <span>{formError}</span>
+                  </div>
+                )}
+              </div>
+
+              {/* Pie fijo del modal */}
+              <div className="flex items-center justify-end gap-2 border-t border-slate-100 bg-slate-50/70 px-4 py-3 dark:border-slate-800 dark:bg-slate-950/60">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditor(null);
+                    setFormError(null);
+                  }}
+                  className="rounded-xl border border-slate-300 bg-white px-3.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="button"
+                  onClick={handleSaveEditor}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-1.5 text-xs font-semibold text-white shadow-sm hover:bg-indigo-500"
+                >
+                  <Check className="h-3.5 w-3.5" />
+                  <span>Guardar operación</span>
+                </button>
+              </div>
+            </div>
+          </div>,
+          document.body,
+        )
+      : null;
+
   return (
     <section
       id="variable-operations-panel"
@@ -682,7 +1362,7 @@ export function OperationsTimelinePanel({
               </span>
             </div>
             <p className="text-[11px] text-slate-500 dark:text-slate-400">
-              Línea temporal vertical multi-activo
+              Pulsa un bloque para ir a su detalle
             </p>
           </div>
         </div>
@@ -697,7 +1377,7 @@ export function OperationsTimelinePanel({
         </button>
       </div>
 
-      {/* Slider de Horizonte Futuro con mínimo dinámico = fin de la última operación */}
+      {/* Slider de Horizonte Futuro */}
       <div className="space-y-1.5 rounded-xl border border-slate-200/80 bg-slate-50/70 p-2.5 dark:border-slate-800 dark:bg-slate-950/60">
         <div className="flex items-center justify-between gap-2 text-xs">
           <span className="inline-flex items-center gap-1.5 font-semibold text-slate-700 dark:text-slate-200">
@@ -729,603 +1409,6 @@ export function OperationsTimelinePanel({
           <span>Máx. {MAX_HORIZON_YEARS}a</span>
         </div>
       </div>
-
-      {/* Formulario inline de Alta / Edición de Operación */}
-      {editor && (
-        <div className="space-y-3 rounded-xl border border-indigo-500/40 bg-indigo-500/5 p-3 dark:bg-slate-950/75">
-          <div className="flex items-center justify-between gap-2">
-            <p className="text-xs font-bold text-slate-900 dark:text-white">
-              {editor.mode === 'create'
-                ? 'Nueva operación futura'
-                : 'Editar operación'}
-            </p>
-            <button
-              type="button"
-              onClick={() => {
-                setEditor(null);
-                setFormError(null);
-              }}
-              aria-label="Cerrar editor de operación"
-              className="rounded-md p-1 text-slate-400 hover:bg-slate-200/70 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200"
-            >
-              <X className="h-3.5 w-3.5" />
-            </button>
-          </div>
-
-          {/* 1. Frecuencia: Única / Mensual / Anual */}
-          <div className="space-y-1">
-            <span className="text-[10px] font-semibold tracking-wider text-slate-500 uppercase dark:text-slate-400">
-              Periodicidad
-            </span>
-            <div className="grid grid-cols-3 gap-1">
-              {(['once', 'monthly', 'annual'] as const).map((freq) => (
-                <button
-                  key={freq}
-                  type="button"
-                  onClick={() => handleFrequencyChange(freq)}
-                  className={`rounded-lg border px-2 py-1.5 text-[11px] font-semibold transition-all ${
-                    editor.frequency === freq
-                      ? 'border-indigo-500 bg-indigo-600 text-white shadow-xs'
-                      : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300'
-                  }`}
-                >
-                  {FREQUENCY_LABELS[freq]}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          {/* 2. Tipo de operación (Transferencia solo disponible en Única) */}
-          <div className="space-y-1">
-            <span className="text-[10px] font-semibold tracking-wider text-slate-500 uppercase dark:text-slate-400">
-              Tipo de operación
-            </span>
-            <div
-              className={`grid gap-1 ${
-                editor.frequency === 'once' ? 'grid-cols-4' : 'grid-cols-3'
-              }`}
-            >
-              {(editor.frequency === 'once'
-                ? (['transfer', 'buy', 'sell', 'expense'] as const)
-                : (['buy', 'sell', 'expense'] as const)
-              ).map((kind) => (
-                <button
-                  key={kind}
-                  type="button"
-                  onClick={() =>
-                    setEditor((prev) => (prev ? { ...prev, kind } : null))
-                  }
-                  className={`rounded-lg border px-1.5 py-1.5 text-[11px] font-semibold transition-all ${
-                    editor.kind === kind
-                      ? 'border-indigo-500 bg-indigo-500/15 text-indigo-700 dark:text-indigo-200'
-                      : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300'
-                  }`}
-                >
-                  {KIND_META[kind].label}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          {/* 3. Nombre */}
-          <div>
-            <label
-              htmlFor="op-name-input"
-              className="mb-1 block text-[10px] font-semibold text-slate-500 uppercase dark:text-slate-400"
-            >
-              Nombre (opcional)
-            </label>
-            <input
-              id="op-name-input"
-              type="text"
-              maxLength={60}
-              placeholder={
-                editor.kind === 'expense'
-                  ? 'Ej: Compra coche, Hipoteca, Reforma...'
-                  : editor.kind === 'sell'
-                    ? 'Ej: Vivir de rentas, Retirada parcial...'
-                    : 'Ej: Aporte mensual, Rebalanceo...'
-              }
-              value={editor.name}
-              onChange={(e) =>
-                setEditor((prev) =>
-                  prev ? { ...prev, name: e.target.value } : null,
-                )
-              }
-              className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900 placeholder:text-slate-400 focus:border-indigo-500 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-white"
-            />
-          </div>
-
-          {/* 4. Fecha de inicio (o fecha única) y Fecha de fin */}
-          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-            {/* Inicio / Fecha única */}
-            <div className="space-y-1 rounded-lg border border-slate-200/80 bg-white/80 p-2 dark:border-slate-800 dark:bg-slate-900/70">
-              <span className="text-[10px] font-semibold text-slate-500 uppercase dark:text-slate-400">
-                {editor.frequency === 'once' ? 'Fecha realización' : 'Inicio'}
-              </span>
-              <select
-                value={editor.startMode}
-                aria-label="Modo de fecha de inicio"
-                onChange={(e) =>
-                  setEditor((prev) =>
-                    prev
-                      ? { ...prev, startMode: e.target.value as DateAnchorMode }
-                      : null,
-                  )
-                }
-                className="w-full rounded-md border border-slate-300 bg-white px-2 py-1 text-[11px] font-medium text-slate-900 focus:border-indigo-500 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-white"
-              >
-                <option value="last_operation">Última operación</option>
-                <option value="relative_years">Dentro de X años</option>
-                <option value="exact">Fecha exacta</option>
-              </select>
-
-              {editor.startMode === 'relative_years' && (
-                <div className="relative">
-                  <input
-                    type="number"
-                    min={0}
-                    max={MAX_HORIZON_YEARS}
-                    step={0.5}
-                    value={editor.startRelativeYears}
-                    aria-label="Años desde hoy para empezar"
-                    onChange={(e) =>
-                      setEditor((prev) =>
-                        prev ? { ...prev, startRelativeYears: e.target.value } : null,
-                      )
-                    }
-                    className="tabular-nums-pro w-full rounded-md border border-slate-300 bg-white py-1 pr-11 pl-2 text-xs font-semibold text-slate-900 focus:border-indigo-500 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-white"
-                  />
-                  <span className="pointer-events-none absolute top-1/2 right-2 -translate-y-1/2 text-[10px] text-slate-400">
-                    años
-                  </span>
-                </div>
-              )}
-
-              {editor.startMode === 'exact' && (
-                <input
-                  type="date"
-                  min={todayKey}
-                  value={editor.startExactDate}
-                  aria-label="Fecha exacta de inicio"
-                  onChange={(e) =>
-                    setEditor((prev) =>
-                      prev ? { ...prev, startExactDate: e.target.value } : null,
-                    )
-                  }
-                  className="tabular-nums-pro w-full rounded-md border border-slate-300 bg-white px-2 py-1 text-[11px] font-medium text-slate-900 focus:border-indigo-500 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-white"
-                />
-              )}
-            </div>
-
-            {/* Fin (solo para Mensual / Anual) */}
-            {editor.frequency !== 'once' && (
-              <div className="space-y-1 rounded-lg border border-slate-200/80 bg-white/80 p-2 dark:border-slate-800 dark:bg-slate-900/70">
-                <span className="text-[10px] font-semibold text-slate-500 uppercase dark:text-slate-400">
-                  Fin
-                </span>
-                <select
-                  value={editor.endMode}
-                  aria-label="Modo de fecha de fin"
-                  onChange={(e) =>
-                    setEditor((prev) =>
-                      prev
-                        ? { ...prev, endMode: e.target.value as DateAnchorMode }
-                        : null,
-                    )
-                  }
-                  className="w-full rounded-md border border-slate-300 bg-white px-2 py-1 text-[11px] font-medium text-slate-900 focus:border-indigo-500 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-white"
-                >
-                  <option value="next_operation">Próxima operación</option>
-                  <option value="relative_years">Hasta dentro de X años</option>
-                  <option value="exact">Fecha exacta</option>
-                </select>
-
-                {editor.endMode === 'relative_years' && (
-                  <div className="relative">
-                    <input
-                      type="number"
-                      min={0}
-                      max={MAX_HORIZON_YEARS}
-                      step={0.5}
-                      value={editor.endRelativeYears}
-                      aria-label="Años desde hoy para finalizar"
-                      onChange={(e) =>
-                        setEditor((prev) =>
-                          prev
-                            ? { ...prev, endRelativeYears: e.target.value }
-                            : null,
-                        )
-                      }
-                      className="tabular-nums-pro w-full rounded-md border border-slate-300 bg-white py-1 pr-11 pl-2 text-xs font-semibold text-slate-900 focus:border-indigo-500 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-white"
-                    />
-                    <span className="pointer-events-none absolute top-1/2 right-2 -translate-y-1/2 text-[10px] text-slate-400">
-                      años
-                    </span>
-                  </div>
-                )}
-
-                {editor.endMode === 'exact' && (
-                  <input
-                    type="date"
-                    min={todayKey}
-                    value={editor.endExactDate}
-                    aria-label="Fecha exacta de fin"
-                    onChange={(e) =>
-                      setEditor((prev) =>
-                        prev ? { ...prev, endExactDate: e.target.value } : null,
-                      )
-                    }
-                    className="tabular-nums-pro w-full rounded-md border border-slate-300 bg-white px-2 py-1 text-[11px] font-medium text-slate-900 focus:border-indigo-500 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-white"
-                  />
-                )}
-              </div>
-            )}
-          </div>
-
-          {/* 5. Origen (solo en Transferencia única) */}
-          {editor.kind === 'transfer' && (
-            <div className="space-y-1.5 rounded-lg border border-cyan-500/30 bg-cyan-500/5 p-2">
-              <span className="text-[10px] font-semibold text-cyan-700 uppercase dark:text-cyan-300">
-                Activo o cuenta de origen
-              </span>
-              <select
-                value={editor.sourceSelectionKey}
-                onChange={(e) =>
-                  setEditor((prev) =>
-                    prev
-                      ? { ...prev, sourceSelectionKey: e.target.value }
-                      : null,
-                  )
-                }
-                className="w-full rounded-md border border-slate-300 bg-white px-2 py-1 text-[11px] text-slate-900 focus:border-indigo-500 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-white"
-              >
-                <option value={SALARY_CASH_ID}>{SALARY_CASH_NAME}</option>
-                {state.holdings.map((h) => (
-                  <option key={h.id} value={h.id}>
-                    {h.name} ({CATEGORY_METADATA[h.category].shortLabel})
-                  </option>
-                ))}
-              </select>
-            </div>
-          )}
-
-          {/* 6. Cuenta corriente / remunerada (para Venta, Gasto o Compra única) */}
-          {(editor.kind === 'sell' ||
-            editor.kind === 'expense' ||
-            (editor.kind === 'buy' && editor.frequency === 'once')) && (
-            <div className="space-y-1.5 rounded-lg border border-slate-200/80 bg-white/80 p-2 dark:border-slate-800 dark:bg-slate-900/70">
-              <span className="text-[10px] font-semibold text-slate-500 uppercase dark:text-slate-400">
-                {editor.kind === 'sell'
-                  ? 'Cuenta de efectivo destino'
-                  : 'Cuenta de efectivo origen'}
-              </span>
-              <select
-                value={editor.cashAccount.selectionKey}
-                onChange={(e) =>
-                  setEditor((prev) =>
-                    prev
-                      ? {
-                          ...prev,
-                          cashAccount: {
-                            ...prev.cashAccount,
-                            selectionKey: e.target.value,
-                          },
-                        }
-                      : null,
-                  )
-                }
-                className="w-full rounded-md border border-slate-300 bg-white px-2 py-1 text-[11px] text-slate-900 focus:border-indigo-500 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-white"
-              >
-                <option value={SALARY_CASH_ID}>{SALARY_CASH_NAME}</option>
-                {cashHoldings.map((h) => (
-                  <option key={h.id} value={h.id}>
-                    {h.name} ({CATEGORY_METADATA[h.category].shortLabel})
-                  </option>
-                ))}
-                <option value="__new_rem__">+ Nueva cuenta remunerada</option>
-                <option value="__new_non_rem__">
-                  + Nueva cuenta corriente (0%)
-                </option>
-              </select>
-
-              {(editor.cashAccount.selectionKey === '__new_rem__' ||
-                editor.cashAccount.selectionKey === '__new_non_rem__') && (
-                <div className="flex items-center gap-1.5">
-                  <input
-                    type="text"
-                    placeholder="Nombre de la nueva cuenta"
-                    value={editor.cashAccount.customName}
-                    onChange={(e) =>
-                      setEditor((prev) =>
-                        prev
-                          ? {
-                              ...prev,
-                              cashAccount: {
-                                ...prev.cashAccount,
-                                customName: e.target.value,
-                              },
-                            }
-                          : null,
-                      )
-                    }
-                    className="min-w-0 flex-1 rounded-md border border-slate-300 bg-white px-2 py-1 text-[11px] text-slate-900 focus:border-indigo-500 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-white"
-                  />
-                  {editor.cashAccount.selectionKey === '__new_rem__' && (
-                    <div className="relative w-16 shrink-0">
-                      <input
-                        type="number"
-                        min={0}
-                        max={20}
-                        step={0.1}
-                        value={editor.cashAccount.customReturnText}
-                        aria-label="TAE anual de la cuenta nueva"
-                        onChange={(e) =>
-                          setEditor((prev) =>
-                            prev
-                              ? {
-                                  ...prev,
-                                  cashAccount: {
-                                    ...prev.cashAccount,
-                                    customReturnText: e.target.value,
-                                  },
-                                }
-                              : null,
-                          )
-                        }
-                        className="tabular-nums-pro w-full rounded-md border border-slate-300 bg-white py-1 pr-4 pl-1.5 text-right text-[11px] font-semibold text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
-                      />
-                      <span className="pointer-events-none absolute top-1/2 right-1.5 -translate-y-1/2 text-[10px] text-slate-400">
-                        %
-                      </span>
-                    </div>
-                  )}
-                </div>
-              )}
-            </div>
-          )}
-
-          {/* 7. Importe de Gasto O Líneas Multi-Activo */}
-          {editor.kind === 'expense' ? (
-            <div className="space-y-1">
-              <label
-                htmlFor="op-expense-amount"
-                className="block text-[10px] font-semibold text-slate-500 uppercase dark:text-slate-400"
-              >
-                Importe del gasto (
-                {editor.frequency === 'monthly'
-                  ? '€/mes'
-                  : editor.frequency === 'annual'
-                    ? '€/año'
-                    : '€ único'}
-                )
-              </label>
-              <div className="relative">
-                <input
-                  id="op-expense-amount"
-                  type="text"
-                  inputMode="decimal"
-                  value={editor.expenseAmountText}
-                  onChange={(e) =>
-                    setEditor((prev) =>
-                      prev
-                        ? { ...prev, expenseAmountText: e.target.value }
-                        : null,
-                    )
-                  }
-                  className="tabular-nums-pro w-full rounded-lg border border-slate-300 bg-white py-1.5 pr-7 pl-2.5 text-xs font-bold text-slate-900 focus:border-indigo-500 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-white"
-                />
-                <span className="pointer-events-none absolute top-1/2 right-2.5 -translate-y-1/2 text-xs text-slate-400">
-                  €
-                </span>
-              </div>
-            </div>
-          ) : (
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-[10px] font-semibold text-slate-500 uppercase dark:text-slate-400">
-                  {editor.kind === 'sell'
-                    ? 'Activos a vender (multi-activo)'
-                    : editor.kind === 'transfer'
-                      ? 'Destinos de la transferencia'
-                      : 'Activos a comprar (multi-activo)'}
-                </span>
-                <span className="tabular-nums-pro text-[11px] font-bold text-indigo-600 dark:text-indigo-300">
-                  Total: {formatEur(editorTotalEur, privacyMode)}
-                  {editor.frequency === 'monthly'
-                    ? '/mes'
-                    : editor.frequency === 'annual'
-                      ? '/año'
-                      : ''}
-                </span>
-              </div>
-
-              <div className="space-y-1.5">
-                {editor.lines.map((line) => (
-                  <div
-                    key={line.id}
-                    className="space-y-1.5 rounded-lg border border-slate-200/90 bg-white p-2 dark:border-slate-800 dark:bg-slate-900"
-                  >
-                    <div className="flex items-center gap-1.5">
-                      <select
-                        value={line.selectionKey}
-                        aria-label="Seleccionar activo"
-                        onChange={(e) =>
-                          handleLineUpdate(line.id, {
-                            selectionKey: e.target.value,
-                          })
-                        }
-                        className="min-w-0 flex-1 rounded-md border border-slate-300 bg-white px-2 py-1 text-[11px] text-slate-900 focus:border-indigo-500 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-white"
-                      >
-                        {state.holdings.map((h) => (
-                          <option key={h.id} value={h.id}>
-                            {h.name} ({CATEGORY_METADATA[h.category].shortLabel})
-                          </option>
-                        ))}
-                        {editor.kind === 'transfer' && (
-                          <option value={SALARY_CASH_ID}>
-                            {SALARY_CASH_NAME}
-                          </option>
-                        )}
-                        <option value="__new_asset__">
-                          + Nuevo activo / categoría...
-                        </option>
-                      </select>
-
-                      <div className="relative w-22 shrink-0">
-                        <input
-                          type="text"
-                          inputMode="decimal"
-                          value={line.amountText}
-                          aria-label="Importe en euros"
-                          onChange={(e) =>
-                            handleLineUpdate(line.id, {
-                              amountText: e.target.value,
-                            })
-                          }
-                          className="tabular-nums-pro w-full rounded-md border border-slate-300 bg-white py-1 pr-5 pl-2 text-right text-[11px] font-semibold text-slate-900 focus:border-indigo-500 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-white"
-                        />
-                        <span className="pointer-events-none absolute top-1/2 right-1.5 -translate-y-1/2 text-[10px] text-slate-400">
-                          €
-                        </span>
-                      </div>
-
-                      {editor.lines.length > 1 && (
-                        <button
-                          type="button"
-                          onClick={() => handleRemoveLine(line.id)}
-                          aria-label="Eliminar activo de esta operación"
-                          className="rounded-md p-1 text-slate-400 hover:bg-rose-500/15 hover:text-rose-500"
-                        >
-                          <Trash2 className="h-3 w-3" />
-                        </button>
-                      )}
-                    </div>
-
-                    {line.selectionKey === '__new_asset__' && (
-                      <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-3">
-                        <input
-                          type="text"
-                          placeholder="Nombre (ej. MSCI World)"
-                          value={line.customName}
-                          onChange={(e) =>
-                            handleLineUpdate(line.id, {
-                              customName: e.target.value,
-                            })
-                          }
-                          className="rounded-md border border-slate-300 bg-white px-2 py-1 text-[11px] text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
-                        />
-                        <select
-                          value={line.customCategory}
-                          onChange={(e) =>
-                            handleLineUpdate(line.id, {
-                              customCategory: e.target.value as AssetCategoryId,
-                            })
-                          }
-                          className="rounded-md border border-slate-300 bg-white px-2 py-1 text-[11px] text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
-                        >
-                          {ASSET_CATEGORIES.map((cat) => (
-                            <option key={cat} value={cat}>
-                              {CATEGORY_METADATA[cat].shortLabel}
-                            </option>
-                          ))}
-                        </select>
-                        <div className="relative">
-                          <input
-                            type="text"
-                            inputMode="decimal"
-                            placeholder="Rent. % (auto)"
-                            value={line.customReturnText}
-                            onChange={(e) =>
-                              handleLineUpdate(line.id, {
-                                customReturnText: e.target.value,
-                              })
-                            }
-                            className="tabular-nums-pro w-full rounded-md border border-slate-300 bg-white py-1 pr-5 pl-2 text-right text-[11px] text-slate-900 placeholder:text-slate-400 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
-                          />
-                          <span className="pointer-events-none absolute top-1/2 right-1.5 -translate-y-1/2 text-[10px] text-slate-400">
-                            %
-                          </span>
-                        </div>
-                      </div>
-                    )}
-                  </div>
-                ))}
-              </div>
-
-              <button
-                type="button"
-                onClick={handleAddLine}
-                className="inline-flex items-center gap-1 text-[11px] font-semibold text-indigo-600 hover:text-indigo-500 dark:text-indigo-300"
-              >
-                <Plus className="h-3 w-3" />
-                <span>Añadir otro activo a esta operación</span>
-              </button>
-
-              {isEditorPeriodicBuy && (
-                <p
-                  className={`tabular-nums-pro text-[10px] ${
-                    editorMonthlyBuyEq > cashflowTotals.monthlyInvertibleEur + 0.01
-                      ? 'font-semibold text-rose-600 dark:text-rose-400'
-                      : 'text-slate-500 dark:text-slate-400'
-                  }`}
-                >
-                  Tope invertible actual:{' '}
-                  {formatEur(cashflowTotals.monthlyInvertibleEur, privacyMode)}
-                  /mes · Esta operación:{' '}
-                  {formatEur(editorMonthlyBuyEq, privacyMode)}/mes
-                </p>
-              )}
-            </div>
-          )}
-
-          {/* 8. Ajuste por inflación de la operación */}
-          <label className="flex cursor-pointer items-center gap-2 rounded-lg border border-slate-200/80 bg-white/80 px-2.5 py-1.5 text-[11px] font-medium text-slate-700 select-none dark:border-slate-800 dark:bg-slate-900/70 dark:text-slate-200">
-            <input
-              type="checkbox"
-              checked={editor.adjustForInflation}
-              onChange={(e) =>
-                setEditor((prev) =>
-                  prev
-                    ? { ...prev, adjustForInflation: e.target.checked }
-                    : null,
-                )
-              }
-              className="h-3.5 w-3.5 rounded accent-indigo-600"
-            />
-            <Flame className="h-3.5 w-3.5 shrink-0 text-amber-500" />
-            <span>Ajustar importe con la inflación cada año</span>
-          </label>
-
-          {formError && (
-            <div className="flex items-start gap-1.5 rounded-lg border border-rose-500/40 bg-rose-500/10 px-2.5 py-2 text-[11px] text-rose-700 dark:text-rose-300">
-              <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-              <span>{formError}</span>
-            </div>
-          )}
-
-          <div className="flex items-center justify-end gap-2">
-            <button
-              type="button"
-              onClick={() => {
-                setEditor(null);
-                setFormError(null);
-              }}
-              className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300"
-            >
-              Cancelar
-            </button>
-            <button
-              type="button"
-              onClick={handleSaveEditor}
-              className="inline-flex items-center gap-1 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-500"
-            >
-              <Check className="h-3.5 w-3.5" />
-              <span>Guardar</span>
-            </button>
-          </div>
-        </div>
-      )}
 
       {/* LÍNEA TEMPORAL VERTICAL (GANTT PROPORCIONAL CON CARRILES SIMULTÁNEOS) */}
       {ganttItems.length === 0 ? (
@@ -1365,7 +1448,6 @@ export function OperationsTimelinePanel({
 
               {/* Zona de carriles paralelos */}
               <div className="relative flex-1 overflow-hidden">
-                {/* Guías horizontales suaves */}
                 {axisMarks.map((mark) => (
                   <div
                     key={`grid-${mark.label}`}
@@ -1385,7 +1467,7 @@ export function OperationsTimelinePanel({
                   const widthPct = 100 / item.totalLanesInCluster;
                   const leftPct = item.lane * widthPct;
                   const proportionalPx = isOnce
-                    ? 34
+                    ? 36
                     : Math.max(
                         48,
                         Math.round((item.heightPct / 100) * timelineHeightPx),
@@ -1413,11 +1495,7 @@ export function OperationsTimelinePanel({
                     <button
                       key={op.id}
                       type="button"
-                      onClick={() =>
-                        setExpandedOpId((prev) =>
-                          prev === op.id ? null : op.id,
-                        )
-                      }
+                      onClick={() => handleSelectGanttBlock(op.id)}
                       style={{
                         top: `${topPx}px`,
                         height: isOnce ? 'auto' : `${proportionalPx}px`,
@@ -1425,7 +1503,7 @@ export function OperationsTimelinePanel({
                         width: `calc(${widthPct}% - 4px)`,
                         ...saleCustomStyle,
                       }}
-                      title={`${op.name} (${formatDateShort(item.resolved.startDate)}${
+                      title={`Ir a ${op.name} (${formatDateShort(item.resolved.startDate)}${
                         isOnce
                           ? ''
                           : ` → ${formatDateShort(item.resolved.endDate)}`
@@ -1505,7 +1583,7 @@ export function OperationsTimelinePanel({
             </div>
           </div>
 
-          {/* Desglose compacto con acciones (editar/borrar) y métricas detalladas de Venta */}
+          {/* Desglose compacto con acciones (editar/borrar) y destino del scroll al clicar en Gantt */}
           <div className="divide-y divide-slate-100 rounded-xl border border-slate-200/80 dark:divide-slate-800/70 dark:border-slate-800">
             {ganttItems.map((item) => {
               const op = item.operation;
@@ -1517,9 +1595,12 @@ export function OperationsTimelinePanel({
               return (
                 <div
                   key={`row-${op.id}`}
-                  className={`space-y-1.5 px-3 py-2.5 text-xs transition-colors ${
+                  ref={(el) => {
+                    detailRowRefs.current[op.id] = el;
+                  }}
+                  className={`space-y-1.5 px-3 py-2.5 text-xs transition-all ${
                     isHighlighted
-                      ? 'bg-indigo-500/8'
+                      ? 'bg-indigo-500/12 ring-1 ring-inset ring-indigo-500/40'
                       : 'hover:bg-slate-50/80 dark:hover:bg-slate-800/35'
                   }`}
                 >
@@ -1589,7 +1670,7 @@ export function OperationsTimelinePanel({
                     </div>
                   </div>
 
-                  {/* Métricas de Venta con degradado RGB continuo (<3% verde -> 4% ámbar -> >5% rojo) */}
+                  {/* Métricas de Venta con degradado RGB continuo */}
                   {op.kind === 'sell' && saleMetric && (
                     <div
                       style={{
@@ -1609,8 +1690,9 @@ export function OperationsTimelinePanel({
                           style={{ color: saleMetric.rateStyle.rgbColor }}
                           className="tabular-nums-pro font-extrabold"
                         >
-                          Retirada: {formatPercent(saleMetric.annualPortfolioPct, 2)}
-                          /año del patrimonio · {saleMetric.rateStyle.label}
+                          Retirada:{' '}
+                          {formatPercent(saleMetric.annualPortfolioPct, 2)}/año
+                          del patrimonio · {saleMetric.rateStyle.label}
                         </span>
                         <span className="tabular-nums-pro text-slate-600 dark:text-slate-300">
                           {formatEur(saleMetric.monthlyAmountEur, privacyMode)}
@@ -1662,6 +1744,8 @@ export function OperationsTimelinePanel({
           </div>
         </div>
       )}
+
+      {editorModal}
     </section>
   );
 }
