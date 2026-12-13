@@ -5,6 +5,8 @@ import {
   useEffect,
   useMemo,
   useReducer,
+  useRef,
+  useState,
   type ReactNode,
 } from 'react';
 import {
@@ -76,6 +78,15 @@ import {
   type PortfolioRepository,
 } from '../infrastructure/storage/portfolioRepository';
 import {
+  buildDuplicateName,
+  clonePortfolioState,
+  defaultSavedPortfoliosRepository,
+  generateSavedPortfolioId,
+  type SavedLocalPortfolio,
+  type SavedPortfoliosRepository,
+  type SavedPortfoliosStore,
+} from '../infrastructure/storage/savedPortfoliosRepository';
+import {
   portfolioReducer,
   type NewHoldingInput,
   type UpdateHoldingInput,
@@ -90,6 +101,9 @@ export interface PortfolioContextValue {
   readonly platformExposures: readonly PlatformExposure[];
   readonly emergencyFundStatus: EmergencyFundStatus;
   readonly totalAlertsCount: number;
+  readonly savedPortfolios: readonly SavedLocalPortfolio[];
+  readonly activeSavedPortfolioId: string | null;
+  readonly activeSavedPortfolio: SavedLocalPortfolio | null;
   readonly addHolding: (input: NewHoldingInput) => void;
   readonly updateHolding: (id: string, patch: UpdateHoldingInput) => void;
   readonly updateHoldingAmount: (id: string, amountEur: number) => void;
@@ -133,6 +147,22 @@ export interface PortfolioContextValue {
   readonly toggleHideEmptyCategories: () => void;
   readonly toggleTheme: () => void;
   readonly setTheme: (theme: UiPreferences['theme']) => void;
+  readonly saveCurrentPortfolioLocally: (input: {
+    readonly name: string;
+    readonly autoSave: boolean;
+  }) => SavedLocalPortfolio;
+  readonly loadSavedPortfolio: (profileId: string) => SavedLocalPortfolio | null;
+  readonly updateSavedPortfolioMeta: (
+    profileId: string,
+    patch: { readonly name?: string; readonly autoSave?: boolean },
+  ) => SavedLocalPortfolio | null;
+  readonly overwriteSavedPortfolioWithCurrent: (
+    profileId: string,
+  ) => SavedLocalPortfolio | null;
+  readonly duplicateSavedPortfolio: (
+    profileId: string,
+  ) => SavedLocalPortfolio | null;
+  readonly deleteSavedPortfolio: (profileId: string) => void;
   readonly exportPortfolioJson: () => void;
   readonly exportHoldingsCsv: () => void;
   readonly importPortfolioJson: (jsonText: string) => BackupParseResult;
@@ -145,10 +175,21 @@ const PortfolioContext = createContext<PortfolioContextValue | null>(null);
 interface PortfolioProviderProps {
   readonly children: ReactNode;
   readonly repository?: PortfolioRepository;
+  readonly savedRepository?: SavedPortfoliosRepository;
 }
 
 function buildExportDateStamp(): string {
   return new Date().toISOString().slice(0, 10);
+}
+
+function slugifyExportName(name: string): string {
+  return name
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 32);
 }
 
 function offsetDateKeyFromToday(daysAgo: number): string {
@@ -493,7 +534,6 @@ function buildMasterStrategyPlan(
       };
 
   const operations: FutureOperation[] = [
-    // ETAPA 1: Acumulación (Hoy -> +20a fecha fija) · 80% ACWI / 18% Nasdaq / 2% BTC
     {
       id: 'master-op-stage1',
       name: 'Etapa 1 · Acumulación (80/18/2)',
@@ -509,8 +549,6 @@ function buildMasterStrategyPlan(
       ],
       notes: '80% MSCI ACWI IMI · 18% Nasdaq 100 · 2% Bitcoin (Oro 0% en Etapa 1)',
     },
-
-    // ETAPA 2: Dinero nuevo defensivo (+20a -> +30a fecha fija) · 50% RF / 40% Oro / 10% ACWI
     {
       id: 'master-op-stage2',
       name: 'Etapa 2 · Transición (50/40/10)',
@@ -526,8 +564,6 @@ function buildMasterStrategyPlan(
       ],
       notes: '50% Renta Fija Corto Plazo · 40% Oro Físico · 10% RV Global (sin BTC)',
     },
-
-    // ETAPA 2 (Traspaso automático: 0 € en España, tributable fuera de España)
     {
       id: 'master-op-traspaso-ndq',
       name: 'Traspaso Nasdaq → ACWI',
@@ -552,8 +588,6 @@ function buildMasterStrategyPlan(
       ],
       notes: 'Reducción programada de volatilidad tecnológica (traspaso exento entre fondos en España)',
     },
-
-    // ETAPA 2 (Traspaso automático: construir cubo defensivo ACWI -> Vanguard RF en Año 25)
     {
       id: 'master-op-traspaso-rf',
       name: 'Escudo RF (ACWI → Bonos)',
@@ -578,8 +612,6 @@ function buildMasterStrategyPlan(
       ],
       notes: 'Construcción del cubo de 3–5 años de gastos en Renta Fija Corto Plazo',
     },
-
-    // ETAPA 3: Jubilación y retirada proporcional NETA (+30a -> ∞ hasta próxima operación)
     {
       id: 'master-op-stage3',
       name: 'Etapa 3 · Jubilación (Retirada)',
@@ -634,6 +666,7 @@ function buildMasterStrategyPlan(
 export function PortfolioProvider({
   children,
   repository = defaultPortfolioRepository,
+  savedRepository = defaultSavedPortfoliosRepository,
 }: PortfolioProviderProps) {
   const [state, dispatch] = useReducer(
     portfolioReducer,
@@ -641,10 +674,51 @@ export function PortfolioProvider({
     () => repository.load() ?? createEmptyPortfolioState(),
   );
 
-  // Persistencia automática en localStorage ante cualquier cambio
+  const [savedStore, setSavedStore] = useState<SavedPortfoliosStore>(() =>
+    savedRepository.load(),
+  );
+
+  // Refs para evitar sobrescrituras al montar, cambiar de perfil, importar o cargar demo
+  const lastSyncedStateRef = useRef<PortfolioState>(state);
+  const skipNextAutoSaveRef = useRef(false);
+
+  // Persistencia automática de la cartera activa en localStorage
   useEffect(() => {
     repository.save(state);
   }, [repository, state]);
+
+  // Persistencia automática de la librería de carteras guardadas en localStorage
+  useEffect(() => {
+    savedRepository.save(savedStore);
+  }, [savedRepository, savedStore]);
+
+  // Autoguardado seguro sobre el perfil guardado activo (solo si tiene autoSave === true)
+  useEffect(() => {
+    if (lastSyncedStateRef.current === state) return;
+    lastSyncedStateRef.current = state;
+
+    if (skipNextAutoSaveRef.current) {
+      skipNextAutoSaveRef.current = false;
+      return;
+    }
+
+    setSavedStore((prev) => {
+      if (!prev.activeProfileId) return prev;
+      const idx = prev.profiles.findIndex((p) => p.id === prev.activeProfileId);
+      if (idx < 0) return prev;
+      const current = prev.profiles[idx];
+      if (!current.autoSave) return prev;
+
+      const updated: SavedLocalPortfolio = {
+        ...current,
+        updatedAt: new Date().toISOString(),
+        state: clonePortfolioState(state),
+      };
+      const nextProfiles = [...prev.profiles];
+      nextProfiles[idx] = updated;
+      return { ...prev, profiles: nextProfiles };
+    });
+  }, [state]);
 
   // Sincronización automática del modo oscuro/claro en <html>
   useEffect(() => {
@@ -663,7 +737,6 @@ export function PortfolioProvider({
     [checkpoints],
   );
 
-  // Si aún no hay plan guardado y ya hay activos en cartera, arranca con el Plan Maestro
   const simulationPlan = useMemo<SimulationPlan>(() => {
     if (state.simulationPlan) return state.simulationPlan;
     if (state.holdings.length > 0) {
@@ -671,6 +744,14 @@ export function PortfolioProvider({
     }
     return DEFAULT_SIMULATION_PLAN;
   }, [state.holdings, state.simulationPlan]);
+
+  const activeSavedPortfolio = useMemo<SavedLocalPortfolio | null>(() => {
+    if (!savedStore.activeProfileId) return null;
+    return (
+      savedStore.profiles.find((p) => p.id === savedStore.activeProfileId) ??
+      null
+    );
+  }, [savedStore]);
 
   const summary = useMemo(
     () => calculatePortfolioSummary(state.holdings),
@@ -911,28 +992,196 @@ export function PortfolioProvider({
     dispatch({ type: 'SET_THEME', payload: theme });
   }, []);
 
+  // =========================================================================
+  // GESTIÓN DE CARTERAS GUARDADAS EN LOCAL (con autoguardado y duplicado)
+  // =========================================================================
+
+  const saveCurrentPortfolioLocally = useCallback(
+    (input: {
+      readonly name: string;
+      readonly autoSave: boolean;
+    }): SavedLocalPortfolio => {
+      const nowIso = new Date().toISOString();
+      const snapshotState = clonePortfolioState({
+        ...state,
+        simulationPlan,
+      });
+      const created: SavedLocalPortfolio = {
+        id: generateSavedPortfolioId(),
+        name: input.name.trim().slice(0, 60) || 'Mi cartera',
+        autoSave: Boolean(input.autoSave),
+        createdAt: nowIso,
+        updatedAt: nowIso,
+        state: snapshotState,
+      };
+
+      setSavedStore((prev) => ({
+        activeProfileId: created.id,
+        profiles: [created, ...prev.profiles],
+      }));
+      return created;
+    },
+    [simulationPlan, state],
+  );
+
+  const loadSavedPortfolio = useCallback(
+    (profileId: string): SavedLocalPortfolio | null => {
+      const found = savedStore.profiles.find((p) => p.id === profileId);
+      if (!found) return null;
+
+      skipNextAutoSaveRef.current = true;
+      setSavedStore((prev) => ({
+        ...prev,
+        activeProfileId: found.id,
+      }));
+      dispatch({
+        type: 'REPLACE_STATE',
+        payload: {
+          ...clonePortfolioState(found.state),
+          uiPreferences: state.uiPreferences,
+        },
+      });
+      return found;
+    },
+    [savedStore.profiles, state.uiPreferences],
+  );
+
+  const updateSavedPortfolioMeta = useCallback(
+    (
+      profileId: string,
+      patch: { readonly name?: string; readonly autoSave?: boolean },
+    ): SavedLocalPortfolio | null => {
+      const existing = savedStore.profiles.find((p) => p.id === profileId);
+      if (!existing) return null;
+
+      const nextName =
+        patch.name !== undefined && patch.name.trim()
+          ? patch.name.trim().slice(0, 60)
+          : existing.name;
+      const nextAutoSave =
+        patch.autoSave !== undefined ? Boolean(patch.autoSave) : existing.autoSave;
+
+      const isActiveEnablingAutoSave =
+        savedStore.activeProfileId === profileId &&
+        nextAutoSave &&
+        !existing.autoSave;
+
+      const updated: SavedLocalPortfolio = {
+        ...existing,
+        name: nextName,
+        autoSave: nextAutoSave,
+        ...(isActiveEnablingAutoSave
+          ? {
+              updatedAt: new Date().toISOString(),
+              state: clonePortfolioState({ ...state, simulationPlan }),
+            }
+          : {}),
+      };
+
+      setSavedStore((prev) => ({
+        ...prev,
+        profiles: prev.profiles.map((p) => (p.id === profileId ? updated : p)),
+      }));
+      return updated;
+    },
+    [savedStore.activeProfileId, savedStore.profiles, simulationPlan, state],
+  );
+
+  const overwriteSavedPortfolioWithCurrent = useCallback(
+    (profileId: string): SavedLocalPortfolio | null => {
+      const existing = savedStore.profiles.find((p) => p.id === profileId);
+      if (!existing) return null;
+
+      const updated: SavedLocalPortfolio = {
+        ...existing,
+        updatedAt: new Date().toISOString(),
+        state: clonePortfolioState({ ...state, simulationPlan }),
+      };
+
+      setSavedStore((prev) => ({
+        ...prev,
+        profiles: prev.profiles.map((p) => (p.id === profileId ? updated : p)),
+      }));
+      return updated;
+    },
+    [savedStore.profiles, simulationPlan, state],
+  );
+
+  const duplicateSavedPortfolio = useCallback(
+    (profileId: string): SavedLocalPortfolio | null => {
+      const source = savedStore.profiles.find((p) => p.id === profileId);
+      if (!source) return null;
+
+      const nowIso = new Date().toISOString();
+      const copyName = buildDuplicateName(
+        source.name,
+        savedStore.profiles.map((p) => p.name),
+      );
+      // Los duplicados nacen con autoguardado desactivado para experimentar con seguridad
+      const copy: SavedLocalPortfolio = {
+        id: generateSavedPortfolioId(),
+        name: copyName,
+        autoSave: false,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+        state: clonePortfolioState(source.state),
+      };
+
+      setSavedStore((prev) => {
+        const idx = prev.profiles.findIndex((p) => p.id === profileId);
+        if (idx < 0) return prev;
+        const nextProfiles = [...prev.profiles];
+        nextProfiles.splice(idx + 1, 0, copy);
+        return { ...prev, profiles: nextProfiles };
+      });
+      return copy;
+    },
+    [savedStore.profiles],
+  );
+
+  const deleteSavedPortfolio = useCallback((profileId: string) => {
+    setSavedStore((prev) => ({
+      activeProfileId:
+        prev.activeProfileId === profileId ? null : prev.activeProfileId,
+      profiles: prev.profiles.filter((p) => p.id !== profileId),
+    }));
+  }, []);
+
+  // =========================================================================
+  // EXPORTACIÓN / IMPORTACIÓN / DEMO / RESET
+  // =========================================================================
+
   const exportPortfolioJson = useCallback(() => {
-    const content = serializePortfolioToJson(state);
+    const content = serializePortfolioToJson({ ...state, simulationPlan });
+    const slug = activeSavedPortfolio
+      ? `-${slugifyExportName(activeSavedPortfolio.name)}`
+      : '';
     triggerFileDownload(
       content,
-      `patrimonio-backup-${buildExportDateStamp()}.json`,
+      `patrimonio-backup${slug}-${buildExportDateStamp()}.json`,
       'application/json;charset=utf-8',
     );
-  }, [state]);
+  }, [activeSavedPortfolio, simulationPlan, state]);
 
   const exportHoldingsCsv = useCallback(() => {
     const content = serializeHoldingsToCsv(state.holdings);
+    const slug = activeSavedPortfolio
+      ? `-${slugifyExportName(activeSavedPortfolio.name)}`
+      : '';
     triggerFileDownload(
       content,
-      `patrimonio-cartera-${buildExportDateStamp()}.csv`,
+      `patrimonio-cartera${slug}-${buildExportDateStamp()}.csv`,
       'text/csv;charset=utf-8',
     );
-  }, [state.holdings]);
+  }, [activeSavedPortfolio, state.holdings]);
 
   const importPortfolioJson = useCallback(
     (jsonText: string): BackupParseResult => {
       const result = parsePortfolioFromJson(jsonText);
       if (result.ok) {
+        // Desvincula cualquier perfil guardado activo para no sobrescribirlo al importar otro JSON
+        skipNextAutoSaveRef.current = true;
+        setSavedStore((prev) => ({ ...prev, activeProfileId: null }));
         dispatch({ type: 'REPLACE_STATE', payload: result.state });
       }
       return result;
@@ -942,6 +1191,8 @@ export function PortfolioProvider({
 
   const loadDemoPortfolio = useCallback(() => {
     const demo = createDemoPortfolioState();
+    skipNextAutoSaveRef.current = true;
+    setSavedStore((prev) => ({ ...prev, activeProfileId: null }));
     dispatch({
       type: 'REPLACE_STATE',
       payload: {
@@ -955,6 +1206,8 @@ export function PortfolioProvider({
 
   const resetPortfolio = useCallback(() => {
     const empty = createEmptyPortfolioState();
+    skipNextAutoSaveRef.current = true;
+    setSavedStore((prev) => ({ ...prev, activeProfileId: null }));
     dispatch({
       type: 'REPLACE_STATE',
       payload: {
@@ -976,6 +1229,9 @@ export function PortfolioProvider({
       platformExposures,
       emergencyFundStatus,
       totalAlertsCount,
+      savedPortfolios: savedStore.profiles,
+      activeSavedPortfolioId: savedStore.activeProfileId,
+      activeSavedPortfolio,
       addHolding,
       updateHolding,
       updateHoldingAmount,
@@ -998,6 +1254,12 @@ export function PortfolioProvider({
       toggleHideEmptyCategories,
       toggleTheme,
       setTheme,
+      saveCurrentPortfolioLocally,
+      loadSavedPortfolio,
+      updateSavedPortfolioMeta,
+      overwriteSavedPortfolioWithCurrent,
+      duplicateSavedPortfolio,
+      deleteSavedPortfolio,
       exportPortfolioJson,
       exportHoldingsCsv,
       importPortfolioJson,
@@ -1013,6 +1275,9 @@ export function PortfolioProvider({
       platformExposures,
       emergencyFundStatus,
       totalAlertsCount,
+      savedStore.profiles,
+      savedStore.activeProfileId,
+      activeSavedPortfolio,
       addHolding,
       updateHolding,
       updateHoldingAmount,
@@ -1035,6 +1300,12 @@ export function PortfolioProvider({
       toggleHideEmptyCategories,
       toggleTheme,
       setTheme,
+      saveCurrentPortfolioLocally,
+      loadSavedPortfolio,
+      updateSavedPortfolioMeta,
+      overwriteSavedPortfolioWithCurrent,
+      duplicateSavedPortfolio,
+      deleteSavedPortfolio,
       exportPortfolioJson,
       exportHoldingsCsv,
       importPortfolioJson,

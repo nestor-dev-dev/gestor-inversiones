@@ -6,9 +6,12 @@ import {
   Eye,
   EyeOff,
   FileSpreadsheet,
+  FolderOpen,
   Moon,
   PieChart,
   Plus,
+  RefreshCw,
+  Save,
   Scale,
   SlidersHorizontal,
   Sparkles,
@@ -18,6 +21,10 @@ import {
   Wallet,
 } from 'lucide-react';
 import { usePortfolio } from '../../../application/PortfolioContext';
+import {
+  LocalPortfoliosModal,
+  type LocalPortfoliosModalTab,
+} from './LocalPortfoliosModal';
 
 export type HudSection =
   | 'overview'
@@ -75,6 +82,8 @@ export function TopNavbar({
   const {
     state,
     totalAlertsCount,
+    savedPortfolios,
+    activeSavedPortfolio,
     togglePrivacyMode,
     toggleTheme,
     exportPortfolioJson,
@@ -85,6 +94,8 @@ export function TopNavbar({
   } = usePortfolio();
 
   const [menuOpen, setMenuOpen] = useState(false);
+  const [localModalTab, setLocalModalTab] =
+    useState<LocalPortfoliosModalTab | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -100,6 +111,11 @@ export function TopNavbar({
     document.addEventListener('mousedown', handleOutsideClick);
     return () => document.removeEventListener('mousedown', handleOutsideClick);
   }, []);
+
+  const handleOpenLocalModal = (tab: LocalPortfoliosModalTab) => {
+    setMenuOpen(false);
+    setLocalModalTab(tab);
+  };
 
   const handleImportFile = async (event: ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
@@ -133,7 +149,7 @@ export function TopNavbar({
   const handleReset = () => {
     setMenuOpen(false);
     const confirmed = window.confirm(
-      '¿Seguro que quieres vaciar toda la cartera? Te recomendamos exportar un JSON antes.',
+      '¿Seguro que quieres vaciar toda la cartera? Te recomendamos guardarla en local o exportar un JSON antes.',
     );
     if (!confirmed) return;
     resetPortfolio();
@@ -141,195 +157,259 @@ export function TopNavbar({
   };
 
   return (
-    <header
-      className={`${
-        sticky ? 'sticky top-0' : 'relative'
-      } z-40 border-b border-slate-200/80 bg-white/90 backdrop-blur-md dark:border-slate-800/80 dark:bg-slate-950/90`}
-    >
-      <div className="mx-auto flex max-w-[1600px] flex-wrap items-center justify-between gap-2 px-3 py-2 sm:gap-3 sm:px-6 sm:py-2.5">
-        {/* Marca + Logo */}
-        <div className="flex min-w-0 items-center gap-2.5">
-          <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-indigo-500 to-cyan-500 text-white shadow-lg shadow-indigo-500/20 sm:h-9 sm:w-9">
-            <PieChart className="h-4 w-4 sm:h-5 sm:w-5" />
+    <>
+      <header
+        className={`${
+          sticky ? 'sticky top-0' : 'relative'
+        } z-40 border-b border-slate-200/80 bg-white/90 backdrop-blur-md dark:border-slate-800/80 dark:bg-slate-950/90`}
+      >
+        <div className="mx-auto flex max-w-[1600px] flex-wrap items-center justify-between gap-2 px-3 py-2 sm:gap-3 sm:px-6 sm:py-2.5">
+          {/* Marca + Logo */}
+          <div className="flex min-w-0 items-center gap-2.5">
+            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-indigo-500 to-cyan-500 text-white shadow-lg shadow-indigo-500/20 sm:h-9 sm:w-9">
+              <PieChart className="h-4 w-4 sm:h-5 sm:w-5" />
+            </div>
+            <h1 className="truncate text-sm font-bold tracking-tight text-slate-900 sm:text-base dark:text-white">
+              Patrimonio<span className="text-indigo-500">Pro</span>
+            </h1>
           </div>
-          <h1 className="truncate text-sm font-bold tracking-tight text-slate-900 sm:text-base dark:text-white">
-            Patrimonio<span className="text-indigo-500">Pro</span>
-          </h1>
-        </div>
 
-        {/* Navegación principal: en móvil 5 botones táctiles con icono grande (sin scroll) */}
-        <nav
-          aria-label="Secciones principales"
-          className="order-3 grid w-full grid-cols-5 gap-1.5 rounded-xl border border-slate-200 bg-slate-100/80 p-1 sm:flex sm:w-full sm:items-center sm:gap-1 lg:order-2 lg:w-auto dark:border-slate-800 dark:bg-slate-900/80"
-        >
-          {NAV_ITEMS.map((item) => {
-            const Icon = item.icon;
-            const active = activeSection === item.id;
-            const showAlertBadge =
-              item.id === 'platforms' && totalAlertsCount > 0;
+          {/* Navegación principal: en móvil 5 botones táctiles con icono grande (sin scroll) */}
+          <nav
+            aria-label="Secciones principales"
+            className="order-3 grid w-full grid-cols-5 gap-1.5 rounded-xl border border-slate-200 bg-slate-100/80 p-1 sm:flex sm:w-full sm:items-center sm:gap-1 lg:order-2 lg:w-auto dark:border-slate-800 dark:bg-slate-900/80"
+          >
+            {NAV_ITEMS.map((item) => {
+              const Icon = item.icon;
+              const active = activeSection === item.id;
+              const showAlertBadge =
+                item.id === 'platforms' && totalAlertsCount > 0;
 
-            return (
-              <button
-                key={item.id}
-                type="button"
-                title={item.label}
-                aria-label={item.label}
-                aria-current={active ? 'page' : undefined}
-                onClick={() => onSelectSection(item.id)}
-                className={`relative flex items-center justify-center gap-1.5 rounded-lg border py-2 text-xs font-medium whitespace-nowrap transition-all active:scale-[0.96] sm:flex-1 sm:border-transparent sm:px-2.5 sm:py-1.5 lg:flex-initial xl:px-3 xl:text-sm ${
-                  active
-                    ? 'border-indigo-500/50 bg-white text-indigo-600 shadow-sm ring-1 ring-indigo-500/25 sm:ring-0 dark:border-indigo-400/50 dark:bg-slate-800 dark:text-indigo-300'
-                    : 'border-slate-200/80 bg-white/60 text-slate-600 hover:bg-white hover:text-slate-900 sm:bg-transparent dark:border-slate-800 dark:bg-slate-950/60 dark:text-slate-400 dark:hover:bg-slate-800/60 dark:hover:text-slate-100 sm:dark:bg-transparent'
-                }`}
-              >
-                <Icon className="h-5 w-5 shrink-0 sm:h-4 sm:w-4" />
-                <span className="hidden sm:inline xl:hidden">
-                  {item.compactLabel}
-                </span>
-                <span className="hidden xl:inline">{item.label}</span>
-                {showAlertBadge && (
-                  <span className="absolute top-1 right-1 inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-amber-500/25 px-1 text-[10px] font-semibold text-amber-600 sm:static sm:ml-0.5 dark:text-amber-400">
-                    {totalAlertsCount}
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  title={item.label}
+                  aria-label={item.label}
+                  aria-current={active ? 'page' : undefined}
+                  onClick={() => onSelectSection(item.id)}
+                  className={`relative flex items-center justify-center gap-1.5 rounded-lg border py-2 text-xs font-medium whitespace-nowrap transition-all active:scale-[0.96] sm:flex-1 sm:border-transparent sm:px-2.5 sm:py-1.5 lg:flex-initial xl:px-3 xl:text-sm ${
+                    active
+                      ? 'border-indigo-500/50 bg-white text-indigo-600 shadow-sm ring-1 ring-indigo-500/25 sm:ring-0 dark:border-indigo-400/50 dark:bg-slate-800 dark:text-indigo-300'
+                      : 'border-slate-200/80 bg-white/60 text-slate-600 hover:bg-white hover:text-slate-900 sm:bg-transparent dark:border-slate-800 dark:bg-slate-950/60 dark:text-slate-400 dark:hover:bg-slate-800/60 dark:hover:text-slate-100 sm:dark:bg-transparent'
+                  }`}
+                >
+                  <Icon className="h-5 w-5 shrink-0 sm:h-4 sm:w-4" />
+                  <span className="hidden sm:inline xl:hidden">
+                    {item.compactLabel}
                   </span>
-                )}
-              </button>
-            );
-          })}
-        </nav>
+                  <span className="hidden xl:inline">{item.label}</span>
+                  {showAlertBadge && (
+                    <span className="absolute top-1 right-1 inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-amber-500/25 px-1 text-[10px] font-semibold text-amber-600 sm:static sm:ml-0.5 dark:text-amber-400">
+                      {totalAlertsCount}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </nav>
 
-        {/* Acciones rápidas */}
-        <div className="order-2 flex shrink-0 items-center gap-1.5 sm:gap-2 lg:order-3">
-          {/* Modo Privacidad */}
-          <button
-            type="button"
-            onClick={togglePrivacyMode}
-            title={
-              isPrivate
-                ? 'Mostrar importes'
-                : 'Modo privacidad (ocultar euros)'
-            }
-            className={`inline-flex items-center gap-1.5 rounded-lg border px-2 py-1.5 text-xs font-medium transition-colors sm:px-2.5 sm:py-2 ${
-              isPrivate
-                ? 'border-indigo-500/50 bg-indigo-500/15 text-indigo-600 dark:text-indigo-300'
-                : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800'
-            }`}
-          >
-            {isPrivate ? (
-              <EyeOff className="h-4 w-4" />
-            ) : (
-              <Eye className="h-4 w-4" />
-            )}
-            <span className="hidden 2xl:inline">
-              {isPrivate ? 'Oculto' : 'Privacidad'}
-            </span>
-          </button>
-
-          {/* Toggle Oscuro / Claro */}
-          <button
-            type="button"
-            onClick={toggleTheme}
-            title={isDark ? 'Cambiar a modo claro' : 'Cambiar a modo oscuro'}
-            className="inline-flex items-center justify-center rounded-lg border border-slate-200 bg-white p-1.5 text-slate-600 transition-colors hover:bg-slate-50 sm:p-2 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800"
-          >
-            {isDark ? (
-              <Sun className="h-4 w-4" />
-            ) : (
-              <Moon className="h-4 w-4" />
-            )}
-          </button>
-
-          {/* Menú de Datos / Backup: ancho completo con margen en móvil, alineado a la derecha en sm+ */}
-          <div className="z-50 sm:relative" ref={menuRef}>
+          {/* Acciones rápidas */}
+          <div className="order-2 flex shrink-0 items-center gap-1.5 sm:gap-2 lg:order-3">
+            {/* Modo Privacidad */}
             <button
               type="button"
-              onClick={() => setMenuOpen((prev) => !prev)}
-              aria-label="Opciones de copia de seguridad y datos"
-              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 sm:gap-1.5 sm:px-2.5 sm:py-2 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+              onClick={togglePrivacyMode}
+              title={
+                isPrivate
+                  ? 'Mostrar importes'
+                  : 'Modo privacidad (ocultar euros)'
+              }
+              className={`inline-flex items-center gap-1.5 rounded-lg border px-2 py-1.5 text-xs font-medium transition-colors sm:px-2.5 sm:py-2 ${
+                isPrivate
+                  ? 'border-indigo-500/50 bg-indigo-500/15 text-indigo-600 dark:text-indigo-300'
+                  : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800'
+              }`}
             >
-              <Download className="h-4 w-4" />
-              <span className="hidden sm:inline">Datos</span>
-              <ChevronDown className="h-3.5 w-3.5 opacity-70" />
+              {isPrivate ? (
+                <EyeOff className="h-4 w-4" />
+              ) : (
+                <Eye className="h-4 w-4" />
+              )}
+              <span className="hidden 2xl:inline">
+                {isPrivate ? 'Oculto' : 'Privacidad'}
+              </span>
             </button>
 
-            {menuOpen && (
-              <div className="absolute inset-x-3 z-50 mt-2 rounded-xl border border-slate-200 bg-white p-1.5 shadow-2xl sm:inset-x-auto sm:right-0 sm:w-60 dark:border-slate-700 dark:bg-slate-900">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setMenuOpen(false);
-                    exportPortfolioJson();
-                    onNotify('Copia de seguridad JSON descargada.', 'success');
-                  }}
-                  className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-medium text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"
-                >
-                  <Download className="h-4 w-4 text-indigo-400" />
-                  Exportar Backup (.json)
-                </button>
+            {/* Toggle Oscuro / Claro */}
+            <button
+              type="button"
+              onClick={toggleTheme}
+              title={isDark ? 'Cambiar a modo claro' : 'Cambiar a modo oscuro'}
+              className="inline-flex items-center justify-center rounded-lg border border-slate-200 bg-white p-1.5 text-slate-600 transition-colors hover:bg-slate-50 sm:p-2 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800"
+            >
+              {isDark ? (
+                <Sun className="h-4 w-4" />
+              ) : (
+                <Moon className="h-4 w-4" />
+              )}
+            </button>
 
-                <button
-                  type="button"
-                  onClick={() => {
-                    setMenuOpen(false);
-                    exportHoldingsCsv();
-                    onNotify('Cartera exportada a CSV para Excel.', 'success');
-                  }}
-                  className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-medium text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"
-                >
-                  <FileSpreadsheet className="h-4 w-4 text-emerald-400" />
-                  Exportar Tabla (.csv)
-                </button>
+            {/* Menú de Datos / Guardados en local / Backup */}
+            <div className="z-50 sm:relative" ref={menuRef}>
+              <button
+                type="button"
+                onClick={() => setMenuOpen((prev) => !prev)}
+                aria-label="Opciones de guardado local y copia de seguridad"
+                className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 sm:gap-1.5 sm:px-2.5 sm:py-2 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+              >
+                <Download className="h-4 w-4" />
+                <span className="hidden sm:inline">Datos</span>
+                {activeSavedPortfolio && (
+                  <span
+                    title={`Cartera local activa: ${activeSavedPortfolio.name}`}
+                    className={`h-2 w-2 rounded-full ${
+                      activeSavedPortfolio.autoSave
+                        ? 'bg-emerald-500'
+                        : 'bg-indigo-500'
+                    }`}
+                  />
+                )}
+                <ChevronDown className="h-3.5 w-3.5 opacity-70" />
+              </button>
 
-                <button
-                  type="button"
-                  onClick={() => fileInputRef.current?.click()}
-                  className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-medium text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"
-                >
-                  <Upload className="h-4 w-4 text-cyan-400" />
-                  Importar Backup (.json)
-                </button>
+              {menuOpen && (
+                <div className="absolute inset-x-3 z-50 mt-2 rounded-xl border border-slate-200 bg-white p-1.5 shadow-2xl sm:inset-x-auto sm:right-0 sm:w-64 dark:border-slate-700 dark:bg-slate-900">
+                  {/* Indicador de perfil local activo */}
+                  {activeSavedPortfolio && (
+                    <div className="mb-1.5 flex items-center justify-between gap-2 rounded-lg border border-indigo-500/25 bg-indigo-500/10 px-2.5 py-1.5 text-[11px]">
+                      <div className="min-w-0">
+                        <p className="truncate font-semibold text-indigo-700 dark:text-indigo-200">
+                          {activeSavedPortfolio.name}
+                        </p>
+                        <p className="text-[10px] text-indigo-600/80 dark:text-indigo-300/80">
+                          {activeSavedPortfolio.autoSave
+                            ? 'Autoguardado activo'
+                            : 'Perfil local cargado'}
+                        </p>
+                      </div>
+                      {activeSavedPortfolio.autoSave && (
+                        <RefreshCw className="h-3.5 w-3.5 shrink-0 text-emerald-500" />
+                      )}
+                    </div>
+                  )}
 
-                <div className="my-1.5 border-t border-slate-200 dark:border-slate-800" />
+                  {/* Guardado local en navegador */}
+                  <button
+                    type="button"
+                    onClick={() => handleOpenLocalModal('save')}
+                    className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-semibold text-slate-800 hover:bg-slate-100 dark:text-slate-100 dark:hover:bg-slate-800"
+                  >
+                    <Save className="h-4 w-4 text-indigo-500 dark:text-indigo-400" />
+                    <span>Guardar en local</span>
+                  </button>
 
-                <button
-                  type="button"
-                  onClick={handleLoadDemo}
-                  className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-medium text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"
-                >
-                  <Sparkles className="h-4 w-4 text-amber-400" />
-                  Cargar plantilla demo
-                </button>
+                  <button
+                    type="button"
+                    onClick={() => handleOpenLocalModal('list')}
+                    className="flex w-full items-center justify-between gap-2 rounded-lg px-3 py-2 text-left text-xs font-semibold text-slate-800 hover:bg-slate-100 dark:text-slate-100 dark:hover:bg-slate-800"
+                  >
+                    <span className="flex items-center gap-2.5">
+                      <FolderOpen className="h-4 w-4 text-cyan-500 dark:text-cyan-400" />
+                      <span>Guardados</span>
+                    </span>
+                    <span className="tabular-nums-pro rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-bold text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+                      {savedPortfolios.length}
+                    </span>
+                  </button>
 
-                <button
-                  type="button"
-                  onClick={handleReset}
-                  className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-medium text-rose-600 hover:bg-rose-50 dark:text-rose-400 dark:hover:bg-rose-950/40"
-                >
-                  <Trash2 className="h-4 w-4" />
-                  Vaciar cartera
-                </button>
-              </div>
-            )}
+                  <div className="my-1.5 border-t border-slate-200 dark:border-slate-800" />
 
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept="application/json,.json"
-              onChange={handleImportFile}
-              className="hidden"
-            />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      exportPortfolioJson();
+                      onNotify('Copia de seguridad JSON descargada.', 'success');
+                    }}
+                    className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-medium text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"
+                  >
+                    <Download className="h-4 w-4 text-indigo-400" />
+                    Exportar Backup (.json)
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      exportHoldingsCsv();
+                      onNotify('Cartera exportada a CSV para Excel.', 'success');
+                    }}
+                    className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-medium text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"
+                  >
+                    <FileSpreadsheet className="h-4 w-4 text-emerald-400" />
+                    Exportar Tabla (.csv)
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => fileInputRef.current?.click()}
+                    className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-medium text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"
+                  >
+                    <Upload className="h-4 w-4 text-cyan-400" />
+                    Importar Backup (.json)
+                  </button>
+
+                  <div className="my-1.5 border-t border-slate-200 dark:border-slate-800" />
+
+                  <button
+                    type="button"
+                    onClick={handleLoadDemo}
+                    className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-medium text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"
+                  >
+                    <Sparkles className="h-4 w-4 text-amber-400" />
+                    Cargar plantilla demo
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={handleReset}
+                    className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-medium text-rose-600 hover:bg-rose-50 dark:text-rose-400 dark:hover:bg-rose-950/40"
+                  >
+                    <Trash2 className="h-4 w-4" />
+                    Vaciar cartera
+                  </button>
+                </div>
+              )}
+
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="application/json,.json"
+                onChange={handleImportFile}
+                className="hidden"
+              />
+            </div>
+
+            {/* Botón CTA Añadir Activo */}
+            <button
+              type="button"
+              onClick={onOpenAddAsset}
+              className="inline-flex items-center gap-1 rounded-lg bg-indigo-600 px-2.5 py-1.5 text-xs font-semibold text-white shadow-sm shadow-indigo-600/25 transition-all hover:bg-indigo-500 active:scale-[0.98] sm:gap-1.5 sm:px-3 sm:py-2 sm:text-sm"
+            >
+              <Plus className="h-4 w-4" />
+              <span>Añadir</span>
+            </button>
           </div>
-
-          {/* Botón CTA Añadir Activo */}
-          <button
-            type="button"
-            onClick={onOpenAddAsset}
-            className="inline-flex items-center gap-1 rounded-lg bg-indigo-600 px-2.5 py-1.5 text-xs font-semibold text-white shadow-sm shadow-indigo-600/25 transition-all hover:bg-indigo-500 active:scale-[0.98] sm:gap-1.5 sm:px-3 sm:py-2 sm:text-sm"
-          >
-            <Plus className="h-4 w-4" />
-            <span>Añadir</span>
-          </button>
         </div>
-      </div>
-    </header>
+      </header>
+
+      <LocalPortfoliosModal
+        isOpen={localModalTab !== null}
+        initialTab={localModalTab ?? 'list'}
+        onClose={() => setLocalModalTab(null)}
+        onNotify={onNotify}
+      />
+    </>
   );
 }

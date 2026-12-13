@@ -23,6 +23,11 @@ import {
   LocalStoragePortfolioRepository,
   type KeyValueStorage,
 } from '../portfolioRepository';
+import {
+  LocalStorageSavedPortfoliosRepository,
+  buildDuplicateName,
+  clonePortfolioState,
+} from '../savedPortfoliosRepository';
 
 function createInMemoryStorage(): KeyValueStorage {
   const store = new Map<string, string>();
@@ -52,14 +57,13 @@ describe('Catálogo maestro de activos (10 categorías + Fondo/ETF + RWA + Brók
       }
     }
 
-    // Verifica que están los ISIN clave
     const allIsins = new Set(
       FULL_CATALOG.flatMap((p) => p.variants.map((v) => v.isin).filter(Boolean)),
     );
-    expect(allIsins.has('IE0003P15332')).toBe(true); // L&G MSCI ACWI IMI
-    expect(allIsins.has('ES0165265002')).toBe(true); // MyInvestor Nasdaq 100
-    expect(allIsins.has('IE00BH65QP47')).toBe(true); // Vanguard Global Short-Term Bond
-    expect(allIsins.has('IE00B4ND3602')).toBe(true); // iShares Physical Gold ETC
+    expect(allIsins.has('IE0003P15332')).toBe(true);
+    expect(allIsins.has('ES0165265002')).toBe(true);
+    expect(allIsins.has('IE00BH65QP47')).toBe(true);
+    expect(allIsins.has('IE00B4ND3602')).toBe(true);
   });
 
   it('separa los TER de Fondo Indexado y de ETF y enlaza ambos vehículos', () => {
@@ -71,7 +75,6 @@ describe('Catálogo maestro de activos (10 categorías + Fondo/ETF + RWA + Brók
     expect(sp500Etf).toBeDefined();
     expect(findLinkedCatalogProduct(sp500Etf!)?.id).toBe('eq-sp500');
 
-    // TER verificados separados entre Fondo y ETF
     expect(findCatalogVariant('eq-msci-acwi-imi', 'lg-acwi-imi')?.variant.ter).toBe(0.16);
     expect(findCatalogVariant('etf-msci-acwi', 'etf-amundi-acwi')?.variant.ter).toBe(0.09);
     expect(findCatalogVariant('eq-sp500', 'ishares-us-class-s')?.variant.ter).toBe(0.05);
@@ -178,6 +181,74 @@ describe('Persistencia localStorage y Backup JSON/CSV', () => {
     expect(csv).toContain('8.25');
     expect(csv).toContain('IE0003P15332');
     expect(csv).toContain('MyInvestor');
+  });
+});
+
+describe('Carteras guardadas en local (savedPortfoliosRepository)', () => {
+  it('guarda, recupera y sanea múltiples perfiles locales y valida activeProfileId', () => {
+    const memory = createInMemoryStorage();
+    const repo = new LocalStorageSavedPortfoliosRepository(memory, 'saved_test');
+
+    const demo = createDemoPortfolioState();
+    const empty = createEmptyPortfolioState();
+
+    const saved = repo.save({
+      activeProfileId: 'p-1',
+      profiles: [
+        {
+          id: 'p-1',
+          name: 'Mi Cartera Real',
+          autoSave: true,
+          createdAt: '2026-12-14T00:00:00.000Z',
+          updatedAt: '2026-12-14T00:00:00.000Z',
+          state: demo,
+        },
+        {
+          id: 'p-2',
+          name: 'Experimento',
+          autoSave: false,
+          createdAt: '2026-12-14T00:00:00.000Z',
+          updatedAt: '2026-12-14T00:00:00.000Z',
+          state: empty,
+        },
+      ],
+    });
+    expect(saved).toBe(true);
+
+    const loaded = repo.load();
+    expect(loaded.activeProfileId).toBe('p-1');
+    expect(loaded.profiles).toHaveLength(2);
+    expect(loaded.profiles[0].autoSave).toBe(true);
+    expect(loaded.profiles[1].autoSave).toBe(false);
+    expect(loaded.profiles[0].state.holdings).toHaveLength(demo.holdings.length);
+  });
+
+  it('aísla copias profundas (clonePortfolioState) y numera duplicados sin encadenar "(copia) (copia)"', () => {
+    const original = createDemoPortfolioState();
+    const cloned = clonePortfolioState(original);
+    expect(cloned).not.toBe(original);
+    expect(cloned.holdings).not.toBe(original.holdings);
+    expect(cloned.holdings[0].amountEur).toBe(original.holdings[0].amountEur);
+
+    expect(buildDuplicateName('Mi cartera', ['Mi cartera'])).toBe(
+      'Mi cartera (copia)',
+    );
+    expect(
+      buildDuplicateName('Mi cartera (copia)', [
+        'Mi cartera',
+        'Mi cartera (copia)',
+      ]),
+    ).toBe('Mi cartera (copia 2)');
+  });
+
+  it('tolera JSON corrupto en savedPortfoliosRepository devolviendo tienda vacía', () => {
+    const memory = createInMemoryStorage();
+    memory.setItem('saved_test', 'not-valid-json');
+    const repo = new LocalStorageSavedPortfoliosRepository(memory, 'saved_test');
+
+    const loaded = repo.load();
+    expect(loaded.activeProfileId).toBeNull();
+    expect(loaded.profiles).toHaveLength(0);
   });
 });
 
