@@ -73,11 +73,15 @@ interface InspectedPointRow {
   readonly name: string;
   readonly color: string;
   readonly valueText: string;
+  readonly shareText?: string;
 }
 
 interface InspectedPointData {
   readonly title: string;
-  readonly badge?: { readonly label: string; readonly tone: 'today' | 'checkpoint' };
+  readonly badge?: {
+    readonly label: string;
+    readonly tone: 'today' | 'checkpoint';
+  };
   readonly note?: string;
   readonly totalText?: string;
   readonly rows: readonly InspectedPointRow[];
@@ -111,6 +115,14 @@ function formatSignedPct(value: number | null, decimals = 2): string {
     minimumFractionDigits: decimals,
     maximumFractionDigits: decimals,
   })}%`;
+}
+
+function formatInspectorSharePct(valueEur: number, totalEur: number): string {
+  if (totalEur <= 0 || valueEur <= 0) return '0,0%';
+  const pct = (valueEur / totalEur) * 100;
+  if (pct < 0.1) return '<0,1%';
+  if (pct > 99.9 && valueEur < totalEur) return '>99,9%';
+  return formatPercent(pct, 1);
 }
 
 function truncateName(name: string, maxLen = 24): string {
@@ -839,17 +851,19 @@ export function VariableWorkspaceView({
     yearRange.startYear,
   ]);
 
-  // Datos estructurados del punto inspeccionado para mostrar FUERA del gráfico
+  // Datos estructurados del punto inspeccionado (con % sobre el total de activos seleccionados en cada año)
   const inspectedPoint = useMemo<InspectedPointData | null>(() => {
     if (inspectedAxisValue === null) return null;
 
     if (chartMode === 'future') {
       const targetTs = Number(inspectedAxisValue);
-      if (!Number.isFinite(targetTs) || visibleFutureWindow.timestamps.length === 0) {
+      if (
+        !Number.isFinite(targetTs) ||
+        visibleFutureWindow.timestamps.length === 0
+      ) {
         return null;
       }
 
-      // Encuentra el timestamp visible más cercano al valor devuelto por ECharts
       let bestIdx = 0;
       let bestDiff = Math.abs(visibleFutureWindow.timestamps[0] - targetTs);
       for (let i = 1; i < visibleFutureWindow.timestamps.length; i += 1) {
@@ -866,15 +880,20 @@ export function VariableWorkspaceView({
         (visibleFutureWindow.winEndTs - visibleFutureWindow.winStartTs) /
         (24 * 60 * 60 * 1000);
       const showDay = Boolean(meta && !meta.isFuture) || visibleDays < 1100;
+      const totalVal = visibleFutureWindow.totalValues[bestIdx] ?? 0;
 
       const rows: InspectedPointRow[] = [...visibleFutureWindow.series]
         .reverse()
-        .map((s) => ({
-          id: s.holdingId,
-          name: s.name,
-          color: s.color,
-          valueText: formatEur(s.values[bestIdx] ?? 0, privacyMode),
-        }));
+        .map((s) => {
+          const val = s.values[bestIdx] ?? 0;
+          return {
+            id: s.holdingId,
+            name: s.name,
+            color: s.color,
+            valueText: formatEur(val, privacyMode),
+            shareText: formatInspectorSharePct(val, totalVal),
+          };
+        });
 
       return {
         title: formatTimestampShortEs(ts, showDay),
@@ -884,10 +903,7 @@ export function VariableWorkspaceView({
             ? { label: 'Checkpoint', tone: 'checkpoint' }
             : undefined,
         note: meta?.note,
-        totalText: formatEur(
-          visibleFutureWindow.totalValues[bestIdx] ?? 0,
-          privacyMode,
-        ),
+        totalText: formatEur(totalVal, privacyMode),
         rows,
       };
     }
@@ -904,30 +920,38 @@ export function VariableWorkspaceView({
 
     if (idx < 0 || idx >= visiblePastWindow.years.length) return null;
     const year = visiblePastWindow.years[idx];
+    const pastTotalEur = visiblePastWindow.totalValues[idx] ?? 0;
 
     if (isAccumulated) {
       const rows: InspectedPointRow[] = [...visiblePastWindow.stackedSeries]
         .reverse()
-        .map((s) => ({
-          id: s.holdingId,
-          name: s.name,
-          color: s.color,
-          valueText: formatEur(s.values[idx] ?? 0, privacyMode),
-        }));
+        .map((s) => {
+          const val = s.values[idx] ?? 0;
+          return {
+            id: s.holdingId,
+            name: s.name,
+            color: s.color,
+            valueText: formatEur(val, privacyMode),
+            shareText: formatInspectorSharePct(val, pastTotalEur),
+          };
+        });
 
       return {
         title: `Año ${year}`,
-        totalText: formatEur(
-          visiblePastWindow.totalValues[idx] ?? 0,
-          privacyMode,
-        ),
+        totalText: formatEur(pastTotalEur, privacyMode),
         rows,
       };
+    }
+
+    const pastEurByHoldingId = new Map<string, number>();
+    for (const s of visiblePastWindow.stackedSeries) {
+      pastEurByHoldingId.set(s.holdingId, s.values[idx] ?? 0);
     }
 
     const rows: InspectedPointRow[] = visiblePastWindow.base100Series
       .map((s) => {
         const val = s.values[idx];
+        const eurVal = pastEurByHoldingId.get(s.holdingId);
         return {
           id: s.holdingId,
           name: s.name,
@@ -937,6 +961,10 @@ export function VariableWorkspaceView({
             typeof val === 'number'
               ? `${val.toLocaleString('es-ES', { maximumFractionDigits: 1 })} (Base 100)`
               : '—',
+          shareText:
+            eurVal !== undefined
+              ? formatInspectorSharePct(eurVal, pastTotalEur)
+              : undefined,
         };
       })
       .sort((a, b) => (b.raw ?? -Infinity) - (a.raw ?? -Infinity));
@@ -964,7 +992,6 @@ export function VariableWorkspaceView({
     const totalLineColor = isDark ? '#ffffff' : '#0f172a';
     const todayAccentColor = isDark ? '#38bdf8' : '#4f46e5';
 
-    // Tooltip oculto en el canvas: conserva la línea vertical (crosshair) y emite updateAxisPointer hacia el inspector externo
     const headlessAxisTooltip = {
       trigger: 'axis' as const,
       alwaysShowContent: false,
@@ -986,9 +1013,6 @@ export function VariableWorkspaceView({
       formatter: () => '',
     };
 
-    // =========================================================================
-    // GRÁFICO PRINCIPAL: CHECKPOINTS -> HOY -> +50 AÑOS (RECORTADO A VENTANA)
-    // =========================================================================
     if (chartMode === 'future') {
       const { winStartTs, winEndTs, series, totalValues, totalPoints } =
         visibleFutureWindow;
@@ -1199,9 +1223,6 @@ export function VariableWorkspaceView({
       return option;
     }
 
-    // =========================================================================
-    // GRÁFICO SECUNDARIO: HISTÓRICO MERCADO (RECORTADO A VENTANA)
-    // =========================================================================
     const { years, stackedSeries, totalValues, base100Series } =
       visiblePastWindow;
 
@@ -1686,7 +1707,7 @@ export function VariableWorkspaceView({
                 </>
               )}
 
-              {/* INSPECTOR EXTERNO: siempre FUERA del gráfico (anclado justo debajo sin tapar curvas ni mover el scroll) */}
+              {/* INSPECTOR EXTERNO: siempre FUERA del gráfico, con valor + % sobre el total seleccionado */}
               {inspectedPoint && (
                 <div
                   role="status"
@@ -1746,9 +1767,19 @@ export function VariableWorkspaceView({
                           />
                           <span className="truncate">{row.name}</span>
                         </span>
-                        <span className="tabular-nums-pro shrink-0 font-semibold text-slate-900 dark:text-slate-100">
-                          {row.valueText}
-                        </span>
+                        <div className="flex shrink-0 items-center gap-1.5">
+                          <span className="tabular-nums-pro font-semibold text-slate-900 dark:text-slate-100">
+                            {row.valueText}
+                          </span>
+                          {row.shareText && (
+                            <span
+                              title="Peso sobre el total de activos seleccionados en este punto"
+                              className="tabular-nums-pro rounded bg-slate-100 px-1.5 py-0 text-[10px] font-medium text-slate-600 dark:bg-slate-800 dark:text-slate-300"
+                            >
+                              {row.shareText}
+                            </span>
+                          )}
+                        </div>
                       </div>
                     ))}
                   </div>
@@ -1833,7 +1864,9 @@ export function VariableWorkspaceView({
                           }`}
                         >
                           {formatPercent(selectedShareOfTotalPct, 1)}
-                          <span className="hidden sm:inline">&nbsp;del total</span>
+                          <span className="hidden sm:inline">
+                            &nbsp;del total
+                          </span>
                         </span>
                       </div>
                     )}
