@@ -1,12 +1,14 @@
 import { useMemo, useState } from 'react';
 import {
   AlertCircle,
+  AlertTriangle,
   BookmarkCheck,
   Calendar,
   Check,
   GitMerge,
   Pencil,
   Plus,
+  RefreshCw,
   Trash2,
   X,
 } from 'lucide-react';
@@ -20,6 +22,7 @@ import {
   areCheckpointsConsecutive,
   createHoldingSnapshots,
   findNearbyMergeCandidates,
+  getLatestCheckpoint,
   getLocalTodayDateKey,
   sortCheckpointsChronologically,
 } from '../../../domain/services/checkpointService';
@@ -46,7 +49,6 @@ interface EditorState {
   readonly checkpointId?: string;
   readonly date: string;
   readonly note: string;
-  readonly isTodayLive: boolean;
   readonly rows: readonly EditableSnapshotRow[];
 }
 
@@ -87,13 +89,11 @@ const SOURCE_BADGES: Record<
   },
   manual: {
     label: 'Manual',
-    className:
-      'bg-cyan-500/15 text-cyan-700 dark:text-cyan-300',
+    className: 'bg-cyan-500/15 text-cyan-700 dark:text-cyan-300',
   },
   merged: {
     label: 'Fusión',
-    className:
-      'bg-violet-500/15 text-violet-700 dark:text-violet-300',
+    className: 'bg-violet-500/15 text-violet-700 dark:text-violet-300',
   },
 };
 
@@ -104,6 +104,7 @@ export function CheckpointsManagerPanel({
   const {
     state,
     checkpoints,
+    checkpointStaleness,
     addManualCheckpoint,
     updateCheckpoint,
     deleteCheckpoint,
@@ -120,24 +121,33 @@ export function CheckpointsManagerPanel({
     [checkpoints],
   );
 
-  // Mapa de diferencia respecto al checkpoint inmediatamente anterior
+  const latestCheckpoint = useMemo(
+    () => getLatestCheckpoint(sortedAsc),
+    [sortedAsc],
+  );
+
+  const hasTodayCheckpoint = latestCheckpoint?.date === todayKey;
+
   const deltaById = useMemo(() => {
-    const map = new Map<string, { readonly eur: number; readonly pct: number | null }>();
+    const map = new Map<
+      string,
+      { readonly eur: number; readonly pct: number | null }
+    >();
     for (let i = 1; i < sortedAsc.length; i += 1) {
       const prev = sortedAsc[i - 1];
       const curr = sortedAsc[i];
       const eur = Math.round((curr.totalEur - prev.totalEur) * 100) / 100;
       const pct =
-        prev.totalEur > 0 ? ((curr.totalEur - prev.totalEur) / prev.totalEur) * 100 : null;
+        prev.totalEur > 0
+          ? ((curr.totalEur - prev.totalEur) / prev.totalEur) * 100
+          : null;
       map.set(curr.id, { eur, pct });
     }
     return map;
   }, [sortedAsc]);
 
-  // Más recientes arriba para tener "Hoy" y cambios recientes siempre a mano
   const sortedDesc = useMemo(() => [...sortedAsc].reverse(), [sortedAsc]);
 
-  // Detecta rachas consecutivas cercanas (<= 7 días) para proponer fusión en 1 clic
   const nearbyGroups = useMemo(
     () => findNearbyMergeCandidates(sortedAsc, 7),
     [sortedAsc],
@@ -153,14 +163,18 @@ export function CheckpointsManagerPanel({
     [sortedAsc, validSelectedIds],
   );
 
-  const openCreateForm = () => {
+  const openCreateForm = (forceToday = false) => {
     const baseSnaps = createHoldingSnapshots(state.holdings);
+    const initialDate =
+      forceToday || !hasTodayCheckpoint
+        ? todayKey
+        : defaultPastDateKey(todayKey);
+
     setFormError(null);
     setEditor({
       mode: 'create',
-      date: defaultPastDateKey(todayKey),
+      date: initialDate,
       note: '',
-      isTodayLive: false,
       rows: baseSnaps.map((s) => ({
         holdingId: s.holdingId,
         category: s.category,
@@ -172,7 +186,6 @@ export function CheckpointsManagerPanel({
   };
 
   const openEditForm = (cp: PortfolioCheckpoint) => {
-    const isTodayLive = cp.date === todayKey;
     const rowsById = new Map<string, EditableSnapshotRow>();
 
     for (const snap of cp.holdings) {
@@ -185,18 +198,15 @@ export function CheckpointsManagerPanel({
       });
     }
 
-    // Incluye posiciones actuales que aún no existían en ese checkpoint (a 0 €) para facilitar su edición
-    if (!isTodayLive) {
-      for (const h of state.holdings) {
-        if (!rowsById.has(h.id)) {
-          rowsById.set(h.id, {
-            holdingId: h.id,
-            category: h.category,
-            name: h.name,
-            platform: h.platform,
-            amountText: '0',
-          });
-        }
+    for (const h of state.holdings) {
+      if (!rowsById.has(h.id)) {
+        rowsById.set(h.id, {
+          holdingId: h.id,
+          category: h.category,
+          name: h.name,
+          platform: h.platform,
+          amountText: '0',
+        });
       }
     }
 
@@ -206,7 +216,6 @@ export function CheckpointsManagerPanel({
       checkpointId: cp.id,
       date: cp.date,
       note: cp.note ?? '',
-      isTodayLive,
       rows: [...rowsById.values()],
     });
   };
@@ -233,6 +242,15 @@ export function CheckpointsManagerPanel({
     );
   }, [editor]);
 
+  const isEditorTargetLatest = useMemo(() => {
+    if (!editor) return false;
+    if (!latestCheckpoint) return true;
+    if (editor.mode === 'edit' && editor.checkpointId === latestCheckpoint.id) {
+      return true;
+    }
+    return editor.date >= latestCheckpoint.date;
+  }, [editor, latestCheckpoint]);
+
   const handleSaveEditor = () => {
     if (!editor) return;
     setFormError(null);
@@ -245,13 +263,14 @@ export function CheckpointsManagerPanel({
         ...(r.platform ? { platform: r.platform } : {}),
         amountEur: parseAmountText(r.amountText),
       }))
-      .filter((h) => h.amountEur > 0 || editor.isTodayLive);
+      .filter((h) => h.amountEur > 0 || isEditorTargetLatest);
 
     if (editor.mode === 'create') {
       const result = addManualCheckpoint({
         date: editor.date,
         note: editor.note,
         holdings: holdingsPayload,
+        overwriteExisting: editor.date === todayKey,
       });
       if (!result.ok) {
         setFormError(result.error);
@@ -259,7 +278,9 @@ export function CheckpointsManagerPanel({
       }
       setEditor(null);
       onNotify?.(
-        `Checkpoint del ${formatDateEs(editor.date)} añadido.`,
+        isEditorTargetLatest
+          ? `Checkpoint del ${formatDateEs(editor.date)} guardado y cartera actualizada.`
+          : `Checkpoint histórico del ${formatDateEs(editor.date)} añadido.`,
         'success',
       );
       return;
@@ -268,8 +289,9 @@ export function CheckpointsManagerPanel({
     if (!editor.checkpointId) return;
 
     const result = updateCheckpoint(editor.checkpointId, {
-      ...(editor.isTodayLive ? {} : { date: editor.date, holdings: holdingsPayload }),
+      date: editor.date,
       note: editor.note,
+      holdings: holdingsPayload,
     });
 
     if (!result.ok) {
@@ -277,7 +299,12 @@ export function CheckpointsManagerPanel({
       return;
     }
     setEditor(null);
-    onNotify?.('Checkpoint actualizado correctamente.', 'success');
+    onNotify?.(
+      isEditorTargetLatest
+        ? 'Último checkpoint y saldos actuales actualizados.'
+        : 'Checkpoint actualizado correctamente.',
+      'success',
+    );
   };
 
   const handleDelete = (cp: PortfolioCheckpoint) => {
@@ -335,31 +362,59 @@ export function CheckpointsManagerPanel({
               </span>
             </div>
             <p className="text-[11px] text-slate-500 dark:text-slate-400">
-              1 punto automático al día · El último es Hoy
+              Hoy refleja el último checkpoint · Actualízalo al añadir uno nuevo
             </p>
           </div>
         </div>
 
         <button
           type="button"
-          onClick={openCreateForm}
+          onClick={() => openCreateForm(false)}
           className="inline-flex items-center gap-1 rounded-lg bg-indigo-600 px-2.5 py-1.5 text-[11px] font-semibold text-white shadow-sm transition-colors hover:bg-indigo-500"
         >
           <Plus className="h-3.5 w-3.5" />
-          <span>Añadir pasado</span>
+          <span>{hasTodayCheckpoint ? 'Añadir' : 'Actualizar hoy'}</span>
         </button>
       </div>
 
-      {/* Formulario inline de Alta / Edición (siempre visible arriba al abrirlo) */}
+      {/* Aviso automático si el último checkpoint tiene más de 3 meses */}
+      {checkpointStaleness.isStale && checkpointStaleness.latestDate && (
+        <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-500/45 bg-amber-500/12 px-3 py-2.5 text-[11px] text-amber-800 dark:text-amber-200">
+          <div className="flex min-w-0 items-start gap-2">
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-500" />
+            <div className="min-w-0">
+              <p className="font-semibold">
+                Último checkpoint antiguo ({checkpointStaleness.monthsOld}{' '}
+                {checkpointStaleness.monthsOld === 1 ? 'mes' : 'meses'})
+              </p>
+              <p className="text-[10px] opacity-90">
+                Registrado el {formatDateEs(checkpointStaleness.latestDate)}.
+                Añade un nuevo checkpoint para actualizar tus datos actuales.
+              </p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => openCreateForm(true)}
+            className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-amber-500 px-2.5 py-1 text-[10px] font-bold text-slate-950 transition-colors hover:bg-amber-400"
+          >
+            <RefreshCw className="h-3 w-3" />
+            <span>Actualizar ahora</span>
+          </button>
+        </div>
+      )}
+
+      {/* Formulario inline de Alta / Edición */}
       {editor && (
         <div className="mt-3 space-y-3 rounded-xl border border-indigo-500/35 bg-indigo-500/5 p-3 dark:bg-slate-950/70">
           <div className="flex items-center justify-between gap-2">
             <p className="text-xs font-bold text-slate-900 dark:text-white">
               {editor.mode === 'create'
-                ? 'Nuevo checkpoint histórico'
-                : editor.isTodayLive
-                  ? 'Editar nota del checkpoint de Hoy'
-                  : `Editar checkpoint (${formatDateEs(editor.date)})`}
+                ? editor.date === todayKey
+                  ? 'Actualizar datos · Checkpoint de Hoy'
+                  : 'Nuevo checkpoint histórico'
+                : `Editar checkpoint (${formatDateEs(editor.date)})`}
             </p>
             <button
               type="button"
@@ -388,14 +443,13 @@ export function CheckpointsManagerPanel({
                 type="date"
                 max={todayKey}
                 min="1990-01-01"
-                disabled={editor.isTodayLive}
                 value={editor.date}
                 onChange={(e) =>
                   setEditor((prev) =>
                     prev ? { ...prev, date: e.target.value } : null,
                   )
                 }
-                className="tabular-nums-pro w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-900 focus:border-indigo-500 focus:outline-none disabled:opacity-55 dark:border-slate-700 dark:bg-slate-900 dark:text-white"
+                className="tabular-nums-pro w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-900 focus:border-indigo-500 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-white"
               />
             </div>
 
@@ -410,7 +464,7 @@ export function CheckpointsManagerPanel({
                 id="cp-note-input"
                 type="text"
                 maxLength={80}
-                placeholder="Ej: Aporte mensual, rebalanceo..."
+                placeholder="Ej: Aporte mensual, revisión trimestral..."
                 value={editor.note}
                 onChange={(e) =>
                   setEditor((prev) =>
@@ -422,73 +476,68 @@ export function CheckpointsManagerPanel({
             </div>
           </div>
 
-          {editor.isTodayLive ? (
-            <p className="text-[11px] text-slate-500 dark:text-slate-400">
-              Los importes de <strong>Hoy</strong> se sincronizan
-              automáticamente con tu cartera actual. Edita cualquier activo en{' '}
-              <strong>Cartera</strong> o <strong>Rebalanceo</strong> y este
-              punto se actualizará al instante.
+          {isEditorTargetLatest && (
+            <p className="rounded-lg border border-cyan-500/30 bg-cyan-500/10 px-2.5 py-1.5 text-[10px] text-cyan-800 dark:text-cyan-200">
+              Al guardar este checkpoint más reciente se actualizarán también los
+              saldos actuales de tu cartera.
             </p>
-          ) : (
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-between text-[11px]">
-                <span className="font-semibold text-slate-700 dark:text-slate-200">
-                  Importes en esa fecha (€)
-                </span>
-                <span className="tabular-nums-pro font-bold text-indigo-600 dark:text-indigo-300">
-                  Total: {formatEur(editorTotalEur, privacyMode)}
-                </span>
-              </div>
-
-              {editor.rows.length === 0 ? (
-                <p className="rounded-lg border border-dashed border-slate-300 p-3 text-center text-[11px] text-slate-500 dark:border-slate-700 dark:text-slate-400">
-                  Añade primero algún activo a tu cartera para registrar sus
-                  saldos históricos.
-                </p>
-              ) : (
-                <div className="max-h-48 divide-y divide-slate-200/70 overflow-y-auto rounded-lg border border-slate-200 bg-white/90 dark:divide-slate-800 dark:border-slate-800 dark:bg-slate-900/90">
-                  {editor.rows.map((row) => {
-                    const catMeta = CATEGORY_METADATA[row.category];
-                    return (
-                      <div
-                        key={row.holdingId}
-                        className="flex items-center justify-between gap-2 px-2.5 py-1.5 text-xs"
-                      >
-                        <div className="flex min-w-0 items-center gap-1.5">
-                          <span
-                            className="h-2 w-2 shrink-0 rounded-full"
-                            style={{ backgroundColor: catMeta.color }}
-                          />
-                          <span className="truncate text-[11px] font-medium text-slate-800 dark:text-slate-100">
-                            {row.name}
-                          </span>
-                        </div>
-
-                        <div className="relative shrink-0">
-                          <input
-                            type="text"
-                            inputMode="decimal"
-                            value={row.amountText}
-                            aria-label={`Importe en euros para ${row.name}`}
-                            onChange={(e) =>
-                              handleRowAmountChange(
-                                row.holdingId,
-                                e.target.value,
-                              )
-                            }
-                            className="tabular-nums-pro w-24 rounded-md border border-slate-300 bg-white py-1 pr-5 pl-2 text-right text-[11px] font-semibold text-slate-900 focus:border-indigo-500 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-white"
-                          />
-                          <span className="pointer-events-none absolute top-1/2 right-1.5 -translate-y-1/2 text-[10px] text-slate-400">
-                            €
-                          </span>
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
           )}
+
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between text-[11px]">
+              <span className="font-semibold text-slate-700 dark:text-slate-200">
+                Importes en esa fecha (€)
+              </span>
+              <span className="tabular-nums-pro font-bold text-indigo-600 dark:text-indigo-300">
+                Total: {formatEur(editorTotalEur, privacyMode)}
+              </span>
+            </div>
+
+            {editor.rows.length === 0 ? (
+              <p className="rounded-lg border border-dashed border-slate-300 p-3 text-center text-[11px] text-slate-500 dark:border-slate-700 dark:text-slate-400">
+                Añade primero algún activo a tu cartera para registrar sus
+                saldos históricos.
+              </p>
+            ) : (
+              <div className="max-h-48 divide-y divide-slate-200/70 overflow-y-auto rounded-lg border border-slate-200 bg-white/90 dark:divide-slate-800 dark:border-slate-800 dark:bg-slate-900/90">
+                {editor.rows.map((row) => {
+                  const catMeta = CATEGORY_METADATA[row.category];
+                  return (
+                    <div
+                      key={row.holdingId}
+                      className="flex items-center justify-between gap-2 px-2.5 py-1.5 text-xs"
+                    >
+                      <div className="flex min-w-0 items-center gap-1.5">
+                        <span
+                          className="h-2 w-2 shrink-0 rounded-full"
+                          style={{ backgroundColor: catMeta.color }}
+                        />
+                        <span className="truncate text-[11px] font-medium text-slate-800 dark:text-slate-100">
+                          {row.name}
+                        </span>
+                      </div>
+
+                      <div className="relative shrink-0">
+                        <input
+                          type="text"
+                          inputMode="decimal"
+                          value={row.amountText}
+                          aria-label={`Importe en euros para ${row.name}`}
+                          onChange={(e) =>
+                            handleRowAmountChange(row.holdingId, e.target.value)
+                          }
+                          className="tabular-nums-pro w-24 rounded-md border border-slate-300 bg-white py-1 pr-5 pl-2 text-right text-[11px] font-semibold text-slate-900 focus:border-indigo-500 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                        />
+                        <span className="pointer-events-none absolute top-1/2 right-1.5 -translate-y-1/2 text-[10px] text-slate-400">
+                          €
+                        </span>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
 
           {formError && (
             <div className="flex items-start gap-1.5 rounded-lg border border-rose-500/35 bg-rose-500/10 px-2.5 py-1.5 text-[11px] text-rose-700 dark:text-rose-300">
@@ -532,8 +581,7 @@ export function CheckpointsManagerPanel({
                 <GitMerge className="h-3.5 w-3.5 shrink-0 text-violet-500" />
                 <span className="truncate">
                   <strong>{group.checkpointIds.length} seguidos</strong> en{' '}
-                  {group.spanDays}{' '}
-                  {group.spanDays === 1 ? 'día' : 'días'} (
+                  {group.spanDays} {group.spanDays === 1 ? 'día' : 'días'} (
                   {formatDateEs(group.startDate)} – {formatDateEs(group.endDate)}
                   )
                 </span>
@@ -585,13 +633,13 @@ export function CheckpointsManagerPanel({
       {sortedDesc.length === 0 ? (
         <div className="mt-3 rounded-xl border border-dashed border-slate-300 bg-slate-50/60 p-4 text-center text-xs text-slate-500 dark:border-slate-800 dark:bg-slate-950/40 dark:text-slate-400">
           Todavía no hay checkpoints guardados. Se creará uno automáticamente
-          cada día que modifiques tu cartera, o puedes añadir fechas pasadas
-          arriba.
+          cada día que modifiques tu cartera, o puedes añadir fechas arriba.
         </div>
       ) : (
         <div className="mt-3 max-h-72 divide-y divide-slate-100 overflow-y-auto rounded-xl border border-slate-200/80 dark:divide-slate-800/70 dark:border-slate-800">
           {sortedDesc.map((cp) => {
             const isToday = cp.date === todayKey;
+            const isLatest = latestCheckpoint?.id === cp.id;
             const checked = validSelectedIds.includes(cp.id);
             const badge = SOURCE_BADGES[cp.source];
             const delta = deltaById.get(cp.id);
@@ -622,6 +670,10 @@ export function CheckpointsManagerPanel({
                       {isToday ? (
                         <span className="rounded-full bg-indigo-500/15 px-1.5 py-0 text-[9px] font-bold text-indigo-600 dark:text-indigo-300">
                           Hoy · Actual
+                        </span>
+                      ) : isLatest ? (
+                        <span className="rounded-full bg-emerald-500/15 px-1.5 py-0 text-[9px] font-bold text-emerald-700 dark:text-emerald-300">
+                          Último · Base Hoy
                         </span>
                       ) : (
                         <span

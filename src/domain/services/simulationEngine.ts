@@ -26,6 +26,7 @@ import {
   type DeficitEvent,
   type FutureOperation,
   type OperationDateSpec,
+  type OperationLifecycleStatus,
   type OperationTaxMode,
   type PeriodicBuyBudgetCheck,
   type ResolvedOperationWindow,
@@ -40,6 +41,7 @@ import {
 import { DEFAULT_TAX_CONFIG, type ResolvedTaxDefinition } from '../models/tax';
 import {
   dateKeyToUtcNoonMs,
+  getLatestCheckpoint,
   getLocalTodayDateKey,
   isValidDateKey,
   sortCheckpointsChronologically,
@@ -85,11 +87,18 @@ export function addMonthsToDateKey(dateKey: string, monthsToAdd: number): string
   return `${targetYear}-${String(targetMonthIdx + 1).padStart(2, '0')}-${String(clampedDay).padStart(2, '0')}`;
 }
 
-export function monthsBetweenDateKeys(fromDate: string, toDate: string): number {
+export function signedMonthsBetweenDateKeys(
+  fromDate: string,
+  toDate: string,
+): number {
   const [fy, fm, fd] = fromDate.split('-').map(Number);
   const [ty, tm, td] = toDate.split('-').map(Number);
   const rawMonths = (ty - fy) * 12 + (tm - fm) + (td - fd) / 30.4375;
-  return Math.max(0, Math.round(rawMonths));
+  return Math.round(rawMonths);
+}
+
+export function monthsBetweenDateKeys(fromDate: string, toDate: string): number {
+  return Math.max(0, signedMonthsBetweenDateKeys(fromDate, toDate));
 }
 
 /**
@@ -209,6 +218,30 @@ export function computeCashflowTotals(cashflow: CashflowConfig): {
   };
 }
 
+/**
+ * Resuelve en cuántos meses desde `todayDateKey` deja de cobrarse el sueldo.
+ * Prioriza `salaryEndDate` (fecha exacta fija) sobre el legado `salaryEndYears`.
+ */
+export function resolveSalaryEndMonthOffset(
+  cashflow: CashflowConfig,
+  todayDateKey: string,
+): number | null {
+  if (cashflow.salaryEndDate && isValidDateKey(cashflow.salaryEndDate)) {
+    return Math.max(
+      0,
+      signedMonthsBetweenDateKeys(todayDateKey, cashflow.salaryEndDate),
+    );
+  }
+  if (
+    typeof cashflow.salaryEndYears === 'number' &&
+    Number.isFinite(cashflow.salaryEndYears) &&
+    cashflow.salaryEndYears >= 0
+  ) {
+    return Math.round(cashflow.salaryEndYears * 12);
+  }
+  return null;
+}
+
 // =============================================================================
 // 2. DEGRADADO RGB CONTINUO PARA PORCENTAJE ANUAL DE RETIRADA (VENTAS)
 // =============================================================================
@@ -270,7 +303,7 @@ export function interpolateWithdrawalColor(
 }
 
 // =============================================================================
-// 3. RESOLUCIÓN DE FECHAS ENCADENADAS (ÚLTIMA <-> PRÓXIMA + 10 AÑOS) Y HORIZONTE
+// 3. RESOLUCIÓN DE FECHAS EXACTAS, ENCADENADAS (∞) Y ESTADO ACTIVA/FINALIZADA
 // =============================================================================
 
 function resolveSimpleDateSpec(
@@ -278,8 +311,9 @@ function resolveSimpleDateSpec(
   todayDateKey: string,
   fallbackDateKey: string,
 ): string {
+  // Conserva fechas exactas sin empujarlas hacia adelante cuando el tiempo avanza
   if (spec.mode === 'exact' && spec.exactDate && isValidDateKey(spec.exactDate)) {
-    return spec.exactDate < todayDateKey ? todayDateKey : spec.exactDate;
+    return spec.exactDate;
   }
   if (spec.mode === 'relative_years') {
     const yrs = Math.max(
@@ -310,7 +344,10 @@ export function getDefaultStartSpecForNewOperation(
   const lastRes = resolved[lastOp.id];
 
   if (lastOp.frequency !== 'once' && lastOp.end?.mode === 'next_operation') {
-    const baseStartDate = lastRes?.startDate ?? todayDateKey;
+    const baseStartDate =
+      lastRes && lastRes.startDate > todayDateKey
+        ? lastRes.startDate
+        : todayDateKey;
     const targetDate = addYearsToDateKey(
       baseStartDate,
       DEFAULT_CHAIN_OFFSET_YEARS,
@@ -343,6 +380,7 @@ export function resolveAllOperationWindows(
     startDate: string;
     endDate: string;
     readonly endIsNextOp: boolean;
+    isOpenEnded: boolean;
   }
 
   const drafts: DraftWindow[] = [];
@@ -381,13 +419,20 @@ export function resolveAllOperationWindows(
       endDate = horizonEndDate;
     }
 
-    if (endDate < startDate) {
+    if (!endIsNextOp && endDate < startDate) {
       endDate = startDate;
     }
 
-    drafts.push({ op, startDate, endDate, endIsNextOp });
+    drafts.push({
+      op,
+      startDate,
+      endDate,
+      endIsNextOp,
+      isOpenEnded: endIsNextOp,
+    });
   }
 
+  // Cierra cualquier operación con fin "Próxima operación" cuando existe una operación posterior
   for (let i = 0; i < drafts.length; i += 1) {
     const curr = drafts[i];
     if (!curr.endIsNextOp) continue;
@@ -399,17 +444,44 @@ export function resolveAllOperationWindows(
 
     if (nextCandidate) {
       curr.endDate = nextCandidate.startDate;
+      curr.isOpenEnded = false;
     }
   }
 
   const result: Record<string, ResolvedOperationWindow> = {};
   for (const d of drafts) {
-    const startMonthOffset = monthsBetweenDateKeys(todayDateKey, d.startDate);
-    const endMonthOffset = Math.max(
-      startMonthOffset,
-      monthsBetweenDateKeys(todayDateKey, d.endDate),
+    const rawStartMonthOffset = signedMonthsBetweenDateKeys(
+      todayDateKey,
+      d.startDate,
     );
-    const durationYears = roundTo2((endMonthOffset - startMonthOffset) / 12);
+    const rawEndMonthOffset = d.isOpenEnded
+      ? Math.max(rawStartMonthOffset, safeHorizon * 12)
+      : signedMonthsBetweenDateKeys(todayDateKey, d.endDate);
+
+    let status: OperationLifecycleStatus;
+    if (d.op.frequency === 'once') {
+      if (d.startDate < todayDateKey) status = 'completed';
+      else if (d.startDate === todayDateKey) status = 'active';
+      else status = 'upcoming';
+    } else {
+      if (!d.isOpenEnded && d.endDate <= todayDateKey) status = 'completed';
+      else if (d.startDate <= todayDateKey) status = 'active';
+      else status = 'upcoming';
+    }
+
+    const startMonthOffset = Math.max(0, rawStartMonthOffset);
+    const endMonthOffset =
+      status === 'completed'
+        ? 0
+        : Math.max(startMonthOffset, rawEndMonthOffset);
+
+    const durationYears = roundTo2(
+      Math.max(0, rawEndMonthOffset - rawStartMonthOffset) / 12,
+    );
+    const remainingYears =
+      status === 'completed'
+        ? 0
+        : roundTo2(Math.max(0, rawEndMonthOffset) / 12);
 
     result[d.op.id] = {
       operationId: d.op.id,
@@ -417,13 +489,25 @@ export function resolveAllOperationWindows(
       endDate: d.endDate,
       startMonthOffset,
       endMonthOffset,
+      rawStartMonthOffset,
+      rawEndMonthOffset,
       durationYears,
+      remainingYears,
+      isOpenEnded: d.isOpenEnded,
+      status,
     };
   }
 
   return result;
 }
 
+/**
+ * Calcula el mínimo horizonte futuro exigible:
+ * - Operaciones finalizadas en el pasado no inflan el horizonte.
+ * - Operaciones con fin ∞ (`next_operation` abierta) NO bloquean el horizonte;
+ *   solo exigen ver al menos 1 año en el futuro tras su inicio (mín. 1 año desde hoy).
+ * - Operaciones con fecha fin fija sí requieren alcanzar su fecha fin.
+ */
 export function computeMinRequiredHorizonYears(
   operations: readonly FutureOperation[],
   todayDateKey: string = getLocalTodayDateKey(),
@@ -439,21 +523,19 @@ export function computeMinRequiredHorizonYears(
   let maxYears = MIN_HORIZON_YEARS;
   for (const op of operations) {
     const w = resolved[op.id];
-    if (!w) continue;
+    if (!w || w.status === 'completed') continue;
 
     const startYears = Math.ceil(w.startMonthOffset / 12);
     maxYears = Math.max(maxYears, startYears);
 
-    const hasOpenEnd =
-      op.frequency !== 'once' &&
-      op.end?.mode === 'next_operation' &&
-      w.endMonthOffset >= MAX_HORIZON_YEARS * 12;
-
-    if (!hasOpenEnd) {
+    if (w.isOpenEnded) {
+      maxYears = Math.max(
+        maxYears,
+        Math.max(MIN_HORIZON_YEARS, startYears + 1),
+      );
+    } else {
       const endYears = Math.ceil(w.endMonthOffset / 12);
       maxYears = Math.max(maxYears, endYears);
-    } else {
-      maxYears = Math.max(maxYears, startYears + 1);
     }
   }
 
@@ -482,17 +564,23 @@ export function getOperationTotalAmountEur(op: FutureOperation): number {
 }
 
 /**
- * Convención exacta de fin de mes para operaciones periódicas:
- * - Ventana [startMonthOffset, endMonthOffset] con duración > 0 -> meses `(start, end]`
- *   (ej. Año 0..20 = meses 1..240 = 240 meses exactos; Año 20..30 = 241..360 = 120 meses exactos;
- *   Año 30..50 = 361..600 = 240 meses exactos sin solape con el último sueldo en m = 360).
+ * Convención exacta de fin de mes para operaciones periódicas futuras (`m >= 1`):
+ * - Si ya finalizó en el pasado -> false.
+ * - Si empezó en el pasado o hoy (`rawStartMonthOffset <= 0`) -> activa en `1 .. endMonthOffset`.
+ * - Si empieza en el futuro -> activa en `(startMonthOffset, endMonthOffset]` (exactamente N*12 meses).
  */
 function isMonthInsidePeriodicWindow(
   monthIdx: number,
   window: ResolvedOperationWindow,
 ): boolean {
+  if (window.status === 'completed') return false;
+  if (window.rawStartMonthOffset <= 0) {
+    return monthIdx >= 1 && monthIdx <= window.endMonthOffset;
+  }
   if (window.endMonthOffset > window.startMonthOffset) {
-    return monthIdx > window.startMonthOffset && monthIdx <= window.endMonthOffset;
+    return (
+      monthIdx > window.startMonthOffset && monthIdx <= window.endMonthOffset
+    );
   }
   return monthIdx === Math.max(1, window.startMonthOffset);
 }
@@ -529,13 +617,15 @@ export function validatePeriodicBuyBudget(
   const checkMonths = new Set<number>();
   for (const op of buyOps) {
     const w = resolved[op.id];
-    if (!w) continue;
+    if (!w || w.status === 'completed') continue;
     checkMonths.add(
-      w.endMonthOffset > w.startMonthOffset
-        ? w.startMonthOffset + 1
-        : Math.max(1, w.startMonthOffset),
+      w.rawStartMonthOffset <= 0
+        ? 1
+        : w.endMonthOffset > w.startMonthOffset
+          ? w.startMonthOffset + 1
+          : Math.max(1, w.startMonthOffset),
     );
-    if (w.endMonthOffset > w.startMonthOffset) {
+    if (w.endMonthOffset > 0) {
       checkMonths.add(w.endMonthOffset);
     }
   }
@@ -599,7 +689,9 @@ export function buildTimelineLayoutLanes(
       const resolved = resolvedMap[op.id];
       if (!resolved) return null;
       const visualStart = Math.min(totalMonths, resolved.startMonthOffset);
-      const rawEnd = Math.min(totalMonths, resolved.endMonthOffset);
+      const rawEnd = resolved.isOpenEnded
+        ? totalMonths
+        : Math.min(totalMonths, resolved.endMonthOffset);
       const visualEnd =
         op.frequency === 'once'
           ? Math.min(totalMonths, visualStart + minVisualMonths)
@@ -641,11 +733,14 @@ export function buildTimelineLayoutLanes(
     }
 
     const topPct = roundTo2((item.resolved.startMonthOffset / totalMonths) * 100);
+    const effectiveEndMonths = item.resolved.isOpenEnded
+      ? totalMonths
+      : Math.min(totalMonths, item.resolved.endMonthOffset);
     const rawHeightPct =
       item.op.frequency === 'once'
         ? 0
         : roundTo2(
-            ((Math.min(totalMonths, item.resolved.endMonthOffset) -
+            ((effectiveEndMonths -
               Math.min(totalMonths, item.resolved.startMonthOffset)) /
               totalMonths) *
               100,
@@ -754,14 +849,15 @@ const OP_EXECUTION_ORDER: Readonly<Record<FutureOperation['kind'], number>> = {
 
 /**
  * Motor contable mensual continuo de máxima fiabilidad:
- * 1. Exclusión estricta de inversiones desmarcadas (cero inyecciones fantasma al simular sin BTC u otro activo).
- * 2. Ventanas periódicas exactas `(start, end]` sin off-by-one (240 / 120 / 240 meses exactos).
- * 3. Flujo de caja continuo: el sueldo entra mientras `m <= salaryEndMonth`; los gastos de vida
- *    (`cashflow.expenses`) se cobran TODOS los meses (antes y después de la jubilación, incluso si Sueldo = 0 €).
- * 4. Impuestos multi-país (12 países o personalizados) con tramos indexados automáticamente a la inflación
- *    de cada año futuro + retención automática sobre intereses de cuentas remuneradas.
- * 5. Retiradas en modo Proporcional o Por Activo, con importe en Neto (gross-up exacto por tramos) o Bruto.
- * 6. Alerta roja únicamente cuando la SUMA DE TODO EL EFECTIVO llega a 0 € y queda un pago/gasto sin cubrir.
+ * 1. Exclusión estricta de inversiones desmarcadas (cero inyecciones fantasma).
+ * 2. "Hoy" siempre parte de la foto real del último checkpoint (sin inventar crecimiento pasado).
+ * 3. Operaciones ancladas a fechas exactas (`completed` / `active` / `upcoming`) + soporte ∞ (`next_operation`).
+ * 4. Flujo de caja continuo: el sueldo entra hasta `salaryEndDate` (o `salaryEndYears`); los gastos de vida
+ *    (`cashflow.expenses`) se cobran TODOS los meses (antes y después de la jubilación).
+ * 5. Impuestos multi-país (12 países o personalizados) con tramos indexados automáticamente a la inflación
+ *    + retención automática sobre intereses de cuentas remuneradas.
+ * 6. Retiradas en modo Proporcional o Por Activo, con importe en Neto (gross-up exacto) o Bruto.
+ * 7. Alerta roja únicamente cuando la SUMA DE TODO EL EFECTIVO llega a 0 € y queda un pago/gasto sin cubrir.
  */
 export function buildSimulatedTimelineProjection(params: {
   readonly checkpoints: readonly PortfolioCheckpoint[];
@@ -825,12 +921,13 @@ export function buildSimulatedTimelineProjection(params: {
   );
 
   const cashflowTotals = computeCashflowTotals(simulationPlan.cashflow);
-  const salaryEndMonth: number | null =
-    typeof simulationPlan.cashflow.salaryEndYears === 'number' &&
-    Number.isFinite(simulationPlan.cashflow.salaryEndYears) &&
-    simulationPlan.cashflow.salaryEndYears >= 0
-      ? Math.round(simulationPlan.cashflow.salaryEndYears * 12)
-      : null;
+  const salaryEndMonth = resolveSalaryEndMonthOffset(
+    simulationPlan.cashflow,
+    todayDate,
+  );
+
+  // El punto "Hoy" siempre parte de la foto del último checkpoint cuando existen checkpoints
+  const latestCheckpoint = getLatestCheckpoint(checkpoints);
 
   // 1. Inicializar mapa de activos simulados
   const assetsMap = new Map<string, SimAssetState>();
@@ -886,6 +983,21 @@ export function buildSimulatedTimelineProjection(params: {
   for (const perf of performances) {
     const isCash = isCashCategory(perf.holding.category);
     const isActive = isCash || enabledHoldingIds.has(perf.holding.id);
+
+    // Si hay último checkpoint, "Hoy" refleja exactamente los saldos de ese último checkpoint
+    let startAmountEur = perf.holding.amountEur;
+    if (latestCheckpoint) {
+      const snap =
+        latestCheckpoint.holdings.find((h) => h.holdingId === perf.holding.id) ??
+        latestCheckpoint.holdings.find(
+          (h) =>
+            h.category === perf.holding.category && h.name === perf.holding.name,
+        );
+      if (snap) {
+        startAmountEur = snap.amountEur;
+      }
+    }
+
     ensureAsset({
       id: perf.holding.id,
       name: perf.holding.name,
@@ -894,7 +1006,7 @@ export function buildSimulatedTimelineProjection(params: {
       catalogProductId: perf.holding.catalogProductId,
       customAnnualReturnPct: perf.holding.expectedAnnualReturnPct,
       ter: perf.holding.ter,
-      initialBalanceEur: perf.holding.amountEur,
+      initialBalanceEur: startAmountEur,
       isActiveInSimulation: isActive,
     });
   }
@@ -1055,7 +1167,7 @@ export function buildSimulatedTimelineProjection(params: {
   }
   for (const op of simulationPlan.operations) {
     const w = resolvedOperations[op.id];
-    if (!w) continue;
+    if (!w || w.status === 'completed') continue;
     if (w.startMonthOffset >= 0 && w.startMonthOffset <= totalMonths) {
       sampleMonthSet.add(w.startMonthOffset);
     }
@@ -1212,7 +1324,7 @@ export function buildSimulatedTimelineProjection(params: {
     // 3.3 Ejecutar operaciones activas del mes `m` (traspasos -> ventas -> compras -> gastos extra)
     for (const op of orderedOperations) {
       const w = resolvedOperations[op.id];
-      if (!w) continue;
+      if (!w || w.status === 'completed') continue;
 
       let shouldRun = false;
       if (op.frequency === 'once') {
@@ -1220,9 +1332,11 @@ export function buildSimulatedTimelineProjection(params: {
         shouldRun = m === execMonth;
       } else if (isMonthInsidePeriodicWindow(m, w)) {
         const firstActiveMonth =
-          w.endMonthOffset > w.startMonthOffset
-            ? w.startMonthOffset + 1
-            : Math.max(1, w.startMonthOffset);
+          w.rawStartMonthOffset < 0
+            ? ((w.rawStartMonthOffset % 12) + 12) % 12 || 12
+            : w.endMonthOffset > w.startMonthOffset
+              ? w.startMonthOffset + 1
+              : Math.max(1, w.startMonthOffset);
         shouldRun =
           op.frequency === 'monthly' || (m - firstActiveMonth) % 12 === 0;
       }
@@ -1669,6 +1783,12 @@ export function buildSimulatedTimelineProjection(params: {
 
   const sortedSampleMonths = [...sampleMonthSet].sort((a, b) => a - b);
 
+  const todayNote =
+    todayCheckpoint?.note ??
+    (latestCheckpoint && latestCheckpoint.date < todayDate
+      ? `Último checkpoint: ${latestCheckpoint.date}`
+      : undefined);
+
   const timeline: SimulatedTimelinePointMeta[] = [
     ...pastCheckpoints.map((cp) => ({
       date: cp.date,
@@ -1684,9 +1804,9 @@ export function buildSimulatedTimelineProjection(params: {
       timestampMs: todayTimestampMs,
       isToday: true,
       isFuture: false,
-      isCheckpoint: true,
+      isCheckpoint: Boolean(todayCheckpoint),
       ...(todayCheckpoint?.id ? { checkpointId: todayCheckpoint.id } : {}),
-      ...(todayCheckpoint?.note ? { note: todayCheckpoint.note } : {}),
+      ...(todayNote ? { note: todayNote } : {}),
     },
     ...sortedSampleMonths
       .filter((m) => m > 0)

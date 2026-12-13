@@ -15,6 +15,16 @@ const DATE_KEY_REGEX = /^\d{4}-\d{2}-\d{2}$/;
 const VALID_CATEGORIES = new Set<string>(ASSET_CATEGORIES);
 const VALID_SOURCES = new Set<CheckpointSource>(['auto', 'manual', 'merged']);
 
+/** Umbral de antigüedad tras el que se avisa para actualizar datos con un nuevo checkpoint */
+export const CHECKPOINT_STALE_MONTHS = 3;
+
+export interface CheckpointStalenessStatus {
+  readonly isStale: boolean;
+  readonly latestDate: string | null;
+  readonly daysOld: number;
+  readonly monthsOld: number;
+}
+
 function roundTo2(value: number): number {
   return Math.round((value + Number.EPSILON) * 100) / 100;
 }
@@ -77,10 +87,86 @@ export function daysBetweenDateKeys(dateA: string, dateB: string): number {
   return Math.round(diffMs / (24 * 60 * 60 * 1000));
 }
 
+/**
+ * Suma meses calendario exactos a una clave YYYY-MM-DD ajustando el último día del mes.
+ */
+export function addCalendarMonthsToDateKey(
+  dateKey: string,
+  monthsToAdd: number,
+): string {
+  const [yStr, mStr, dStr] = dateKey.split('-');
+  const baseYear = Number(yStr);
+  const baseMonthIdx = Number(mStr) - 1;
+  const baseDay = Number(dStr);
+
+  const totalMonths = baseYear * 12 + baseMonthIdx + monthsToAdd;
+  const targetYear = Math.floor(totalMonths / 12);
+  const targetMonthIdx = ((totalMonths % 12) + 12) % 12;
+
+  const daysInTargetMonth = new Date(
+    Date.UTC(targetYear, targetMonthIdx + 1, 0),
+  ).getUTCDate();
+  const clampedDay = Math.min(baseDay, daysInTargetMonth);
+
+  return `${targetYear}-${String(targetMonthIdx + 1).padStart(2, '0')}-${String(clampedDay).padStart(2, '0')}`;
+}
+
 export function sortCheckpointsChronologically(
   checkpoints: readonly PortfolioCheckpoint[],
 ): PortfolioCheckpoint[] {
   return [...checkpoints].sort((a, b) => a.date.localeCompare(b.date));
+}
+
+/**
+ * Devuelve el checkpoint más reciente por fecha calendario (o null si no existe ninguno).
+ */
+export function getLatestCheckpoint(
+  checkpoints: readonly PortfolioCheckpoint[],
+): PortfolioCheckpoint | null {
+  if (checkpoints.length === 0) return null;
+  const sorted = sortCheckpointsChronologically(checkpoints);
+  return sorted[sorted.length - 1] ?? null;
+}
+
+/**
+ * Comprueba si el último checkpoint tiene más de `maxMonths` (por defecto 3 meses) de antigüedad
+ * respecto a `todayDateKey`, para avisar al usuario de que actualice sus datos.
+ */
+export function evaluateCheckpointStaleness(
+  checkpoints: readonly PortfolioCheckpoint[],
+  todayDateKey: string = getLocalTodayDateKey(),
+  maxMonths = CHECKPOINT_STALE_MONTHS,
+): CheckpointStalenessStatus {
+  const latest = getLatestCheckpoint(checkpoints);
+  if (!latest) {
+    return {
+      isStale: false,
+      latestDate: null,
+      daysOld: 0,
+      monthsOld: 0,
+    };
+  }
+
+  if (latest.date >= todayDateKey) {
+    return {
+      isStale: false,
+      latestDate: latest.date,
+      daysOld: 0,
+      monthsOld: 0,
+    };
+  }
+
+  const daysOld = daysBetweenDateKeys(latest.date, todayDateKey);
+  const monthsOld = Math.floor(daysOld / 30.4375);
+  const staleThresholdDate = addCalendarMonthsToDateKey(latest.date, maxMonths);
+  const isStale = staleThresholdDate < todayDateKey;
+
+  return {
+    isStale,
+    latestDate: latest.date,
+    daysOld,
+    monthsOld,
+  };
 }
 
 export function computeSnapshotsTotalEur(
@@ -167,7 +253,7 @@ export function upsertDailyCheckpoint(
 }
 
 /**
- * Añade un checkpoint manual del pasado (fecha máxima: hoy).
+ * Añade un checkpoint manual (fecha máxima: hoy).
  */
 export function addManualCheckpoint(
   checkpoints: readonly PortfolioCheckpoint[],
@@ -504,7 +590,6 @@ export function sanitizeCheckpoints(
       totalEur: computeSnapshotsTotalEur(holdings),
     };
 
-    // Si hubiera fechas repetidas en un JSON importado, prevalece la más reciente
     const existing = byDate.get(clean.date);
     if (!existing || Date.parse(clean.updatedAt) >= Date.parse(existing.updatedAt)) {
       byDate.set(clean.date, clean);

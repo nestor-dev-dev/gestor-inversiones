@@ -9,6 +9,7 @@ import type {
 } from '../domain/models/portfolio';
 import type { SimulationPlan } from '../domain/models/simulation';
 import {
+  getLatestCheckpoint,
   getLocalTodayDateKey,
   upsertDailyCheckpoint,
 } from '../domain/services/checkpointService';
@@ -35,6 +36,7 @@ export type PortfolioAction =
   | {
       readonly type: 'SET_CHECKPOINTS';
       readonly payload: readonly PortfolioCheckpoint[];
+      readonly syncHoldingsWithLatest?: boolean;
     }
   | {
       readonly type: 'SET_SIMULATION_PLAN';
@@ -102,6 +104,36 @@ function syncCheckpointsWithHoldings(
   return upsertDailyCheckpoint(baseCheckpoints, nextHoldings, {
     dateKey: todayKey,
     nowIso,
+  });
+}
+
+/**
+ * Cuando el usuario introduce o edita el checkpoint más reciente, actualiza también los saldos
+ * de la cartera viva para mantener coherencia 100% entre Cartera y Hoy.
+ */
+function syncHoldingsFromLatestCheckpoint(
+  holdings: readonly PortfolioHolding[],
+  checkpoints: readonly PortfolioCheckpoint[],
+  nowIso: string,
+): readonly PortfolioHolding[] {
+  const latest = getLatestCheckpoint(checkpoints);
+  if (!latest) return holdings;
+
+  return holdings.map((h) => {
+    const snap =
+      latest.holdings.find((s) => s.holdingId === h.id) ??
+      latest.holdings.find(
+        (s) => s.category === h.category && s.name === h.name,
+      );
+    if (!snap) return h;
+
+    const nextAmount = sanitizeAmount(snap.amountEur);
+    if (nextAmount === h.amountEur) return h;
+    return {
+      ...h,
+      amountEur: nextAmount,
+      updatedAt: nowIso,
+    };
   });
 }
 
@@ -194,12 +226,17 @@ export function portfolioReducer(
       };
     }
 
-    case 'SET_CHECKPOINTS':
+    case 'SET_CHECKPOINTS': {
+      const nextHoldings = action.syncHoldingsWithLatest
+        ? syncHoldingsFromLatestCheckpoint(state.holdings, action.payload, now)
+        : state.holdings;
       return {
         ...state,
+        holdings: nextHoldings,
         checkpoints: action.payload,
         lastUpdatedAt: now,
       };
+    }
 
     case 'SET_SIMULATION_PLAN':
       return {

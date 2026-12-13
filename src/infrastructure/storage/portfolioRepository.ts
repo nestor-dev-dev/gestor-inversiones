@@ -334,7 +334,6 @@ function sanitizeFutureOperation(raw: unknown): FutureOperation | null {
     return null;
   }
 
-  // Las operaciones mensuales o anuales no pueden ser transferencias
   const safeKind: OperationKind =
     frequency !== 'once' && kind === 'transfer' ? 'buy' : (kind as OperationKind);
 
@@ -500,6 +499,11 @@ function sanitizeSimulationPlan(raw: unknown): SimulationPlan | undefined {
         .filter((r): r is SalaryRoutingRule => r !== null)
     : [];
 
+  const salaryEndDate =
+    typeof rawCf.salaryEndDate === 'string' && isValidDateKey(rawCf.salaryEndDate)
+      ? rawCf.salaryEndDate
+      : null;
+
   const salaryEndYears =
     typeof rawCf.salaryEndYears === 'number' &&
     Number.isFinite(rawCf.salaryEndYears) &&
@@ -519,6 +523,7 @@ function sanitizeSimulationPlan(raw: unknown): SimulationPlan | undefined {
       typeof rawCf.expensesTrackInflation === 'boolean'
         ? rawCf.expensesTrackInflation
         : true,
+    salaryEndDate,
     salaryEndYears,
     salaryRouting,
   };

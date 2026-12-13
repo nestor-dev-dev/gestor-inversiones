@@ -6,6 +6,7 @@ import {
   addManualCheckpoint,
   areCheckpointsConsecutive,
   deleteCheckpoint,
+  evaluateCheckpointStaleness,
   findNearbyMergeCandidates,
   mergeConsecutiveCheckpoints,
   updateCheckpoint,
@@ -125,17 +126,14 @@ describe('checkpointService', () => {
       },
     ];
 
-    // No consecutivos -> rechazado
     expect(areCheckpointsConsecutive(cps, ['cp-1', 'cp-3'])).toBe(false);
     const badMerge = mergeConsecutiveCheckpoints(cps, ['cp-1', 'cp-3']);
     expect(badMerge.ok).toBe(false);
 
-    // Detecta racha cercana (1, 2, 3 dic están a <= 7 días)
     const suggestions = findNearbyMergeCandidates(cps, 7);
     expect(suggestions).toHaveLength(1);
     expect(suggestions[0].checkpointIds).toEqual(['cp-1', 'cp-2', 'cp-3']);
 
-    // Fusión válida de los 3 consecutivos -> queda 1 con el estado del 3 dic + el del 13 dic
     const merged = mergeConsecutiveCheckpoints(cps, ['cp-1', 'cp-2', 'cp-3']);
     expect(merged.ok).toBe(true);
     if (!merged.ok) return;
@@ -145,10 +143,33 @@ describe('checkpointService', () => {
     expect(merged.checkpoint.totalEur).toBe(1500);
     expect(merged.checkpoint.source).toBe('merged');
 
-    // Borrado
     const afterDelete = deleteCheckpoint(merged.checkpoints, merged.checkpoint.id);
     expect(afterDelete).toHaveLength(1);
     expect(afterDelete[0].id).toBe('cp-4');
+  });
+
+  it('detecta correctamente cuando el último checkpoint tiene más de 3 meses de antigüedad', () => {
+    const makeCp = (date: string): PortfolioCheckpoint => ({
+      id: `cp-${date}`,
+      date,
+      updatedAt: `${date}T12:00:00.000Z`,
+      source: 'manual',
+      holdings: [{ holdingId: 'a', category: 'equity_funds', name: 'A', amountEur: 1000 }],
+      totalEur: 1000,
+    });
+
+    // Exactamente 3 meses (14 sep -> 14 dic): aún en plazo
+    const exact3m = evaluateCheckpointStaleness([makeCp('2026-09-14')], '2026-12-14');
+    expect(exact3m.isStale).toBe(false);
+
+    // 3 meses y 1 día (13 sep -> 14 dic): dispara aviso
+    const over3m = evaluateCheckpointStaleness([makeCp('2026-09-13')], '2026-12-14');
+    expect(over3m.isStale).toBe(true);
+    expect(over3m.latestDate).toBe('2026-09-13');
+    expect(over3m.daysOld).toBe(92);
+
+    // Sin checkpoints: no molesta
+    expect(evaluateCheckpointStaleness([], '2026-12-14').isStale).toBe(false);
   });
 });
 
@@ -210,7 +231,6 @@ describe('timelineProjection (Pasado + Hoy + 50a Futuro)', () => {
       { todayDateKey: '2026-12-13', horizonYears: 50 },
     );
 
-    // 2 checkpoints pasados + 1 punto hoy + 50 años futuro = 53 puntos
     expect(projection.timeline).toHaveLength(53);
     expect(projection.pastCheckpointsCount).toBe(2);
     expect(projection.timeline[0].date).toBe('2026-11-01');
@@ -218,11 +238,9 @@ describe('timelineProjection (Pasado + Hoy + 50a Futuro)', () => {
     expect(projection.timeline[2].date).toBe('2026-12-13');
     expect(projection.timeline[52].date).toBe('2076-12-13');
 
-    // Ordenado de menor rentabilidad (abajo) a mayor rentabilidad (arriba)
     expect(projection.assetSeries[0].holdingId).toBe('low');
     expect(projection.assetSeries[1].holdingId).toBe('high');
 
-    // Totales exactos en pasado y presente
     expect(projection.totalPoints[0][1]).toBe(1500);
     expect(projection.totalPoints[1][1]).toBe(2500);
     expect(projection.totalPoints[2][1]).toBe(3000);

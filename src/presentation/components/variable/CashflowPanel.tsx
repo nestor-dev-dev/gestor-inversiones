@@ -10,14 +10,21 @@ import {
   Wallet,
 } from 'lucide-react';
 import { usePortfolio } from '../../../application/PortfolioContext';
-import {
-  MAX_HORIZON_YEARS,
-  type CashflowConfig,
-  type CashflowPeriodView,
-  type ExpenseCategoryItem,
-  type SalaryRoutingRule,
+import type {
+  CashflowConfig,
+  CashflowPeriodView,
+  ExpenseCategoryItem,
+  SalaryRoutingRule,
 } from '../../../domain/models/simulation';
-import { computeCashflowTotals } from '../../../domain/services/simulationEngine';
+import {
+  getLocalTodayDateKey,
+  isValidDateKey,
+} from '../../../domain/services/checkpointService';
+import {
+  computeCashflowTotals,
+  signedMonthsBetweenDateKeys,
+} from '../../../domain/services/simulationEngine';
+import { addYearsToDateKey } from '../../../domain/services/timelineProjection';
 import { formatEur } from '../../utils/formatters';
 
 interface CashflowPanelProps {
@@ -78,10 +85,10 @@ export function CashflowPanel({ privacyMode }: CashflowPanelProps) {
   const [newRouteReturnPct, setNewRouteReturnPct] = useState('2.5');
   const [newRoutePct, setNewRoutePct] = useState('10');
 
+  const todayKey = getLocalTodayDateKey();
   const isAnnual = cashflow.periodView === 'annual';
   const periodMult = isAnnual ? 12 : 1;
   const periodSuffix = isAnnual ? '€/año' : '€/mes';
-  const currentYear = new Date().getFullYear();
 
   const totals = useMemo(() => computeCashflowTotals(cashflow), [cashflow]);
 
@@ -102,6 +109,30 @@ export function CashflowPanel({ privacyMode }: CashflowPanelProps) {
     );
     return baseMonthly * periodMult;
   }, [periodMult, totals.monthlySalaryEur]);
+
+  const effectiveSalaryEndDate = useMemo<string | null>(() => {
+    if (cashflow.salaryEndDate && isValidDateKey(cashflow.salaryEndDate)) {
+      return cashflow.salaryEndDate;
+    }
+    if (
+      typeof cashflow.salaryEndYears === 'number' &&
+      Number.isFinite(cashflow.salaryEndYears)
+    ) {
+      return addYearsToDateKey(todayKey, Math.round(cashflow.salaryEndYears));
+    }
+    return null;
+  }, [cashflow.salaryEndDate, cashflow.salaryEndYears, todayKey]);
+
+  const salaryRemainingLabel = useMemo(() => {
+    if (!effectiveSalaryEndDate) return null;
+    const monthsLeft = signedMonthsBetweenDateKeys(
+      todayKey,
+      effectiveSalaryEndDate,
+    );
+    if (monthsLeft <= 0) return 'Sin sueldo (finalizado)';
+    const yearsLeft = roundTo2(monthsLeft / 12);
+    return `en ${yearsLeft.toLocaleString('es-ES', { maximumFractionDigits: 1 })}a`;
+  }, [effectiveSalaryEndDate, todayKey]);
 
   const updateCashflow = (patch: Partial<CashflowConfig>) => {
     setCashflowConfig({ ...cashflow, ...patch });
@@ -318,10 +349,6 @@ export function CashflowPanel({ privacyMode }: CashflowPanelProps) {
     totals.monthlySalaryEur > 0
       ? roundTo2((totals.monthlyExpensesEur / totals.monthlySalaryEur) * 100)
       : 0;
-
-  const hasSalaryEnd =
-    typeof cashflow.salaryEndYears === 'number' &&
-    Number.isFinite(cashflow.salaryEndYears);
 
   return (
     <section
@@ -587,55 +614,54 @@ export function CashflowPanel({ privacyMode }: CashflowPanelProps) {
         )}
       </div>
 
-      {/* Fin de cobro de sueldo (jubilación) */}
-      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200/80 bg-slate-50/70 px-2.5 py-2 dark:border-slate-800 dark:bg-slate-950/50">
-        <label className="flex cursor-pointer items-center gap-1.5 text-[11px] font-medium text-slate-700 select-none dark:text-slate-200">
-          <input
-            type="checkbox"
-            checked={hasSalaryEnd}
-            onChange={(e) =>
-              updateCashflow({
-                salaryEndYears: e.target.checked ? 30 : null,
-              })
-            }
-            className="h-3.5 w-3.5 rounded accent-indigo-600"
-          />
-          <Clock className="h-3.5 w-3.5 shrink-0 text-indigo-500" />
-          <span>Dejar de cobrar sueldo en</span>
-        </label>
+      {/* Fin de cobro de sueldo (guardado con fecha exacta fija en el calendario) */}
+      <div className="space-y-1.5 rounded-xl border border-slate-200/80 bg-slate-50/70 px-2.5 py-2 dark:border-slate-800 dark:bg-slate-950/50">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <label className="flex cursor-pointer items-center gap-1.5 text-[11px] font-medium text-slate-700 select-none dark:text-slate-200">
+            <input
+              type="checkbox"
+              checked={effectiveSalaryEndDate !== null}
+              onChange={(e) =>
+                updateCashflow({
+                  salaryEndDate: e.target.checked
+                    ? addYearsToDateKey(todayKey, 30)
+                    : null,
+                  salaryEndYears: null,
+                })
+              }
+              className="h-3.5 w-3.5 rounded accent-indigo-600"
+            />
+            <Clock className="h-3.5 w-3.5 shrink-0 text-indigo-500" />
+            <span>Dejar de cobrar sueldo el</span>
+          </label>
 
-        {hasSalaryEnd ? (
-          <div className="flex items-center gap-1.5">
-            <div className="relative w-18">
-              <input
-                type="number"
-                min={0}
-                max={MAX_HORIZON_YEARS}
-                step={1}
-                value={cashflow.salaryEndYears ?? 30}
-                aria-label="Años hasta dejar de cobrar sueldo"
-                onChange={(e) => {
-                  const parsed = Number(e.target.value);
-                  updateCashflow({
-                    salaryEndYears: Number.isFinite(parsed)
-                      ? Math.max(0, Math.min(MAX_HORIZON_YEARS, Math.round(parsed)))
-                      : 0,
-                  });
-                }}
-                className="tabular-nums-pro w-full rounded-md border border-slate-300 bg-white py-0.5 pr-4 pl-1.5 text-right text-[11px] font-bold text-slate-900 focus:border-indigo-500 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-white"
-              />
-              <span className="pointer-events-none absolute top-1/2 right-1.5 -translate-y-1/2 text-[10px] text-slate-400">
-                a
-              </span>
-            </div>
-            <span className="tabular-nums-pro text-[10px] text-slate-500 dark:text-slate-400">
-              ({currentYear + (cashflow.salaryEndYears ?? 30)})
+          {effectiveSalaryEndDate ? (
+            <span className="tabular-nums-pro rounded bg-indigo-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-700 dark:text-indigo-300">
+              {salaryRemainingLabel}
             </span>
-          </div>
-        ) : (
-          <span className="text-[10px] font-medium text-slate-400 dark:text-slate-500">
-            Todo el horizonte
-          </span>
+          ) : (
+            <span className="text-[10px] font-medium text-slate-400 dark:text-slate-500">
+              Todo el horizonte (∞)
+            </span>
+          )}
+        </div>
+
+        {effectiveSalaryEndDate && (
+          <input
+            type="date"
+            value={effectiveSalaryEndDate}
+            aria-label="Fecha exacta en la que se deja de cobrar sueldo"
+            onChange={(e) => {
+              const nextDate = e.target.value;
+              if (isValidDateKey(nextDate)) {
+                updateCashflow({
+                  salaryEndDate: nextDate,
+                  salaryEndYears: null,
+                });
+              }
+            }}
+            className="tabular-nums-pro w-full rounded-md border border-slate-300 bg-white px-2 py-1 text-[11px] font-semibold text-slate-900 focus:border-indigo-500 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-white"
+          />
         )}
       </div>
 

@@ -9,6 +9,7 @@ import {
   Info,
   Lock,
   Plus,
+  RefreshCw,
   Sparkles,
   TrendingDown,
   TrendingUp,
@@ -145,6 +146,16 @@ function formatTimestampShortEs(ms: number, includeDay: boolean): string {
   });
 }
 
+function formatDateKeyShortEs(dateKey: string): string {
+  const [y, m, d] = dateKey.split('-').map(Number);
+  if (!y || !m || !d) return dateKey;
+  return new Date(y, m - 1, d).toLocaleDateString('es-ES', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+  });
+}
+
 function niceAxisMax(rawMax: number): number | undefined {
   if (!Number.isFinite(rawMax) || rawMax <= 0) return undefined;
   const padded = rawMax * 1.12;
@@ -276,7 +287,13 @@ export function VariableWorkspaceView({
   onOpenAddAsset,
   onNotify,
 }: VariableWorkspaceViewProps) {
-  const { state, checkpoints, simulationPlan, setTaxConfig } = usePortfolio();
+  const {
+    state,
+    checkpoints,
+    checkpointStaleness,
+    simulationPlan,
+    setTaxConfig,
+  } = usePortfolio();
 
   const [database, setDatabase] = useState<HistoricalReturnsDatabase>(() =>
     getInitialReturnsDatabase(),
@@ -1235,11 +1252,11 @@ export function VariableWorkspaceView({
         });
       }
 
-      // 2. Raya vertical en el inicio de CADA operación futura
+      // 2. Raya vertical en el inicio de CADA operación futura (no completada)
       const futureOpMarkers = simulationPlan.operations
         .map((op) => {
           const resolved = simulatedProjection.resolvedOperations[op.id];
-          if (!resolved) return null;
+          if (!resolved || resolved.status === 'completed') return null;
           const ts = dateKeyToUtcNoonMs(resolved.startDate);
           if (ts <= simulatedProjection.todayTimestampMs + 1000) return null;
           if (ts < winStartTs - 1000 || ts > winEndTs + 1000) return null;
@@ -1376,7 +1393,7 @@ export function VariableWorkspaceView({
 
           return {
             value: [ts, val] as [number, number],
-            symbol: isDeficit || isCp ? 'circle' : 'none',
+            symbol: isDeficit || isCp || isToday ? 'circle' : 'none',
             symbolSize: isDeficit ? 8 : isToday ? 8 : 5,
             itemStyle: isDeficit
               ? {
@@ -1823,8 +1840,8 @@ export function VariableWorkspaceView({
           </h2>
           <p className="hidden text-xs text-slate-500 sm:block dark:text-slate-400">
             Evolución real con checkpoints hasta Hoy, sueldo y gastos,
-            operaciones futuras con impuestos indexados a inflación y proyección
-            a {effectiveHorizonYears} años
+            operaciones futuras con fechas fijas e impuestos indexados a
+            inflación a {effectiveHorizonYears} años
           </p>
         </div>
 
@@ -2007,6 +2024,35 @@ export function VariableWorkspaceView({
                   ? ` · Inflación (${inflationRatePct}%)`
                   : ''}
               </p>
+
+              {/* Aviso automático si el último checkpoint tiene más de 3 meses de antigüedad */}
+              {chartMode === 'future' &&
+                checkpointStaleness.isStale &&
+                checkpointStaleness.latestDate && (
+                  <div className="mb-1.5 flex items-center justify-between gap-2 rounded-lg border border-amber-500/45 bg-amber-500/12 px-2.5 py-1 text-[10px] font-semibold text-amber-800 sm:text-[11px] dark:text-amber-200">
+                    <div className="flex min-w-0 items-center gap-1.5">
+                      <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-500" />
+                      <span className="truncate">
+                        Último checkpoint del{' '}
+                        <strong>
+                          {formatDateKeyShortEs(checkpointStaleness.latestDate)}
+                        </strong>{' '}
+                        (hace {checkpointStaleness.monthsOld}m). Actualiza tus
+                        datos.
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        scrollToElement('variable-checkpoints-panel')
+                      }
+                      className="inline-flex shrink-0 items-center gap-1 rounded-md bg-amber-500 px-2 py-0.5 text-[10px] font-bold text-slate-950 transition-colors hover:bg-amber-400"
+                    >
+                      <RefreshCw className="h-2.5 w-2.5" />
+                      <span>Actualizar</span>
+                    </button>
+                  </div>
+                )}
 
               {/* Aviso rojo estricto: SOLO aparece si la suma total del efectivo llega a 0 € */}
               {chartMode === 'future' &&

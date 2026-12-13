@@ -49,10 +49,13 @@ import { DEFAULT_TAX_CONFIG, type TaxConfig } from '../domain/models/tax';
 import {
   addManualCheckpoint as addManualCheckpointDomain,
   deleteCheckpoint as deleteCheckpointDomain,
+  evaluateCheckpointStaleness,
+  getLatestCheckpoint,
   getLocalTodayDateKey,
   mergeConsecutiveCheckpoints,
   updateCheckpoint as updateCheckpointDomain,
   upsertDailyCheckpoint,
+  type CheckpointStalenessStatus,
 } from '../domain/services/checkpointService';
 import {
   analyzePlatforms,
@@ -60,6 +63,7 @@ import {
 } from '../domain/services/platformAnalyzer';
 import { calculatePortfolioSummary } from '../domain/services/portfolioCalculator';
 import { computeMinRequiredHorizonYears } from '../domain/services/simulationEngine';
+import { addYearsToDateKey } from '../domain/services/timelineProjection';
 import {
   parsePortfolioFromJson,
   serializeHoldingsToCsv,
@@ -80,6 +84,7 @@ import {
 export interface PortfolioContextValue {
   readonly state: PortfolioState;
   readonly checkpoints: readonly PortfolioCheckpoint[];
+  readonly checkpointStaleness: CheckpointStalenessStatus;
   readonly simulationPlan: SimulationPlan;
   readonly summary: PortfolioSummary;
   readonly platformExposures: readonly PlatformExposure[];
@@ -370,18 +375,19 @@ function matchHoldingByIsinOrKeywords(
 }
 
 /**
- * Plan Maestro por defecto (3 Etapas · 50 años) alineado con la especificación oficial:
- * - Sueldo 2.500 €/mes hasta Año 30 (jubilación) · Gastos 1.500 €/mes (+IPC continuos toda la vida)
- * - 4% del sueldo (100 €/mes) a Cuenta Remunerada Trade Republic (colchón)
- * - Etapa 1 (0–20a): 900 €/mes (+IPC) -> 80% MSCI ACWI IMI, 18% Nasdaq 100, 2% Bitcoin (0% Oro)
- * - Etapa 2 (20–30a): 900 €/mes (+IPC) -> 50% Vanguard RF Corto Plazo, 40% Oro Físico, 10% ACWI
- *   + Traspasos exentos automáticos en España (0 €): Nasdaq -> ACWI (Año 22) y Escudo RF ACWI -> Bonos (Año 25)
- * - Etapa 3 (30–50a): Retirada mensual PROPORCIONAL de 1.500 €/mes NETOS (+IPC) hacia Trade Republic
- *   (los impuestos IRPF indexados a inflación se calculan automáticamente y el neto cubre exactamente los 1.500 €/mes de gastos).
+ * Plan Maestro por defecto (3 Etapas · 50 años) con FECHAS EXACTAS congeladas:
+ * - Con el paso de los años, al añadir checkpoints te acercas a cada fecha en lugar de alejarse.
+ * - Etapa 3 usa fin "Próxima operación" (∞) para continuar indefinidamente sin bloquear el horizonte.
  */
 function buildMasterStrategyPlan(
   holdings: readonly PortfolioHolding[],
 ): SimulationPlan {
+  const todayKey = getLocalTodayDateKey();
+  const dateY20 = addYearsToDateKey(todayKey, 20);
+  const dateY22 = addYearsToDateKey(todayKey, 22);
+  const dateY25 = addYearsToDateKey(todayKey, 25);
+  const dateY30 = addYearsToDateKey(todayKey, 30);
+
   const usedIds = new Set<string>();
 
   const acwiHolding = matchHoldingByIsinOrKeywords(
@@ -487,14 +493,14 @@ function buildMasterStrategyPlan(
       };
 
   const operations: FutureOperation[] = [
-    // ETAPA 1: Acumulación (Hoy -> Año 20) · 80% ACWI / 18% Nasdaq / 2% BTC (900 €/mes +IPC)
+    // ETAPA 1: Acumulación (Hoy -> +20a fecha fija) · 80% ACWI / 18% Nasdaq / 2% BTC
     {
       id: 'master-op-stage1',
       name: 'Etapa 1 · Acumulación (80/18/2)',
       frequency: 'monthly',
       kind: 'buy',
-      start: { mode: 'relative_years', relativeYears: 0 },
-      end: { mode: 'relative_years', relativeYears: 20 },
+      start: { mode: 'exact', exactDate: todayKey },
+      end: { mode: 'exact', exactDate: dateY20 },
       adjustForInflation: true,
       lines: [
         buildLineFromHoldingOrFallback('m-l1-acwi', acwiHolding, ACWI_FALLBACK, 720),
@@ -504,14 +510,14 @@ function buildMasterStrategyPlan(
       notes: '80% MSCI ACWI IMI · 18% Nasdaq 100 · 2% Bitcoin (Oro 0% en Etapa 1)',
     },
 
-    // ETAPA 2: Dinero nuevo defensivo (Año 20 -> Año 30) · 50% RF / 40% Oro / 10% ACWI (900 €/mes +IPC)
+    // ETAPA 2: Dinero nuevo defensivo (+20a -> +30a fecha fija) · 50% RF / 40% Oro / 10% ACWI
     {
       id: 'master-op-stage2',
       name: 'Etapa 2 · Transición (50/40/10)',
       frequency: 'monthly',
       kind: 'buy',
-      start: { mode: 'relative_years', relativeYears: 20 },
-      end: { mode: 'relative_years', relativeYears: 30 },
+      start: { mode: 'exact', exactDate: dateY20 },
+      end: { mode: 'exact', exactDate: dateY30 },
       adjustForInflation: true,
       lines: [
         buildLineFromHoldingOrFallback('m-l2-rf', rfHolding, RF_FALLBACK, 450),
@@ -527,7 +533,7 @@ function buildMasterStrategyPlan(
       name: 'Traspaso Nasdaq → ACWI',
       frequency: 'once',
       kind: 'transfer',
-      start: { mode: 'relative_years', relativeYears: 22 },
+      start: { mode: 'exact', exactDate: dateY22 },
       adjustForInflation: false,
       taxOverride: 'auto',
       sourceAsset: buildLineFromHoldingOrFallback(
@@ -553,7 +559,7 @@ function buildMasterStrategyPlan(
       name: 'Escudo RF (ACWI → Bonos)',
       frequency: 'once',
       kind: 'transfer',
-      start: { mode: 'relative_years', relativeYears: 25 },
+      start: { mode: 'exact', exactDate: dateY25 },
       adjustForInflation: false,
       taxOverride: 'auto',
       sourceAsset: buildLineFromHoldingOrFallback(
@@ -573,15 +579,14 @@ function buildMasterStrategyPlan(
       notes: 'Construcción del cubo de 3–5 años de gastos en Renta Fija Corto Plazo',
     },
 
-    // ETAPA 3: Jubilación y retirada proporcional NETA (Año 30 -> Año 50) · 1.500 €/mes netos (+IPC)
-    // Los gastos mensuales de 1.500 €/mes (+IPC) configurados en Sueldo y Gastos se pagan automáticamente con esta retirada.
+    // ETAPA 3: Jubilación y retirada proporcional NETA (+30a -> ∞ hasta próxima operación)
     {
       id: 'master-op-stage3',
       name: 'Etapa 3 · Jubilación (Retirada)',
       frequency: 'monthly',
       kind: 'sell',
-      start: { mode: 'relative_years', relativeYears: 30 },
-      end: { mode: 'relative_years', relativeYears: 50 },
+      start: { mode: 'exact', exactDate: dateY30 },
+      end: { mode: 'next_operation' },
       adjustForInflation: true,
       taxOverride: 'auto',
       sellAllocationMode: 'proportional',
@@ -589,7 +594,7 @@ function buildMasterStrategyPlan(
       totalAmountEur: 1500,
       lines: [],
       cashAccount: remAccountRef,
-      notes: 'Retirada mensual proporcional de 1.500 €/mes netos (+IPC) sobre todos los activos invertidos',
+      notes: 'Retirada mensual proporcional de 1.500 €/mes netos (+IPC) indefinida (∞)',
     },
   ];
 
@@ -605,7 +610,8 @@ function buildMasterStrategyPlan(
       ],
       salaryTracksInflation: true,
       expensesTrackInflation: true,
-      salaryEndYears: 30,
+      salaryEndDate: dateY30,
+      salaryEndYears: null,
       salaryRouting: remCashHolding
         ? [
             {
@@ -650,6 +656,11 @@ export function PortfolioProvider({
   const checkpoints = useMemo<readonly PortfolioCheckpoint[]>(
     () => state.checkpoints ?? [],
     [state.checkpoints],
+  );
+
+  const checkpointStaleness = useMemo<CheckpointStalenessStatus>(
+    () => evaluateCheckpointStaleness(checkpoints),
+    [checkpoints],
   );
 
   // Si aún no hay plan guardado y ya hay activos en cartera, arranca con el Plan Maestro
@@ -706,7 +717,12 @@ export function PortfolioProvider({
     }): CheckpointMutationResult => {
       const result = addManualCheckpointDomain(checkpoints, input);
       if (result.ok) {
-        dispatch({ type: 'SET_CHECKPOINTS', payload: result.checkpoints });
+        const latest = getLatestCheckpoint(result.checkpoints);
+        dispatch({
+          type: 'SET_CHECKPOINTS',
+          payload: result.checkpoints,
+          syncHoldingsWithLatest: latest?.id === result.checkpoint.id,
+        });
       }
       return result;
     },
@@ -724,7 +740,13 @@ export function PortfolioProvider({
     ): CheckpointMutationResult => {
       const result = updateCheckpointDomain(checkpoints, checkpointId, patch);
       if (result.ok) {
-        dispatch({ type: 'SET_CHECKPOINTS', payload: result.checkpoints });
+        const latest = getLatestCheckpoint(result.checkpoints);
+        dispatch({
+          type: 'SET_CHECKPOINTS',
+          payload: result.checkpoints,
+          syncHoldingsWithLatest:
+            Boolean(patch.holdings) && latest?.id === result.checkpoint.id,
+        });
       }
       return result;
     },
@@ -948,6 +970,7 @@ export function PortfolioProvider({
     () => ({
       state,
       checkpoints,
+      checkpointStaleness,
       simulationPlan,
       summary,
       platformExposures,
@@ -984,6 +1007,7 @@ export function PortfolioProvider({
     [
       state,
       checkpoints,
+      checkpointStaleness,
       simulationPlan,
       summary,
       platformExposures,

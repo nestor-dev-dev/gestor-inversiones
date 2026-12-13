@@ -35,7 +35,9 @@ export interface CashflowConfig {
   readonly expenses: readonly ExpenseCategoryItem[];
   readonly salaryTracksInflation: boolean;
   readonly expensesTrackInflation: boolean;
-  /** Años durante los que se cobra sueldo (ej. 30 hasta jubilación). null/undefined = todo el horizonte */
+  /** Fecha exacta YYYY-MM-DD en la que se deja de cobrar sueldo (fija en el tiempo). null = todo el horizonte */
+  readonly salaryEndDate?: string | null;
+  /** Respaldo heredado si no hay salaryEndDate (años desde hoy). null/undefined = todo el horizonte */
   readonly salaryEndYears?: number | null;
   readonly salaryRouting: readonly SalaryRoutingRule[];
 }
@@ -59,12 +61,13 @@ export type OperationTaxMode = 'spain_brackets' | 'custom_flat';
 export type OperationTaxOverride = 'auto' | 'taxable' | 'exempt';
 export type SellAllocationMode = 'proportional' | 'custom';
 export type SellAmountBasis = 'net' | 'gross';
+export type OperationLifecycleStatus = 'completed' | 'active' | 'upcoming';
 
 export interface OperationDateSpec {
   readonly mode: DateAnchorMode;
   /** Fecha exacta YYYY-MM-DD (cuando mode === 'exact') */
   readonly exactDate?: string;
-  /** Años desde hoy (cuando mode === 'relative_years') */
+  /** Años desde hoy (solo usado como atajo o compatibilidad con planes previos) */
   readonly relativeYears?: number;
 }
 
@@ -133,7 +136,7 @@ export interface FutureOperation {
 }
 
 export interface SimulationPlan {
-  /** Horizonte en años (mínimo dinámico = fin de la última operación; máx. 80) */
+  /** Horizonte en años (mínimo dinámico; máx. 80) */
   readonly horizonYears: number;
   /** Régimen fiscal del simulador (12 países o personalizado, indexado a inflación) */
   readonly taxConfig?: TaxConfig;
@@ -145,9 +148,19 @@ export interface ResolvedOperationWindow {
   readonly operationId: string;
   readonly startDate: string;
   readonly endDate: string;
+  /** Meses desde hoy acotados a >= 0 (posición visual en el futuro) */
   readonly startMonthOffset: number;
   readonly endMonthOffset: number;
+  /** Meses reales con signo desde hoy (negativos si ya empezó o terminó en el pasado) */
+  readonly rawStartMonthOffset: number;
+  readonly rawEndMonthOffset: number;
   readonly durationYears: number;
+  /** Años restantes desde hoy hasta el fin de la operación (0 si ya finalizó) */
+  readonly remainingYears: number;
+  /** true cuando la operación tiene fin "Próxima operación" y ninguna operación posterior la cierra (∞) */
+  readonly isOpenEnded: boolean;
+  /** Estado respecto a Hoy: finalizada en el pasado, activa actualmente o programada a futuro */
+  readonly status: OperationLifecycleStatus;
 }
 
 export interface WithdrawalRateStyle {
@@ -258,6 +271,7 @@ export const DEFAULT_CASHFLOW_CONFIG: CashflowConfig = {
   expenses: DEFAULT_EXPENSE_ITEMS,
   salaryTracksInflation: true,
   expensesTrackInflation: true,
+  salaryEndDate: null,
   salaryEndYears: null,
   salaryRouting: [],
 };

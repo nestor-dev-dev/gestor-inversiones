@@ -5,6 +5,7 @@ import {
   ArrowLeftRight,
   CalendarClock,
   Check,
+  CheckCircle2,
   Clock,
   Flame,
   Globe,
@@ -25,6 +26,7 @@ import {
   type AssetCategoryId,
 } from '../../../domain/models/asset';
 import {
+  DEFAULT_CHAIN_OFFSET_YEARS,
   DEFAULT_CUSTOM_TAX_RATE_PCT,
   MAX_HORIZON_YEARS,
   SALARY_CASH_ID,
@@ -44,13 +46,18 @@ import {
   type SellAmountBasis,
 } from '../../../domain/models/simulation';
 import { DEFAULT_TAX_CONFIG } from '../../../domain/models/tax';
-import { getLocalTodayDateKey } from '../../../domain/services/checkpointService';
 import {
+  getLocalTodayDateKey,
+  isValidDateKey,
+} from '../../../domain/services/checkpointService';
+import {
+  addMonthsToDateKey,
   buildTimelineLayoutLanes,
   computeCashflowTotals,
   doesOperationPayTaxes,
   getDefaultStartSpecForNewOperation,
   getOperationTotalAmountEur,
+  signedMonthsBetweenDateKeys,
   validatePeriodicBuyBudget,
 } from '../../../domain/services/simulationEngine';
 import {
@@ -188,6 +195,31 @@ function formatDateShort(dateKey: string): string {
   });
 }
 
+function formatDateFull(dateKey: string): string {
+  const [y, m, d] = dateKey.split('-').map(Number);
+  if (!y || !m || !d) return dateKey;
+  return new Date(y, m - 1, d).toLocaleDateString('es-ES', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+  });
+}
+
+function formatRelativeHint(targetDate: string, todayDate: string): string {
+  if (!isValidDateKey(targetDate)) return '';
+  const monthsDiff = signedMonthsBetweenDateKeys(todayDate, targetDate);
+  if (monthsDiff === 0) return 'Hoy';
+  const years = Math.round((Math.abs(monthsDiff) / 12) * 10) / 10;
+  if (monthsDiff < 0) {
+    return years < 1
+      ? `hace ${Math.abs(monthsDiff)}m`
+      : `hace ${years.toLocaleString('es-ES')}a`;
+  }
+  return years < 1
+    ? `en ${monthsDiff}m`
+    : `en ${years.toLocaleString('es-ES')}a`;
+}
+
 function rgbToRgba(rgb: string, alpha: number): string {
   const match = rgb.match(/\d+/g);
   if (!match || match.length < 3) return rgb;
@@ -301,6 +333,19 @@ export function OperationsTimelinePanel({
     };
   };
 
+  /** Calcula la fecha exacta resultante cuando en creación se elige "Última operación" */
+  const resolveLastOperationAnchorDate = (): string => {
+    if (operations.length === 0) return todayKey;
+    const lastOp = operations[operations.length - 1];
+    const lastRes = resolvedOperations[lastOp.id];
+    if (!lastRes) return todayKey;
+    if (lastOp.frequency !== 'once' && lastOp.end?.mode === 'next_operation') {
+      const base = lastRes.startDate > todayKey ? lastRes.startDate : todayKey;
+      return addMonthsToDateKey(base, DEFAULT_CHAIN_OFFSET_YEARS * 12);
+    }
+    return lastRes.endDate;
+  };
+
   const openCreateEditor = () => {
     const defaultStart = getDefaultStartSpecForNewOperation(
       operations,
@@ -327,7 +372,7 @@ export function OperationsTimelinePanel({
       startExactDate: defaultStart.exactDate ?? todayKey,
       startRelativeYears: String(defaultStart.relativeYears ?? 0),
       endMode: 'next_operation',
-      endExactDate: `${Number(todayKey.slice(0, 4)) + 10}${todayKey.slice(4)}`,
+      endExactDate: addMonthsToDateKey(todayKey, 120),
       endRelativeYears: '10',
       adjustForInflation: true,
       taxOverride: 'auto',
@@ -351,6 +396,8 @@ export function OperationsTimelinePanel({
   };
 
   const openEditEditor = (op: FutureOperation) => {
+    const resolved = resolvedOperations[op.id];
+
     const mapLineToDraft = (l: OperationAssetLine): DraftLine => {
       const existsInPortfolio =
         l.assetId === SALARY_CASH_ID ||
@@ -421,6 +468,19 @@ export function OperationsTimelinePanel({
           1500),
     );
 
+    // Al editar, SIEMPRE se abre con fecha exacta (nunca "Dentro de X años");
+    // únicamente conserva "Próxima operación (∞)" si el fin estaba marcado así.
+    const exactStartDate =
+      op.start.mode === 'exact' && op.start.exactDate
+        ? op.start.exactDate
+        : (resolved?.startDate ?? todayKey);
+
+    const endIsNextOp = op.end?.mode === 'next_operation';
+    const exactEndDate =
+      op.end?.mode === 'exact' && op.end.exactDate
+        ? op.end.exactDate
+        : (resolved?.endDate ?? addMonthsToDateKey(exactStartDate, 120));
+
     setFormError(null);
     setEditor({
       mode: 'edit',
@@ -428,14 +488,12 @@ export function OperationsTimelinePanel({
       name: op.name,
       frequency: op.frequency,
       kind: op.kind,
-      startMode: op.start.mode,
-      startExactDate: op.start.exactDate ?? todayKey,
-      startRelativeYears: String(op.start.relativeYears ?? 0),
-      endMode: op.end?.mode ?? 'next_operation',
-      endExactDate:
-        op.end?.exactDate ??
-        `${Number(todayKey.slice(0, 4)) + 10}${todayKey.slice(4)}`,
-      endRelativeYears: String(op.end?.relativeYears ?? 10),
+      startMode: 'exact',
+      startExactDate: exactStartDate,
+      startRelativeYears: '0',
+      endMode: endIsNextOp ? 'next_operation' : 'exact',
+      endExactDate: exactEndDate,
+      endRelativeYears: '10',
       adjustForInflation: op.adjustForInflation,
       taxOverride: inferredTaxOverride,
       taxMode: op.taxMode ?? 'spain_brackets',
@@ -461,7 +519,40 @@ export function OperationsTimelinePanel({
     });
   };
 
-  // En PC centra dentro del scroll izquierdo; en móvil descuenta header + gráfico sticky para que nunca lo tape
+  // Fechas exactas calculadas en vivo dentro del editor
+  const previewStartDate = useMemo(() => {
+    if (!editor) return todayKey;
+    if (editor.startMode === 'exact') {
+      return isValidDateKey(editor.startExactDate)
+        ? editor.startExactDate
+        : todayKey;
+    }
+    if (editor.startMode === 'relative_years') {
+      const yrs = Math.min(
+        MAX_HORIZON_YEARS,
+        parsePositiveNumber(editor.startRelativeYears),
+      );
+      return addMonthsToDateKey(todayKey, Math.round(yrs * 12));
+    }
+    return resolveLastOperationAnchorDate();
+  }, [editor, operations, resolvedOperations, todayKey]);
+
+  const previewEndDate = useMemo(() => {
+    if (!editor || editor.frequency === 'once') return null;
+    if (editor.endMode === 'next_operation') return null; // ∞
+    if (editor.endMode === 'exact') {
+      return isValidDateKey(editor.endExactDate)
+        ? editor.endExactDate
+        : addMonthsToDateKey(previewStartDate, 120);
+    }
+    const yrs = Math.min(
+      MAX_HORIZON_YEARS,
+      parsePositiveNumber(editor.endRelativeYears),
+    );
+    return addMonthsToDateKey(todayKey, Math.round(yrs * 12));
+  }, [editor, previewStartDate, todayKey]);
+
+  // En PC centra dentro del scroll izquierdo; en móvil descuenta header + gráfico sticky
   const handleSelectGanttBlock = (opId: string) => {
     setExpandedOpId(opId);
     const targetRow = detailRowRefs.current[opId];
@@ -697,27 +788,35 @@ export function OperationsTimelinePanel({
     if (!editor) return;
     setFormError(null);
 
-    const startSpec: OperationDateSpec =
-      editor.startMode === 'exact'
-        ? { mode: 'exact', exactDate: editor.startExactDate }
-        : editor.startMode === 'relative_years'
-          ? {
-              mode: 'relative_years',
-              relativeYears: parsePositiveNumber(editor.startRelativeYears),
-            }
-          : { mode: 'last_operation' };
+    if (!isValidDateKey(previewStartDate)) {
+      setFormError('Introduce una fecha de inicio válida.');
+      return;
+    }
 
-    const endSpec: OperationDateSpec | undefined =
-      editor.frequency === 'once'
-        ? undefined
-        : editor.endMode === 'exact'
-          ? { mode: 'exact', exactDate: editor.endExactDate }
-          : editor.endMode === 'relative_years'
-            ? {
-                mode: 'relative_years',
-                relativeYears: parsePositiveNumber(editor.endRelativeYears),
-              }
-            : { mode: 'next_operation' };
+    // Congela SIEMPRE la fecha exacta de inicio al guardar (para que con los años te acerques a ella)
+    const startSpec: OperationDateSpec = {
+      mode: 'exact',
+      exactDate: previewStartDate,
+    };
+
+    let endSpec: OperationDateSpec | undefined;
+    if (editor.frequency !== 'once') {
+      if (editor.endMode === 'next_operation') {
+        endSpec = { mode: 'next_operation' };
+      } else {
+        if (!previewEndDate || !isValidDateKey(previewEndDate)) {
+          setFormError('Introduce una fecha de fin válida.');
+          return;
+        }
+        if (previewEndDate < previewStartDate) {
+          setFormError(
+            'La fecha de fin no puede ser anterior a la fecha de inicio.',
+          );
+          return;
+        }
+        endSpec = { mode: 'exact', exactDate: previewEndDate };
+      }
+    }
 
     const isProportionalSell =
       editor.kind === 'sell' && editor.sellAllocationMode === 'proportional';
@@ -1019,62 +1118,100 @@ export function OperationsTimelinePanel({
                   />
                 </div>
 
-                {/* 4. Fechas */}
+                {/* 4. Fechas: al crear permite "Dentro de X años" y congela fecha exacta; al editar solo muestra fecha exacta o ∞ */}
                 <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  {/* Inicio */}
                   <div className="space-y-1.5 rounded-xl border border-slate-200/80 bg-slate-50/70 p-2.5 dark:border-slate-800 dark:bg-slate-950/60">
-                    <span className="text-[10px] font-semibold text-slate-500 uppercase dark:text-slate-400">
-                      {editor.frequency === 'once'
-                        ? 'Fecha realización'
-                        : 'Inicio'}
-                    </span>
-                    <select
-                      value={editor.startMode}
-                      aria-label="Modo de fecha de inicio"
-                      onChange={(e) =>
-                        setEditor((prev) =>
-                          prev
-                            ? {
-                                ...prev,
-                                startMode: e.target.value as DateAnchorMode,
-                              }
-                            : null,
-                        )
-                      }
-                      className="w-full rounded-md border border-slate-300 bg-white px-2 py-1 text-xs font-medium text-slate-900 focus:border-indigo-500 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-white"
-                    >
-                      <option value="last_operation">Última operación</option>
-                      <option value="relative_years">Dentro de X años</option>
-                      <option value="exact">Fecha exacta</option>
-                    </select>
+                    <div className="flex items-center justify-between gap-1">
+                      <span className="text-[10px] font-semibold text-slate-500 uppercase dark:text-slate-400">
+                        {editor.frequency === 'once'
+                          ? 'Fecha exacta'
+                          : 'Inicio (fecha exacta)'}
+                      </span>
+                      <span className="tabular-nums-pro text-[9px] font-semibold text-indigo-600 dark:text-indigo-300">
+                        {formatRelativeHint(previewStartDate, todayKey)}
+                      </span>
+                    </div>
 
-                    {editor.startMode === 'relative_years' && (
-                      <div className="relative">
-                        <input
-                          type="number"
-                          min={0}
-                          max={MAX_HORIZON_YEARS}
-                          step={0.5}
-                          value={editor.startRelativeYears}
-                          aria-label="Años desde hoy para empezar"
+                    {editor.mode === 'create' ? (
+                      <>
+                        <select
+                          value={editor.startMode}
+                          aria-label="Modo de fecha de inicio"
                           onChange={(e) =>
                             setEditor((prev) =>
                               prev
-                                ? { ...prev, startRelativeYears: e.target.value }
+                                ? {
+                                    ...prev,
+                                    startMode: e.target.value as DateAnchorMode,
+                                  }
                                 : null,
                             )
                           }
-                          className="tabular-nums-pro w-full rounded-md border border-slate-300 bg-white py-1 pr-11 pl-2 text-xs font-semibold text-slate-900 focus:border-indigo-500 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-white"
-                        />
-                        <span className="pointer-events-none absolute top-1/2 right-2 -translate-y-1/2 text-[10px] text-slate-400">
-                          años
-                        </span>
-                      </div>
-                    )}
+                          className="w-full rounded-md border border-slate-300 bg-white px-2 py-1 text-xs font-medium text-slate-900 focus:border-indigo-500 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-white"
+                        >
+                          <option value="last_operation">
+                            Última operación
+                          </option>
+                          <option value="relative_years">
+                            Dentro de X años
+                          </option>
+                          <option value="exact">Fecha exacta</option>
+                        </select>
 
-                    {editor.startMode === 'exact' && (
+                        {editor.startMode === 'relative_years' && (
+                          <div className="relative">
+                            <input
+                              type="number"
+                              min={0}
+                              max={MAX_HORIZON_YEARS}
+                              step={0.5}
+                              value={editor.startRelativeYears}
+                              aria-label="Años desde hoy para empezar"
+                              onChange={(e) =>
+                                setEditor((prev) =>
+                                  prev
+                                    ? {
+                                        ...prev,
+                                        startRelativeYears: e.target.value,
+                                      }
+                                    : null,
+                                )
+                              }
+                              className="tabular-nums-pro w-full rounded-md border border-slate-300 bg-white py-1 pr-11 pl-2 text-xs font-semibold text-slate-900 focus:border-indigo-500 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-white"
+                            />
+                            <span className="pointer-events-none absolute top-1/2 right-2 -translate-y-1/2 text-[10px] text-slate-400">
+                              años
+                            </span>
+                          </div>
+                        )}
+
+                        {editor.startMode === 'exact' ? (
+                          <input
+                            type="date"
+                            value={editor.startExactDate}
+                            aria-label="Fecha exacta de inicio"
+                            onChange={(e) =>
+                              setEditor((prev) =>
+                                prev
+                                  ? { ...prev, startExactDate: e.target.value }
+                                  : null,
+                              )
+                            }
+                            className="tabular-nums-pro w-full rounded-md border border-slate-300 bg-white px-2 py-1 text-xs font-medium text-slate-900 focus:border-indigo-500 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-white"
+                          />
+                        ) : (
+                          <p className="tabular-nums-pro text-[10px] text-slate-500 dark:text-slate-400">
+                            Se guardará:{' '}
+                            <strong className="text-slate-700 dark:text-slate-200">
+                              {formatDateFull(previewStartDate)}
+                            </strong>
+                          </p>
+                        )}
+                      </>
+                    ) : (
                       <input
                         type="date"
-                        min={todayKey}
                         value={editor.startExactDate}
                         aria-label="Fecha exacta de inicio"
                         onChange={(e) =>
@@ -1084,16 +1221,27 @@ export function OperationsTimelinePanel({
                               : null,
                           )
                         }
-                        className="tabular-nums-pro w-full rounded-md border border-slate-300 bg-white px-2 py-1 text-xs font-medium text-slate-900 focus:border-indigo-500 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-white"
+                        className="tabular-nums-pro w-full rounded-md border border-slate-300 bg-white px-2 py-1.5 text-xs font-semibold text-slate-900 focus:border-indigo-500 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-white"
                       />
                     )}
                   </div>
 
+                  {/* Fin (solo mensual / anual) */}
                   {editor.frequency !== 'once' && (
                     <div className="space-y-1.5 rounded-xl border border-slate-200/80 bg-slate-50/70 p-2.5 dark:border-slate-800 dark:bg-slate-950/60">
-                      <span className="text-[10px] font-semibold text-slate-500 uppercase dark:text-slate-400">
-                        Fin
-                      </span>
+                      <div className="flex items-center justify-between gap-1">
+                        <span className="text-[10px] font-semibold text-slate-500 uppercase dark:text-slate-400">
+                          Fin
+                        </span>
+                        <span className="tabular-nums-pro text-[9px] font-semibold text-indigo-600 dark:text-indigo-300">
+                          {editor.endMode === 'next_operation'
+                            ? '∞ abierta'
+                            : previewEndDate
+                              ? formatRelativeHint(previewEndDate, todayKey)
+                              : ''}
+                        </span>
+                      </div>
+
                       <select
                         value={editor.endMode}
                         aria-label="Modo de fecha de fin"
@@ -1109,44 +1257,65 @@ export function OperationsTimelinePanel({
                         }
                         className="w-full rounded-md border border-slate-300 bg-white px-2 py-1 text-xs font-medium text-slate-900 focus:border-indigo-500 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-white"
                       >
-                        <option value="next_operation">Próxima operación</option>
-                        <option value="relative_years">
-                          Hasta dentro de X años
+                        <option value="next_operation">
+                          Próxima operación (∞)
                         </option>
+                        {editor.mode === 'create' && (
+                          <option value="relative_years">
+                            Hasta dentro de X años
+                          </option>
+                        )}
                         <option value="exact">Fecha exacta</option>
                       </select>
 
-                      {editor.endMode === 'relative_years' && (
-                        <div className="relative">
-                          <input
-                            type="number"
-                            min={0}
-                            max={MAX_HORIZON_YEARS}
-                            step={0.5}
-                            value={editor.endRelativeYears}
-                            aria-label="Años desde hoy para finalizar"
-                            onChange={(e) =>
-                              setEditor((prev) =>
-                                prev
-                                  ? {
-                                      ...prev,
-                                      endRelativeYears: e.target.value,
-                                    }
-                                  : null,
-                              )
-                            }
-                            className="tabular-nums-pro w-full rounded-md border border-slate-300 bg-white py-1 pr-11 pl-2 text-xs font-semibold text-slate-900 focus:border-indigo-500 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-white"
-                          />
-                          <span className="pointer-events-none absolute top-1/2 right-2 -translate-y-1/2 text-[10px] text-slate-400">
-                            años
-                          </span>
-                        </div>
+                      {editor.endMode === 'next_operation' && (
+                        <p className="text-[10px] leading-snug text-slate-500 dark:text-slate-400">
+                          Activa hasta <strong>∞</strong> (sin limitar tu
+                          horizonte) hasta que añadas otra operación después.
+                        </p>
                       )}
+
+                      {editor.mode === 'create' &&
+                        editor.endMode === 'relative_years' && (
+                          <>
+                            <div className="relative">
+                              <input
+                                type="number"
+                                min={0}
+                                max={MAX_HORIZON_YEARS}
+                                step={0.5}
+                                value={editor.endRelativeYears}
+                                aria-label="Años desde hoy para finalizar"
+                                onChange={(e) =>
+                                  setEditor((prev) =>
+                                    prev
+                                      ? {
+                                          ...prev,
+                                          endRelativeYears: e.target.value,
+                                        }
+                                      : null,
+                                  )
+                                }
+                                className="tabular-nums-pro w-full rounded-md border border-slate-300 bg-white py-1 pr-11 pl-2 text-xs font-semibold text-slate-900 focus:border-indigo-500 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-white"
+                              />
+                              <span className="pointer-events-none absolute top-1/2 right-2 -translate-y-1/2 text-[10px] text-slate-400">
+                                años
+                              </span>
+                            </div>
+                            {previewEndDate && (
+                              <p className="tabular-nums-pro text-[10px] text-slate-500 dark:text-slate-400">
+                                Se guardará:{' '}
+                                <strong className="text-slate-700 dark:text-slate-200">
+                                  {formatDateFull(previewEndDate)}
+                                </strong>
+                              </p>
+                            )}
+                          </>
+                        )}
 
                       {editor.endMode === 'exact' && (
                         <input
                           type="date"
-                          min={todayKey}
                           value={editor.endExactDate}
                           aria-label="Fecha exacta de fin"
                           onChange={(e) =>
@@ -1156,7 +1325,7 @@ export function OperationsTimelinePanel({
                                 : null,
                             )
                           }
-                          className="tabular-nums-pro w-full rounded-md border border-slate-300 bg-white px-2 py-1 text-xs font-medium text-slate-900 focus:border-indigo-500 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-white"
+                          className="tabular-nums-pro w-full rounded-md border border-slate-300 bg-white px-2 py-1 text-xs font-semibold text-slate-900 focus:border-indigo-500 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-white"
                         />
                       )}
                     </div>
@@ -1287,7 +1456,7 @@ export function OperationsTimelinePanel({
                   </div>
                 )}
 
-                {/* 7. Opciones específicas de VENTA (Proporcional vs Por Activo + Neto vs Bruto) */}
+                {/* 7. Opciones específicas de VENTA */}
                 {editor.kind === 'sell' && (
                   <div className="grid grid-cols-1 gap-2 rounded-xl border border-amber-500/30 bg-amber-500/5 p-2.5 sm:grid-cols-2">
                     <div className="space-y-1">
@@ -1372,7 +1541,7 @@ export function OperationsTimelinePanel({
                   </div>
                 )}
 
-                {/* 8. Importe (Gasto / Venta Proporcional / Multi-activo) */}
+                {/* 8. Importe */}
                 {editor.kind === 'expense' ? (
                   <div className="space-y-1">
                     <label
@@ -1616,7 +1785,7 @@ export function OperationsTimelinePanel({
                   </div>
                 )}
 
-                {/* 9. Impuestos (Autodetección inteligente + Tramos del país indexados a inflación) */}
+                {/* 9. Impuestos */}
                 {(editor.kind === 'sell' || editor.kind === 'transfer') && (
                   <div className="space-y-2 rounded-xl border border-amber-500/35 bg-amber-500/8 p-2.5">
                     <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1805,7 +1974,7 @@ export function OperationsTimelinePanel({
               </span>
             </div>
             <p className="text-[11px] text-slate-500 dark:text-slate-400">
-              Pulsa un bloque para ir a su detalle
+              Fechas exactas fijas · Pulsa un bloque para ir a su detalle
             </p>
           </div>
         </div>
@@ -1860,7 +2029,7 @@ export function OperationsTimelinePanel({
         <div className="tabular-nums-pro flex items-center justify-between text-[10px] text-slate-400 dark:text-slate-500">
           <span>
             Mín. {minRequiredHorizonYears}a
-            {operations.length > 0 ? ' (última op.)' : ''}
+            {minRequiredHorizonYears > 1 ? ' (op. fija)' : ''}
           </span>
           <span>Máx. {MAX_HORIZON_YEARS}a</span>
         </div>
@@ -1912,134 +2081,158 @@ export function OperationsTimelinePanel({
                   />
                 ))}
 
-                {ganttItems.map((item) => {
-                  const op = item.operation;
-                  const meta = KIND_META[op.kind];
-                  const isOnce = op.frequency === 'once';
-                  const saleMetric = saleMetricsByOpId[op.id];
-                  const opTotalEur = getOperationTotalAmountEur(op);
-                  const isExpanded = expandedOpId === op.id;
+                {ganttItems
+                  .filter((item) => item.resolved.status !== 'completed')
+                  .map((item) => {
+                    const op = item.operation;
+                    const meta = KIND_META[op.kind];
+                    const isOnce = op.frequency === 'once';
+                    const isActive = item.resolved.status === 'active';
+                    const isInfinite = item.resolved.isOpenEnded;
+                    const saleMetric = saleMetricsByOpId[op.id];
+                    const opTotalEur = getOperationTotalAmountEur(op);
+                    const isExpanded = expandedOpId === op.id;
 
-                  const widthPct = 100 / item.totalLanesInCluster;
-                  const leftPct = item.lane * widthPct;
-                  const proportionalPx = isOnce
-                    ? 36
-                    : Math.max(
-                        48,
-                        Math.round((item.heightPct / 100) * timelineHeightPx),
-                      );
-                  const topPx = Math.min(
-                    Math.max(0, timelineHeightPx - proportionalPx),
-                    Math.round((item.topPct / 100) * timelineHeightPx),
-                  );
+                    const widthPct = 100 / item.totalLanesInCluster;
+                    const leftPct = item.lane * widthPct;
+                    const proportionalPx = isOnce
+                      ? 36
+                      : Math.max(
+                          48,
+                          Math.round((item.heightPct / 100) * timelineHeightPx),
+                        );
+                    const topPx = Math.min(
+                      Math.max(0, timelineHeightPx - proportionalPx),
+                      Math.round((item.topPct / 100) * timelineHeightPx),
+                    );
 
-                  const saleCustomStyle =
-                    op.kind === 'sell' && saleMetric
-                      ? {
-                          borderColor: rgbToRgba(
-                            saleMetric.rateStyle.rgbColor,
-                            0.55,
-                          ),
-                          backgroundColor: rgbToRgba(
-                            saleMetric.rateStyle.rgbColor,
-                            0.12,
-                          ),
-                        }
-                      : undefined;
+                    const saleCustomStyle =
+                      op.kind === 'sell' && saleMetric
+                        ? {
+                            borderColor: rgbToRgba(
+                              saleMetric.rateStyle.rgbColor,
+                              0.55,
+                            ),
+                            backgroundColor: rgbToRgba(
+                              saleMetric.rateStyle.rgbColor,
+                              0.12,
+                            ),
+                          }
+                        : undefined;
 
-                  return (
-                    <button
-                      key={op.id}
-                      type="button"
-                      onClick={() => handleSelectGanttBlock(op.id)}
-                      style={{
-                        top: `${topPx}px`,
-                        height: isOnce ? 'auto' : `${proportionalPx}px`,
-                        left: `calc(${leftPct}% + 2px)`,
-                        width: `calc(${widthPct}% - 4px)`,
-                        ...saleCustomStyle,
-                      }}
-                      title={`Ir a ${op.name} (${formatDateShort(item.resolved.startDate)}${
-                        isOnce
-                          ? ''
-                          : ` → ${formatDateShort(item.resolved.endDate)}`
-                      })`}
-                      className={`group absolute flex flex-col justify-between overflow-hidden rounded-xl border px-2 py-1 text-left transition-all ${
-                        saleCustomStyle ? '' : meta.cardBgClass
-                      } ${
-                        isExpanded
-                          ? 'z-10 ring-2 ring-indigo-500/70'
-                          : 'z-0'
-                      }`}
-                    >
-                      <div className="flex items-start justify-between gap-1">
-                        <div className="flex min-w-0 items-center gap-1">
-                          {op.kind === 'buy' && (
-                            <TrendingUp className="h-3 w-3 shrink-0 text-emerald-500" />
-                          )}
-                          {op.kind === 'sell' && (
-                            <TrendingDown
-                              className="h-3 w-3 shrink-0"
-                              style={{
-                                color:
-                                  saleMetric?.rateStyle.rgbColor ?? '#f59e0b',
-                              }}
-                            />
-                          )}
-                          {op.kind === 'transfer' && (
-                            <ArrowLeftRight className="h-3 w-3 shrink-0 text-cyan-500" />
-                          )}
-                          {op.kind === 'expense' && (
-                            <ShoppingBag className="h-3 w-3 shrink-0 text-rose-500" />
-                          )}
-                          <span className="truncate text-[10px] font-bold text-slate-900 dark:text-white">
-                            {op.name}
-                          </span>
+                    return (
+                      <button
+                        key={op.id}
+                        type="button"
+                        onClick={() => handleSelectGanttBlock(op.id)}
+                        style={{
+                          top: `${topPx}px`,
+                          height: isOnce ? 'auto' : `${proportionalPx}px`,
+                          left: `calc(${leftPct}% + 2px)`,
+                          width: `calc(${widthPct}% - 4px)`,
+                          ...saleCustomStyle,
+                        }}
+                        title={`Ir a ${op.name} (${formatDateShort(item.resolved.startDate)}${
+                          isOnce
+                            ? ''
+                            : isInfinite
+                              ? ' → ∞'
+                              : ` → ${formatDateShort(item.resolved.endDate)}`
+                        })`}
+                        className={`group absolute flex flex-col justify-between overflow-hidden rounded-xl border px-2 py-1 text-left transition-all ${
+                          saleCustomStyle ? '' : meta.cardBgClass
+                        } ${
+                          isExpanded
+                            ? 'z-10 ring-2 ring-indigo-500/70'
+                            : 'z-0'
+                        }`}
+                      >
+                        <div className="flex items-start justify-between gap-1">
+                          <div className="flex min-w-0 items-center gap-1">
+                            {isActive && (
+                              <span
+                                title="Operación activa en la actualidad"
+                                className="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-400 ring-2 ring-emerald-500/40"
+                              />
+                            )}
+                            {op.kind === 'buy' && (
+                              <TrendingUp className="h-3 w-3 shrink-0 text-emerald-500" />
+                            )}
+                            {op.kind === 'sell' && (
+                              <TrendingDown
+                                className="h-3 w-3 shrink-0"
+                                style={{
+                                  color:
+                                    saleMetric?.rateStyle.rgbColor ?? '#f59e0b',
+                                }}
+                              />
+                            )}
+                            {op.kind === 'transfer' && (
+                              <ArrowLeftRight className="h-3 w-3 shrink-0 text-cyan-500" />
+                            )}
+                            {op.kind === 'expense' && (
+                              <ShoppingBag className="h-3 w-3 shrink-0 text-rose-500" />
+                            )}
+                            <span className="truncate text-[10px] font-bold text-slate-900 dark:text-white">
+                              {op.name}
+                            </span>
+                          </div>
+
+                          <div className="flex shrink-0 items-center gap-1">
+                            {isInfinite && (
+                              <span
+                                title="Hasta próxima operación (∞)"
+                                className="rounded bg-indigo-500/20 px-1 py-0 text-[9px] font-bold text-indigo-700 dark:text-indigo-200"
+                              >
+                                ∞
+                              </span>
+                            )}
+                            {op.kind === 'sell' && saleMetric && (
+                              <span
+                                style={{
+                                  color: saleMetric.rateStyle.rgbColor,
+                                  borderColor: rgbToRgba(
+                                    saleMetric.rateStyle.rgbColor,
+                                    0.5,
+                                  ),
+                                  backgroundColor: rgbToRgba(
+                                    saleMetric.rateStyle.rgbColor,
+                                    0.16,
+                                  ),
+                                }}
+                                className="tabular-nums-pro shrink-0 rounded-full border px-1.5 py-0 text-[9px] font-extrabold"
+                              >
+                                {formatPercent(saleMetric.annualPortfolioPct, 1)}/a
+                              </span>
+                            )}
+                          </div>
                         </div>
 
-                        {op.kind === 'sell' && saleMetric && (
-                          <span
-                            style={{
-                              color: saleMetric.rateStyle.rgbColor,
-                              borderColor: rgbToRgba(
-                                saleMetric.rateStyle.rgbColor,
-                                0.5,
-                              ),
-                              backgroundColor: rgbToRgba(
-                                saleMetric.rateStyle.rgbColor,
-                                0.16,
-                              ),
-                            }}
-                            className="tabular-nums-pro shrink-0 rounded-full border px-1.5 py-0 text-[9px] font-extrabold"
-                          >
-                            {formatPercent(saleMetric.annualPortfolioPct, 1)}/a
+                        <div className="flex flex-wrap items-center justify-between gap-1 text-[9px] text-slate-600 dark:text-slate-300">
+                          <span className="tabular-nums-pro font-semibold">
+                            {formatCompactEur(opTotalEur, privacyMode)}
+                            {op.frequency === 'monthly'
+                              ? '/m'
+                              : op.frequency === 'annual'
+                                ? '/a'
+                                : ''}
                           </span>
-                        )}
-                      </div>
-
-                      <div className="flex flex-wrap items-center justify-between gap-1 text-[9px] text-slate-600 dark:text-slate-300">
-                        <span className="tabular-nums-pro font-semibold">
-                          {formatCompactEur(opTotalEur, privacyMode)}
-                          {op.frequency === 'monthly'
-                            ? '/m'
-                            : op.frequency === 'annual'
-                              ? '/a'
-                              : ''}
-                        </span>
-                        <span className="tabular-nums-pro text-slate-500 dark:text-slate-400">
-                          {isOnce
-                            ? item.resolved.startDate.slice(0, 4)
-                            : `${item.resolved.startDate.slice(0, 4)}–${item.resolved.endDate.slice(0, 4)}`}
-                        </span>
-                      </div>
-                    </button>
-                  );
-                })}
+                          <span className="tabular-nums-pro text-slate-500 dark:text-slate-400">
+                            {isOnce
+                              ? item.resolved.startDate.slice(0, 4)
+                              : isInfinite
+                                ? `${item.resolved.startDate.slice(0, 4)}–∞`
+                                : `${item.resolved.startDate.slice(0, 4)}–${item.resolved.endDate.slice(0, 4)}`}
+                          </span>
+                        </div>
+                      </button>
+                    );
+                  })}
               </div>
             </div>
           </div>
 
-          {/* Desglose compacto con acciones (editar/borrar) y etiquetas fiscales */}
+          {/* Desglose compacto con estado Activa / Finalizada / ∞ y acciones */}
           <div className="divide-y divide-slate-100 rounded-xl border border-slate-200/80 dark:divide-slate-800/70 dark:border-slate-800">
             {ganttItems.map((item) => {
               const op = item.operation;
@@ -2048,6 +2241,9 @@ export function OperationsTimelinePanel({
               const opTotalEur = getOperationTotalAmountEur(op);
               const isHighlighted = expandedOpId === op.id;
               const paysTax = doesOperationPayTaxes(op, activeTaxDef);
+              const isActive = item.resolved.status === 'active';
+              const isCompleted = item.resolved.status === 'completed';
+              const isInfinite = item.resolved.isOpenEnded;
 
               return (
                 <div
@@ -2058,7 +2254,9 @@ export function OperationsTimelinePanel({
                   className={`space-y-1.5 px-3 py-2.5 text-xs transition-all ${
                     isHighlighted
                       ? 'bg-indigo-500/12 ring-1 ring-inset ring-indigo-500/40'
-                      : 'hover:bg-slate-50/80 dark:hover:bg-slate-800/35'
+                      : isCompleted
+                        ? 'opacity-55 hover:bg-slate-50/80 dark:hover:bg-slate-800/35'
+                        : 'hover:bg-slate-50/80 dark:hover:bg-slate-800/35'
                   }`}
                 >
                   <div className="flex items-start justify-between gap-2">
@@ -2076,9 +2274,29 @@ export function OperationsTimelinePanel({
                         <span className="truncate font-semibold text-slate-900 dark:text-white">
                           {op.name}
                         </span>
+                        {isActive && (
+                          <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/20 px-1.5 py-0 text-[9px] font-bold text-emerald-700 dark:text-emerald-300">
+                            <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
+                            Activa
+                          </span>
+                        )}
+                        {isCompleted && (
+                          <span className="inline-flex items-center gap-0.5 rounded-full bg-slate-200/80 px-1.5 py-0 text-[9px] font-semibold text-slate-600 dark:bg-slate-800 dark:text-slate-400">
+                            <CheckCircle2 className="h-2.5 w-2.5" />
+                            Finalizada
+                          </span>
+                        )}
                         <span className="rounded bg-slate-100 px-1.5 py-0 text-[9px] font-semibold text-slate-600 dark:bg-slate-800 dark:text-slate-300">
                           {FREQUENCY_LABELS[op.frequency]}
                         </span>
+                        {isInfinite && (
+                          <span
+                            title="Continúa hasta que añadas una operación posterior (sin limitar el horizonte)"
+                            className="rounded bg-indigo-500/15 px-1.5 py-0 text-[9px] font-bold text-indigo-700 dark:text-indigo-300"
+                          >
+                            ∞
+                          </span>
+                        )}
                         {op.kind === 'sell' &&
                           op.sellAllocationMode === 'proportional' && (
                             <span className="inline-flex items-center gap-0.5 rounded bg-indigo-500/15 px-1.5 py-0 text-[9px] font-semibold text-indigo-600 dark:text-indigo-300">
@@ -2115,8 +2333,14 @@ export function OperationsTimelinePanel({
 
                       <p className="tabular-nums-pro mt-0.5 text-[10px] text-slate-500 dark:text-slate-400">
                         {op.frequency === 'once'
-                          ? formatDateShort(item.resolved.startDate)
-                          : `${formatDateShort(item.resolved.startDate)} → ${formatDateShort(item.resolved.endDate)} (${item.resolved.durationYears.toLocaleString('es-ES')}a)`}{' '}
+                          ? `${formatDateShort(item.resolved.startDate)} (${formatRelativeHint(item.resolved.startDate, todayKey)})`
+                          : isInfinite
+                            ? `${formatDateShort(item.resolved.startDate)} → ∞ (hasta próxima op.)`
+                            : `${formatDateShort(item.resolved.startDate)} → ${formatDateShort(item.resolved.endDate)} (${
+                                isActive
+                                  ? `quedan ${item.resolved.remainingYears.toLocaleString('es-ES')}a`
+                                  : `${item.resolved.durationYears.toLocaleString('es-ES')}a`
+                              })`}{' '}
                         ·{' '}
                         <strong className="text-slate-800 dark:text-slate-200">
                           {formatEur(opTotalEur, privacyMode)}
@@ -2156,7 +2380,7 @@ export function OperationsTimelinePanel({
                     </div>
                   </div>
 
-                  {/* Métricas de Venta con degradado RGB continuo (Neto + Bruto + % por activo) */}
+                  {/* Métricas de Venta con degradado RGB continuo */}
                   {op.kind === 'sell' && saleMetric && (
                     <div
                       style={{
