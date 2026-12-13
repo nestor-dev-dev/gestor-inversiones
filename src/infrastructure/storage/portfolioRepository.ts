@@ -18,6 +18,7 @@ import {
   type TargetAllocation,
   type UiPreferences,
 } from '../../domain/models/portfolio';
+import { sanitizeCheckpoints } from '../../domain/services/checkpointService';
 
 export const PORTFOLIO_STORAGE_KEY = 'patrimonio_pro_portfolio_v1';
 
@@ -172,6 +173,10 @@ export function parseAndSanitizePortfolioState(
     .map(sanitizeHolding)
     .filter((h): h is PortfolioHolding => h !== null);
 
+  const checkpoints = Array.isArray(raw.checkpoints)
+    ? sanitizeCheckpoints(raw.checkpoints)
+    : undefined;
+
   const rawRebalance = isRecord(raw.rebalanceConfig) ? raw.rebalanceConfig : {};
   const rebalanceConfig: RebalanceConfig = {
     mode: rawRebalance.mode === 'by_category' ? 'by_category' : 'by_holding',
@@ -238,6 +243,7 @@ export function parseAndSanitizePortfolioState(
   return {
     schemaVersion: PORTFOLIO_SCHEMA_VERSION,
     holdings,
+    ...(checkpoints !== undefined ? { checkpoints } : {}),
     rebalanceConfig,
     emergencyFundConfig,
     platformLimitsConfig,

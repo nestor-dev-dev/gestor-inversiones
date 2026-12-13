@@ -11,6 +11,12 @@ import {
   createDemoPortfolioState,
   createEmptyPortfolioState,
 } from '../data/seedPortfolio';
+import type { PortfolioHolding } from '../domain/models/asset';
+import type {
+  CheckpointHoldingSnapshot,
+  CheckpointMutationResult,
+  PortfolioCheckpoint,
+} from '../domain/models/checkpoint';
 import type {
   EmergencyFundStatus,
   PlatformExposure,
@@ -23,6 +29,14 @@ import type {
   RebalanceConfig,
   UiPreferences,
 } from '../domain/models/portfolio';
+import {
+  addManualCheckpoint as addManualCheckpointDomain,
+  deleteCheckpoint as deleteCheckpointDomain,
+  getLocalTodayDateKey,
+  mergeConsecutiveCheckpoints,
+  updateCheckpoint as updateCheckpointDomain,
+  upsertDailyCheckpoint,
+} from '../domain/services/checkpointService';
 import {
   analyzePlatforms,
   calculateEmergencyFundStatus,
@@ -47,6 +61,7 @@ import {
 
 export interface PortfolioContextValue {
   readonly state: PortfolioState;
+  readonly checkpoints: readonly PortfolioCheckpoint[];
   readonly summary: PortfolioSummary;
   readonly platformExposures: readonly PlatformExposure[];
   readonly emergencyFundStatus: EmergencyFundStatus;
@@ -55,6 +70,25 @@ export interface PortfolioContextValue {
   readonly updateHolding: (id: string, patch: UpdateHoldingInput) => void;
   readonly updateHoldingAmount: (id: string, amountEur: number) => void;
   readonly deleteHolding: (id: string) => void;
+  readonly addManualCheckpoint: (input: {
+    readonly date: string;
+    readonly holdings: readonly CheckpointHoldingSnapshot[];
+    readonly note?: string;
+    readonly overwriteExisting?: boolean;
+  }) => CheckpointMutationResult;
+  readonly updateCheckpoint: (
+    checkpointId: string,
+    patch: {
+      readonly date?: string;
+      readonly note?: string;
+      readonly holdings?: readonly CheckpointHoldingSnapshot[];
+    },
+  ) => CheckpointMutationResult;
+  readonly deleteCheckpoint: (checkpointId: string) => void;
+  readonly mergeCheckpoints: (
+    selectedIds: readonly string[],
+    options?: { readonly keepDate?: 'latest' | 'earliest'; readonly note?: string },
+  ) => CheckpointMutationResult;
   readonly setRebalanceConfig: (config: RebalanceConfig) => void;
   readonly setEmergencyFundConfig: (config: EmergencyFundConfig) => void;
   readonly setPlatformLimitsConfig: (config: PlatformLimitsConfig) => void;
@@ -80,6 +114,41 @@ function buildExportDateStamp(): string {
   return new Date().toISOString().slice(0, 10);
 }
 
+function offsetDateKeyFromToday(daysAgo: number): string {
+  const d = new Date();
+  d.setDate(d.getDate() - daysAgo);
+  return getLocalTodayDateKey(d);
+}
+
+function buildDemoCheckpoints(
+  holdings: readonly PortfolioHolding[],
+): PortfolioCheckpoint[] {
+  const stages: ReadonlyArray<{
+    readonly daysAgo: number;
+    readonly factor: number;
+    readonly note: string;
+  }> = [
+    { daysAgo: 180, factor: 0.72, note: 'Inicio de cartera demo' },
+    { daysAgo: 90, factor: 0.84, note: 'Aportación trimestral' },
+    { daysAgo: 4, factor: 0.96, note: 'Ajuste de liquidez' },
+    { daysAgo: 1, factor: 0.99, note: 'Rebalanceo reciente' },
+    { daysAgo: 0, factor: 1, note: 'Estado actual' },
+  ];
+
+  let list: PortfolioCheckpoint[] = [];
+  for (const stage of stages) {
+    const scaled = holdings.map((h) => ({
+      ...h,
+      amountEur: Math.round(h.amountEur * stage.factor * 100) / 100,
+    }));
+    list = upsertDailyCheckpoint(list, scaled, {
+      dateKey: offsetDateKeyFromToday(stage.daysAgo),
+      note: stage.note,
+    });
+  }
+  return list;
+}
+
 export function PortfolioProvider({
   children,
   repository = defaultPortfolioRepository,
@@ -101,6 +170,11 @@ export function PortfolioProvider({
     const isDark = state.uiPreferences.theme === 'dark';
     document.documentElement.classList.toggle('dark', isDark);
   }, [state.uiPreferences.theme]);
+
+  const checkpoints = useMemo<readonly PortfolioCheckpoint[]>(
+    () => state.checkpoints ?? [],
+    [state.checkpoints],
+  );
 
   const summary = useMemo(
     () => calculatePortfolioSummary(state.holdings),
@@ -137,6 +211,69 @@ export function PortfolioProvider({
   const deleteHolding = useCallback((id: string) => {
     dispatch({ type: 'DELETE_HOLDING', payload: { id } });
   }, []);
+
+  const addManualCheckpoint = useCallback(
+    (input: {
+      readonly date: string;
+      readonly holdings: readonly CheckpointHoldingSnapshot[];
+      readonly note?: string;
+      readonly overwriteExisting?: boolean;
+    }): CheckpointMutationResult => {
+      const result = addManualCheckpointDomain(checkpoints, input);
+      if (result.ok) {
+        dispatch({ type: 'SET_CHECKPOINTS', payload: result.checkpoints });
+      }
+      return result;
+    },
+    [checkpoints],
+  );
+
+  const updateCheckpoint = useCallback(
+    (
+      checkpointId: string,
+      patch: {
+        readonly date?: string;
+        readonly note?: string;
+        readonly holdings?: readonly CheckpointHoldingSnapshot[];
+      },
+    ): CheckpointMutationResult => {
+      const result = updateCheckpointDomain(checkpoints, checkpointId, patch);
+      if (result.ok) {
+        dispatch({ type: 'SET_CHECKPOINTS', payload: result.checkpoints });
+      }
+      return result;
+    },
+    [checkpoints],
+  );
+
+  const deleteCheckpoint = useCallback(
+    (checkpointId: string) => {
+      const next = deleteCheckpointDomain(checkpoints, checkpointId);
+      dispatch({ type: 'SET_CHECKPOINTS', payload: next });
+    },
+    [checkpoints],
+  );
+
+  const mergeCheckpoints = useCallback(
+    (
+      selectedIds: readonly string[],
+      options?: {
+        readonly keepDate?: 'latest' | 'earliest';
+        readonly note?: string;
+      },
+    ): CheckpointMutationResult => {
+      const result = mergeConsecutiveCheckpoints(
+        checkpoints,
+        selectedIds,
+        options,
+      );
+      if (result.ok) {
+        dispatch({ type: 'SET_CHECKPOINTS', payload: result.checkpoints });
+      }
+      return result;
+    },
+    [checkpoints],
+  );
 
   const setRebalanceConfig = useCallback((config: RebalanceConfig) => {
     dispatch({ type: 'SET_REBALANCE_CONFIG', payload: config });
@@ -204,6 +341,7 @@ export function PortfolioProvider({
       type: 'REPLACE_STATE',
       payload: {
         ...demo,
+        checkpoints: buildDemoCheckpoints(demo.holdings),
         uiPreferences: state.uiPreferences,
       },
     });
@@ -215,6 +353,7 @@ export function PortfolioProvider({
       type: 'REPLACE_STATE',
       payload: {
         ...empty,
+        checkpoints: [],
         uiPreferences: state.uiPreferences,
       },
     });
@@ -223,6 +362,7 @@ export function PortfolioProvider({
   const value = useMemo<PortfolioContextValue>(
     () => ({
       state,
+      checkpoints,
       summary,
       platformExposures,
       emergencyFundStatus,
@@ -231,6 +371,10 @@ export function PortfolioProvider({
       updateHolding,
       updateHoldingAmount,
       deleteHolding,
+      addManualCheckpoint,
+      updateCheckpoint,
+      deleteCheckpoint,
+      mergeCheckpoints,
       setRebalanceConfig,
       setEmergencyFundConfig,
       setPlatformLimitsConfig,
@@ -246,6 +390,7 @@ export function PortfolioProvider({
     }),
     [
       state,
+      checkpoints,
       summary,
       platformExposures,
       emergencyFundStatus,
@@ -254,6 +399,10 @@ export function PortfolioProvider({
       updateHolding,
       updateHoldingAmount,
       deleteHolding,
+      addManualCheckpoint,
+      updateCheckpoint,
+      deleteCheckpoint,
+      mergeCheckpoints,
       setRebalanceConfig,
       setEmergencyFundConfig,
       setPlatformLimitsConfig,

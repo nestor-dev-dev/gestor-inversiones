@@ -1,4 +1,5 @@
 import type { PortfolioHolding } from './asset';
+import type { PortfolioCheckpoint } from './checkpoint';
 
 export type RebalanceMode = 'by_holding' | 'by_category';
 
@@ -37,6 +38,8 @@ export interface UiPreferences {
 export interface PortfolioState {
   readonly schemaVersion: number;
   readonly holdings: readonly PortfolioHolding[];
+  /** Instantáneas diarias históricas del patrimonio (pasado -> hoy) */
+  readonly checkpoints?: readonly PortfolioCheckpoint[];
   readonly rebalanceConfig: RebalanceConfig;
   readonly emergencyFundConfig: EmergencyFundConfig;
   readonly platformLimitsConfig: PlatformLimitsConfig;

@@ -1,4 +1,5 @@
 import type { PortfolioHolding } from '../domain/models/asset';
+import type { PortfolioCheckpoint } from '../domain/models/checkpoint';
 import type {
   EmergencyFundConfig,
   PlatformLimitsConfig,
@@ -6,6 +7,10 @@ import type {
   RebalanceConfig,
   UiPreferences,
 } from '../domain/models/portfolio';
+import {
+  getLocalTodayDateKey,
+  upsertDailyCheckpoint,
+} from '../domain/services/checkpointService';
 
 export type NewHoldingInput = Omit<PortfolioHolding, 'id' | 'updatedAt'> & {
   readonly id?: string;
@@ -26,6 +31,10 @@ export type PortfolioAction =
       readonly payload: { readonly id: string; readonly amountEur: number };
     }
   | { readonly type: 'DELETE_HOLDING'; readonly payload: { readonly id: string } }
+  | {
+      readonly type: 'SET_CHECKPOINTS';
+      readonly payload: readonly PortfolioCheckpoint[];
+    }
   | { readonly type: 'SET_REBALANCE_CONFIG'; readonly payload: RebalanceConfig }
   | {
       readonly type: 'SET_EMERGENCY_FUND_CONFIG';
@@ -60,6 +69,38 @@ function sanitizeOptionalReturnPct(value?: number): number | undefined {
 }
 
 /**
+ * Mantiene los checkpoints sincronizados tras cualquier cambio en las posiciones:
+ * - Si la cartera venía de un día anterior sin checkpoints, conserva primero ese estado previo.
+ * - Agrupa todas las modificaciones del día actual en un único checkpoint de hoy.
+ */
+function syncCheckpointsWithHoldings(
+  state: PortfolioState,
+  nextHoldings: readonly PortfolioHolding[],
+  nowIso: string,
+): PortfolioCheckpoint[] {
+  const todayKey = getLocalTodayDateKey();
+  let baseCheckpoints: readonly PortfolioCheckpoint[] = state.checkpoints ?? [];
+
+  if (baseCheckpoints.length === 0 && state.holdings.length > 0) {
+    const parsedPrevMs = Date.parse(state.lastUpdatedAt);
+    if (Number.isFinite(parsedPrevMs)) {
+      const prevDateKey = getLocalTodayDateKey(new Date(parsedPrevMs));
+      if (prevDateKey < todayKey) {
+        baseCheckpoints = upsertDailyCheckpoint([], state.holdings, {
+          dateKey: prevDateKey,
+          nowIso: state.lastUpdatedAt,
+        });
+      }
+    }
+  }
+
+  return upsertDailyCheckpoint(baseCheckpoints, nextHoldings, {
+    dateKey: todayKey,
+    nowIso,
+  });
+}
+
+/**
  * Reducer puro e inmutable para todas las mutaciones de la cartera.
  */
 export function portfolioReducer(
@@ -79,33 +120,37 @@ export function portfolioReducer(
         ),
         updatedAt: now,
       };
+      const nextHoldings = [...state.holdings, newHolding];
       return {
         ...state,
-        holdings: [...state.holdings, newHolding],
+        holdings: nextHoldings,
+        checkpoints: syncCheckpointsWithHoldings(state, nextHoldings, now),
         lastUpdatedAt: now,
       };
     }
 
     case 'UPDATE_HOLDING': {
       const { id, patch } = action.payload;
+      const nextHoldings = state.holdings.map((h) => {
+        if (h.id !== id) return h;
+        return {
+          ...h,
+          ...patch,
+          amountEur:
+            patch.amountEur !== undefined
+              ? sanitizeAmount(patch.amountEur)
+              : h.amountEur,
+          expectedAnnualReturnPct:
+            'expectedAnnualReturnPct' in patch
+              ? sanitizeOptionalReturnPct(patch.expectedAnnualReturnPct)
+              : h.expectedAnnualReturnPct,
+          updatedAt: now,
+        };
+      });
       return {
         ...state,
-        holdings: state.holdings.map((h) => {
-          if (h.id !== id) return h;
-          return {
-            ...h,
-            ...patch,
-            amountEur:
-              patch.amountEur !== undefined
-                ? sanitizeAmount(patch.amountEur)
-                : h.amountEur,
-            expectedAnnualReturnPct:
-              'expectedAnnualReturnPct' in patch
-                ? sanitizeOptionalReturnPct(patch.expectedAnnualReturnPct)
-                : h.expectedAnnualReturnPct,
-            updatedAt: now,
-          };
-        }),
+        holdings: nextHoldings,
+        checkpoints: syncCheckpointsWithHoldings(state, nextHoldings, now),
         lastUpdatedAt: now,
       };
     }
@@ -113,17 +158,20 @@ export function portfolioReducer(
     case 'UPDATE_HOLDING_AMOUNT': {
       const { id, amountEur } = action.payload;
       const safeAmount = sanitizeAmount(amountEur);
+      const nextHoldings = state.holdings.map((h) =>
+        h.id === id ? { ...h, amountEur: safeAmount, updatedAt: now } : h,
+      );
       return {
         ...state,
-        holdings: state.holdings.map((h) =>
-          h.id === id ? { ...h, amountEur: safeAmount, updatedAt: now } : h,
-        ),
+        holdings: nextHoldings,
+        checkpoints: syncCheckpointsWithHoldings(state, nextHoldings, now),
         lastUpdatedAt: now,
       };
     }
 
     case 'DELETE_HOLDING': {
       const { id } = action.payload;
+      const nextHoldings = state.holdings.filter((h) => h.id !== id);
       const cleanedTargets =
         state.rebalanceConfig.mode === 'by_holding'
           ? state.rebalanceConfig.targets.filter((t) => t.targetId !== id)
@@ -131,7 +179,8 @@ export function portfolioReducer(
 
       return {
         ...state,
-        holdings: state.holdings.filter((h) => h.id !== id),
+        holdings: nextHoldings,
+        checkpoints: syncCheckpointsWithHoldings(state, nextHoldings, now),
         rebalanceConfig: {
           ...state.rebalanceConfig,
           targets: cleanedTargets,
@@ -139,6 +188,13 @@ export function portfolioReducer(
         lastUpdatedAt: now,
       };
     }
+
+    case 'SET_CHECKPOINTS':
+      return {
+        ...state,
+        checkpoints: action.payload,
+        lastUpdatedAt: now,
+      };
 
     case 'SET_REBALANCE_CONFIG':
       return {
