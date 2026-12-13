@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   CheckCircle2,
   Database,
@@ -17,7 +17,6 @@ import type {
   PortfolioHolding,
 } from './domain/models/asset';
 import { AnalyticsHud } from './presentation/components/charts/AnalyticsHud';
-import { VariableChartPlaceholder } from './presentation/components/charts/VariableChartPlaceholder';
 import {
   KpiBar,
   type HudHighlight,
@@ -30,6 +29,7 @@ import { PlatformsAndSafetyView } from './presentation/components/platforms/Plat
 import { AssetFormModal } from './presentation/components/portfolio/AssetFormModal';
 import { PortfolioView } from './presentation/components/portfolio/PortfolioView';
 import { RebalancePlannerView } from './presentation/components/rebalance/RebalancePlannerView';
+import { VariableWorkspaceView } from './presentation/components/variable/VariableWorkspaceView';
 
 interface ToastMessage {
   readonly text: string;
@@ -44,6 +44,9 @@ export default function App() {
     useState<AssetCategoryId | null>(null);
   const [hudHighlight, setHudHighlight] = useState<HudHighlight>(null);
   const [toast, setToast] = useState<ToastMessage | null>(null);
+  const [stickyHeaderHeight, setStickyHeaderHeight] = useState(0);
+
+  const stickyHeaderRef = useRef<HTMLDivElement | null>(null);
 
   // Estado del modal de alta / edición
   const [isAssetModalOpen, setIsAssetModalOpen] = useState(false);
@@ -70,6 +73,27 @@ export default function App() {
     const timer = window.setTimeout(() => setToast(null), 4000);
     return () => window.clearTimeout(timer);
   }, [toast]);
+
+  // Mide dinámicamente la cabecera fija para anclar la gráfica móvil justo debajo
+  useEffect(() => {
+    const el = stickyHeaderRef.current;
+    if (!el) return;
+
+    const updateHeight = () => {
+      setStickyHeaderHeight(Math.round(el.getBoundingClientRect().height));
+    };
+
+    updateHeight();
+
+    if (typeof ResizeObserver !== 'undefined') {
+      const observer = new ResizeObserver(updateHeight);
+      observer.observe(el);
+      return () => observer.disconnect();
+    }
+
+    window.addEventListener('resize', updateHeight);
+    return () => window.removeEventListener('resize', updateHeight);
+  }, []);
 
   // Clic fuera de los elementos interactivos -> restaura todo a claro
   useEffect(() => {
@@ -182,9 +206,19 @@ export default function App() {
   );
 
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-900 transition-colors dark:bg-slate-950 dark:text-slate-100">
+    <div
+      style={
+        {
+          '--sticky-header-height': `${stickyHeaderHeight}px`,
+        } as React.CSSProperties
+      }
+      className="min-h-screen bg-slate-50 text-slate-900 transition-colors dark:bg-slate-950 dark:text-slate-100"
+    >
       {/* Cabecera fija unificada: Navbar + 4 KPIs en escritorio / 2 KPIs interactivos en móvil */}
-      <div className="sticky top-0 z-30 border-b border-slate-200/80 bg-slate-50/92 backdrop-blur-md dark:border-slate-800/80 dark:bg-slate-950/92">
+      <div
+        ref={stickyHeaderRef}
+        className="sticky top-0 z-30 border-b border-slate-200/80 bg-slate-50/92 backdrop-blur-md dark:border-slate-800/80 dark:bg-slate-950/92"
+      >
         <TopNavbar
           activeSection={activeSection}
           onSelectSection={handleSelectSection}
@@ -288,7 +322,12 @@ export default function App() {
           />
         )}
 
-        {activeSection === 'variable' && <VariableChartPlaceholder />}
+        {activeSection === 'variable' && (
+          <VariableWorkspaceView
+            onOpenAddAsset={() => handleOpenAddAsset()}
+            onNotify={notify}
+          />
+        )}
 
         {activeSection === 'portfolio' && (
           <PortfolioView

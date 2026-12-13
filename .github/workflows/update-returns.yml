@@ -1,0 +1,37 @@
+name: Actualizar Rentabilidades Históricas (Mensual)
+
+on:
+  schedule:
+    # Día 1 de cada mes a las 06:00 UTC (máximo 1 vez al mes)
+    - cron: '0 6 1 * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  update-returns:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Clonar repositorio
+        uses: actions/checkout@v4
+
+      - name: Configurar Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Ejecutar actualizador multi-API en EUR
+        run: npm run update-returns
+
+      - name: Guardar cambios si el archivo cambió
+        run: |
+          if git diff --quiet public/data/returns-database.json; then
+            echo "Sin cambios nuevos en returns-database.json"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add public/data/returns-database.json
+          git commit -m "chore(data): monthly historical EUR returns update"
+          git push
