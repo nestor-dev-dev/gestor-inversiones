@@ -5,6 +5,7 @@ import type { ChartZoomWindow } from '../charts/EChartCanvas';
 export interface ZoomPresetOption {
   readonly id: string;
   readonly label: string;
+  readonly mobileLabel?: string;
   readonly window: ChartZoomWindow;
 }
 
@@ -149,10 +150,10 @@ export function TimelineZoomSlider({
     'dark:[&::-moz-range-thumb]:border-slate-900 dark:[&::-moz-range-thumb]:bg-indigo-400';
 
   return (
-    <div className="mt-2 space-y-1.5 border-t border-slate-100 pt-2 dark:border-slate-800/80">
-      {/* Cabecera compacta de zoom + atajos */}
-      <div className="flex flex-wrap items-center justify-between gap-1.5">
-        <div className="flex min-w-0 items-center gap-1.5 text-[10px] text-slate-500 sm:text-[11px] dark:text-slate-400">
+    <div className="mt-1.5 space-y-1 border-t border-slate-100 pt-1.5 sm:mt-2 sm:space-y-1.5 sm:pt-2 dark:border-slate-800/80">
+      {/* Cabecera compacta de zoom + atajos + botones con ancho FIJO (sin saltos al clicar +) */}
+      <div className="flex flex-wrap items-center justify-between gap-1 sm:gap-1.5">
+        <div className="flex min-w-0 items-center gap-1 text-[10px] text-slate-500 sm:gap-1.5 sm:text-[11px] dark:text-slate-400">
           <MoveHorizontal className="h-3 w-3 shrink-0 text-indigo-500" />
           <span className="tabular-nums-pro truncate font-semibold text-slate-700 dark:text-slate-200">
             {startLabel} — {endLabel}
@@ -164,45 +165,53 @@ export function TimelineZoomSlider({
           )}
         </div>
 
-        <div className="flex flex-wrap items-center gap-1">
-          {presets.map((preset) => {
-            const isActive =
-              Math.abs(window.start - preset.window.start) < 0.25 &&
-              Math.abs(window.end - preset.window.end) < 0.25;
-            return (
-              <button
-                key={preset.id}
-                type="button"
-                onClick={() =>
-                  onChange(
-                    clampWindow(
-                      preset.window.start,
-                      preset.window.end,
-                      minSpan,
-                    ),
-                  )
-                }
-                className={`rounded-md px-1.5 py-0.5 text-[10px] font-semibold transition-colors ${
-                  isActive
-                    ? 'bg-indigo-600 text-white'
-                    : 'border border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800/80 dark:text-slate-300 dark:hover:bg-slate-700'
-                }`}
-              >
-                {preset.label}
-              </button>
-            );
-          })}
+        <div className="flex items-center gap-1">
+          {presets.length > 0 && (
+            <div className="flex items-center gap-0.5 sm:gap-1">
+              {presets.map((preset) => {
+                const isActive =
+                  Math.abs(window.start - preset.window.start) < 0.25 &&
+                  Math.abs(window.end - preset.window.end) < 0.25;
+                return (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    onClick={() =>
+                      onChange(
+                        clampWindow(
+                          preset.window.start,
+                          preset.window.end,
+                          minSpan,
+                        ),
+                      )
+                    }
+                    className={`rounded-md px-1.5 py-0.5 text-[10px] font-semibold whitespace-nowrap transition-colors ${
+                      isActive
+                        ? 'bg-indigo-600 text-white'
+                        : 'border border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800/80 dark:text-slate-300 dark:hover:bg-slate-700'
+                    }`}
+                  >
+                    <span className="sm:hidden">
+                      {preset.mobileLabel ?? preset.label}
+                    </span>
+                    <span className="hidden sm:inline">{preset.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
 
-          <div className="ml-0.5 inline-flex items-center overflow-hidden rounded-md border border-slate-200 bg-slate-50 dark:border-slate-700 dark:bg-slate-800/80">
+          {/* Siempre los 3 botones montados con tamaño fijo -> + y - nunca cambian de posición */}
+          <div className="ml-0.5 inline-flex shrink-0 items-center overflow-hidden rounded-md border border-slate-200 bg-slate-50 dark:border-slate-700 dark:bg-slate-800/80">
             <button
               type="button"
               onClick={() => handleScale(0.65)}
               disabled={span <= minSpan + 0.01}
               title="Acercar zoom (Ctrl +)"
               aria-label="Acercar zoom"
-              className="p-1 text-slate-600 hover:bg-slate-200/70 disabled:opacity-35 dark:text-slate-300 dark:hover:bg-slate-700"
+              className="flex h-6 w-6 items-center justify-center text-slate-600 transition-colors hover:bg-slate-200/70 disabled:cursor-not-allowed disabled:opacity-35 sm:h-6 sm:w-7 dark:text-slate-300 dark:hover:bg-slate-700"
             >
-              <ZoomIn className="h-3 w-3" />
+              <ZoomIn className="h-3.5 w-3.5" />
             </button>
             <button
               type="button"
@@ -210,28 +219,31 @@ export function TimelineZoomSlider({
               disabled={!isZoomed}
               title="Alejar zoom (Ctrl -)"
               aria-label="Alejar zoom"
-              className="border-l border-slate-200 p-1 text-slate-600 hover:bg-slate-200/70 disabled:opacity-35 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-700"
+              className="flex h-6 w-6 items-center justify-center border-l border-slate-200 text-slate-600 transition-colors hover:bg-slate-200/70 disabled:cursor-not-allowed disabled:opacity-35 sm:h-6 sm:w-7 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-700"
             >
-              <ZoomOut className="h-3 w-3" />
+              <ZoomOut className="h-3.5 w-3.5" />
             </button>
-            {isZoomed && (
-              <button
-                type="button"
-                onClick={() => onChange({ start: 0, end: 100 })}
-                title="Restablecer zoom (Ctrl 0)"
-                aria-label="Restablecer zoom"
-                className="border-l border-slate-200 p-1 text-indigo-600 hover:bg-indigo-500/15 dark:border-slate-700 dark:text-indigo-300"
-              >
-                <RotateCcw className="h-3 w-3" />
-              </button>
-            )}
+            <button
+              type="button"
+              onClick={() => onChange({ start: 0, end: 100 })}
+              disabled={!isZoomed}
+              title="Restablecer zoom (Ctrl 0)"
+              aria-label="Restablecer zoom"
+              className={`flex h-6 w-6 items-center justify-center border-l border-slate-200 transition-colors disabled:cursor-not-allowed disabled:opacity-30 sm:h-6 sm:w-7 dark:border-slate-700 ${
+                isZoomed
+                  ? 'text-indigo-600 hover:bg-indigo-500/15 dark:text-indigo-300'
+                  : 'text-slate-400 dark:text-slate-500'
+              }`}
+            >
+              <RotateCcw className="h-3 w-3" />
+            </button>
           </div>
         </div>
       </div>
 
       {/* Pista del slider doble con barra central arrastrable */}
       <div className="px-1">
-        <div ref={trackRef} className="relative flex h-5 items-center">
+        <div ref={trackRef} className="relative flex h-4 items-center sm:h-5">
           <div className="h-1.5 w-full rounded-full bg-slate-200 dark:bg-slate-800" />
 
           {/* Segmento visible (arrastrable para desplazar izquierda/derecha) */}
@@ -250,7 +262,7 @@ export function TimelineZoomSlider({
                 ? 'Arrastra para deslizar a izquierda o derecha'
                 : 'Usa los tiradores para hacer zoom'
             }
-            className={`absolute z-10 h-2.5 touch-none rounded-full bg-gradient-to-r from-indigo-500 to-cyan-500 transition-opacity ${
+            className={`absolute z-10 h-2 touch-none rounded-full bg-gradient-to-r from-indigo-500 to-cyan-500 transition-opacity sm:h-2.5 ${
               isZoomed
                 ? 'cursor-grab opacity-95 active:cursor-grabbing'
                 : 'opacity-70'

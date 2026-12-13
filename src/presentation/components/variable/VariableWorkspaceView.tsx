@@ -65,10 +65,6 @@ interface VariableWorkspaceViewProps {
   ) => void;
 }
 
-/**
- * Paleta de respaldo para distinguir visualmente varios activos de la misma categoría
- * cuando se apilan en capas o se comparan en el mismo gráfico.
- */
 const SECONDARY_SERIES_PALETTE = [
   '#6366f1',
   '#0ea5e9',
@@ -137,10 +133,6 @@ function niceAxisMax(rawMax: number): number | undefined {
   return Math.round(step * magnitude * 100) / 100;
 }
 
-/**
- * Calcula el valor máximo visible dentro del intervalo [winStartTs, winEndTs]
- * interpolando en los bordes para que el eje Y se auto-ajuste limpiamente al hacer zoom.
- */
 function computeVisibleMaxInTimeWindow(
   points: readonly (readonly [number, number])[],
   winStartTs: number,
@@ -230,17 +222,13 @@ export function VariableWorkspaceView({
   );
   const [isSyncing, setIsSyncing] = useState(false);
 
-  // HUD de 2 gráficos: Futuro + Checkpoints (principal / default) vs Pasado (histórico de mercado)
   const [chartMode, setChartMode] = useState<VariableChartMode>('future');
-  // Check Acumular: default ON en Futuro, default OFF en Pasado
   const [accumulateFuture, setAccumulateFuture] = useState(true);
   const [accumulatePast, setAccumulatePast] = useState(false);
 
-  // Ventanas de zoom independientes para cada gráfico (0–100%)
   const [futureZoom, setFutureZoom] = useState<ChartZoomWindow>(FULL_ZOOM);
   const [pastZoom, setPastZoom] = useState<ChartZoomWindow>(FULL_ZOOM);
 
-  // Controles compartidos para ambos gráficos
   const [applyFees, setApplyFees] = useState(false);
   const [feeOverrides, setFeeOverrides] = useState<
     Readonly<Record<string, number>>
@@ -250,7 +238,6 @@ export function VariableWorkspaceView({
     DEFAULT_INFLATION_RATE_PCT,
   );
 
-  // Toggles explícitos por activo (si no está en el mapa: inversiones ON, efectivo OFF)
   const [enabledOverrides, setEnabledOverrides] = useState<
     Readonly<Record<string, boolean>>
   >({});
@@ -259,6 +246,10 @@ export function VariableWorkspaceView({
     typeof window !== 'undefined'
       ? window.matchMedia('(min-width: 1024px)').matches
       : true,
+  );
+
+  const [viewportHeight, setViewportHeight] = useState<number>(() =>
+    typeof window !== 'undefined' ? window.innerHeight : 800,
   );
 
   const chartStickyWrapperRef = useRef<HTMLDivElement | null>(null);
@@ -281,6 +272,11 @@ export function VariableWorkspaceView({
     chartMode === 'future' ? accumulateFuture : accumulatePast;
   const activeZoom = chartMode === 'future' ? futureZoom : pastZoom;
 
+  // En móvil, altura compacta proporcional al viewport para dejar siempre ~50% libre al hacer scroll
+  const chartHeight = isDesktop
+    ? 245
+    : Math.max(105, Math.min(135, Math.round(viewportHeight * 0.18)));
+
   const handleYearRangeChange = useCallback((next: YearRange) => {
     setYearRange(next);
     setPastZoom(FULL_ZOOM);
@@ -300,10 +296,19 @@ export function VariableWorkspaceView({
   useEffect(() => {
     if (typeof window === 'undefined') return;
     const mq = window.matchMedia('(min-width: 1024px)');
-    const handleChange = (e: MediaQueryListEvent) => setIsDesktop(e.matches);
+    const handleMediaChange = (e: MediaQueryListEvent) =>
+      setIsDesktop(e.matches);
+    const handleResize = () => setViewportHeight(window.innerHeight);
+
     setIsDesktop(mq.matches);
-    mq.addEventListener('change', handleChange);
-    return () => mq.removeEventListener('change', handleChange);
+    handleResize();
+
+    mq.addEventListener('change', handleMediaChange);
+    window.addEventListener('resize', handleResize);
+    return () => {
+      mq.removeEventListener('change', handleMediaChange);
+      window.removeEventListener('resize', handleResize);
+    };
   }, []);
 
   useEffect(() => {
@@ -324,7 +329,7 @@ export function VariableWorkspaceView({
 
     window.addEventListener('resize', updateHeight);
     return () => window.removeEventListener('resize', updateHeight);
-  }, [isDesktop, chartMode, isAccumulated, state.holdings.length]);
+  }, [isDesktop, chartHeight, chartMode, isAccumulated, state.holdings.length]);
 
   useEffect(() => {
     let active = true;
@@ -475,7 +480,6 @@ export function VariableWorkspaceView({
     [performanceSummary.items],
   );
 
-  // Línea temporal continua: Checkpoints pasados -> Hoy (cartera actual) -> +50 años
   const continuousProjection = useMemo(
     () =>
       buildContinuousTimelineProjection(
@@ -506,7 +510,6 @@ export function VariableWorkspaceView({
     [enabledHoldingIds, performanceSummary.items, yearRange],
   );
 
-  // Límites temporales del gráfico principal (Pasado + Hoy + 50 años)
   const futureTimeBounds = useMemo(() => {
     const firstTs =
       continuousProjection.timeline[0]?.timestampMs ??
@@ -518,7 +521,6 @@ export function VariableWorkspaceView({
     return { firstTs, lastTs, spanMs };
   }, [continuousProjection]);
 
-  // Presets de zoom rápidos para explorar Pasado + Hoy o tramos del Futuro
   const futureZoomPresets = useMemo<readonly ZoomPresetOption[]>(() => {
     const { firstTs, spanMs } = futureTimeBounds;
     const toPct = (ts: number) =>
@@ -530,11 +532,13 @@ export function VariableWorkspaceView({
 
     if (continuousProjection.pastCheckpointsCount > 0) {
       const pastSpanMs = Math.max(7 * 24 * 60 * 60 * 1000, todayTs - firstTs);
-      // Muestra todo el pasado + un margen a la derecha de Hoy para ver el arranque del futuro
-      const endPastFocus = toPct(todayTs + Math.max(pastSpanMs * 0.25, 14 * 24 * 60 * 60 * 1000));
+      const endPastFocus = toPct(
+        todayTs + Math.max(pastSpanMs * 0.18, 14 * 24 * 60 * 60 * 1000),
+      );
       list.push({
         id: 'past-today',
         label: 'Pasado y Hoy',
+        mobileLabel: 'Pasado',
         window: { start: 0, end: Math.max(0.25, endPastFocus) },
       });
     }
@@ -545,7 +549,8 @@ export function VariableWorkspaceView({
         id: '5y',
         label: '+5a',
         window: {
-          start: continuousProjection.pastCheckpointsCount > 0 ? 0 : startFromToday,
+          start:
+            continuousProjection.pastCheckpointsCount > 0 ? 0 : startFromToday,
           end: toPct(todayTs + 5 * yearMs),
         },
       },
@@ -553,13 +558,15 @@ export function VariableWorkspaceView({
         id: '15y',
         label: '+15a',
         window: {
-          start: continuousProjection.pastCheckpointsCount > 0 ? 0 : startFromToday,
+          start:
+            continuousProjection.pastCheckpointsCount > 0 ? 0 : startFromToday,
           end: toPct(todayTs + 15 * yearMs),
         },
       },
       {
         id: 'all',
         label: `Todo (${futureHorizonYears}a)`,
+        mobileLabel: '50a',
         window: FULL_ZOOM,
       },
     );
@@ -583,7 +590,6 @@ export function VariableWorkspaceView({
     return map;
   }, [continuousProjection.timeline]);
 
-  // Etiquetas visibles de la ventana de zoom actual
   const { zoomStartLabel, zoomEndLabel } = useMemo(() => {
     if (chartMode === 'future') {
       const { firstTs, spanMs } = futureTimeBounds;
@@ -619,7 +625,6 @@ export function VariableWorkspaceView({
     yearRange.startYear,
   ]);
 
-  // Opciones de ECharts para Futuro (eje temporal continuo con Checkpoints + Hoy + 50a) y Pasado
   const chartOption = useMemo<EChartsOption>((): EChartsOption => {
     const textPrimary = isDark ? '#f8fafc' : '#0f172a';
     const textSecondary = isDark ? '#94a3b8' : '#475569';
@@ -630,16 +635,13 @@ export function VariableWorkspaceView({
     const borderCol = isDark ? '#1e293b' : '#e2e8f0';
     const totalLineColor = isDark ? '#ffffff' : '#0f172a';
     const todayAccentColor = isDark ? '#38bdf8' : '#4f46e5';
+    const tooltipFontSize = isDesktop ? 11 : 10;
 
-    // =========================================================================
-    // GRÁFICO PRINCIPAL: LÍNEA TEMPORAL CONTINUA (CHECKPOINTS -> HOY -> +50 AÑOS)
-    // =========================================================================
     if (chartMode === 'future') {
       const { firstTs, spanMs } = futureTimeBounds;
       const winStartTs = firstTs + (futureZoom.start / 100) * spanMs;
       const winEndTs = firstTs + (futureZoom.end / 100) * spanMs;
 
-      // Escala dinámica del eje Y según la ventana de zoom visible
       let visibleMaxEur = 0;
       if (isAccumulated) {
         visibleMaxEur = computeVisibleMaxInTimeWindow(
@@ -697,7 +699,7 @@ export function VariableWorkspaceView({
               CATEGORY_METADATA[curve.category].color);
 
           return {
-            name: truncateName(curve.name),
+            name: truncateName(curve.name, isDesktop ? 24 : 18),
             type: 'line' as const,
             stack: 'wealth-stack',
             smooth: false,
@@ -725,7 +727,7 @@ export function VariableWorkspaceView({
           return {
             value: [ts, val] as [number, number],
             symbol: isCp ? 'circle' : 'none',
-            symbolSize: isToday ? 8 : 6,
+            symbolSize: isToday ? 8 : 5,
             itemStyle: isToday
               ? {
                   color: todayAccentColor,
@@ -765,7 +767,7 @@ export function VariableWorkspaceView({
             backgroundColor: surfaceBg,
             borderColor: borderCol,
             borderWidth: 1,
-            textStyle: { color: textPrimary, fontSize: 11 },
+            textStyle: { color: textPrimary, fontSize: tooltipFontSize },
             formatter: (rawParams: unknown) => {
               const list = Array.isArray(rawParams) ? rawParams : [rawParams];
               const first = list[0] as
@@ -778,13 +780,13 @@ export function VariableWorkspaceView({
                 ? formatTimestampShortEs(ts, !meta?.isFuture)
                 : '';
               const badgeHtml = meta?.isToday
-                ? `<span style="margin-left:6px;padding:1px 6px;border-radius:9999px;background:${todayAccentColor}25;color:${todayAccentColor};font-size:10px;font-weight:700;">Hoy</span>`
+                ? `<span style="margin-left:6px;padding:1px 6px;border-radius:9999px;background:${todayAccentColor}25;color:${todayAccentColor};font-size:9px;font-weight:700;">Hoy</span>`
                 : meta?.isCheckpoint
-                  ? `<span style="margin-left:6px;padding:1px 6px;border-radius:9999px;background:#06b6d425;color:#22d3ee;font-size:10px;font-weight:700;">Checkpoint</span>`
+                  ? `<span style="margin-left:6px;padding:1px 6px;border-radius:9999px;background:#06b6d425;color:#22d3ee;font-size:9px;font-weight:700;">Checkpoint</span>`
                   : '';
 
               const noteHtml = meta?.note
-                ? `<div style="font-size:10px;color:${textSecondary};margin-bottom:5px;">${meta.note}</div>`
+                ? `<div style="font-size:10px;color:${textSecondary};margin-bottom:4px;">${meta.note}</div>`
                 : '';
 
               const totalItem = list.find(
@@ -797,13 +799,19 @@ export function VariableWorkspaceView({
                 ? totalItem.value[1]
                 : 0;
 
-              const assetRows = list
+              const filteredAssets = list
                 .filter(
                   (p) =>
                     (p as { seriesName?: string }).seriesName !==
                     'Total Acumulado',
                 )
-                .reverse()
+                .reverse();
+
+              const maxRows = isDesktop ? filteredAssets.length : 5;
+              const visibleAssets = filteredAssets.slice(0, maxRows);
+              const hiddenCount = filteredAssets.length - visibleAssets.length;
+
+              const assetRows = visibleAssets
                 .map((raw) => {
                   const p = raw as {
                     seriesName?: string;
@@ -812,9 +820,9 @@ export function VariableWorkspaceView({
                   };
                   const v = Array.isArray(p.value) ? p.value[1] : 0;
                   return `
-                    <div style="display:flex;justify-content:space-between;gap:14px;font-family:JetBrains Mono,monospace;font-size:11px;">
-                      <span style="display:flex;align-items:center;gap:6px;color:${textSecondary};max-width:165px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">
-                        <span style="width:7px;height:7px;border-radius:9999px;background:${p.color ?? '#8b5cf6'};flex-shrink:0;"></span>
+                    <div style="display:flex;justify-content:space-between;gap:10px;font-family:JetBrains Mono,monospace;font-size:${tooltipFontSize}px;">
+                      <span style="display:flex;align-items:center;gap:5px;color:${textSecondary};max-width:${isDesktop ? 165 : 130}px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">
+                        <span style="width:6px;height:6px;border-radius:9999px;background:${p.color ?? '#8b5cf6'};flex-shrink:0;"></span>
                         ${p.seriesName ?? ''}
                       </span>
                       <span>${formatEur(Number(v ?? 0), privacyMode)}</span>
@@ -823,19 +831,25 @@ export function VariableWorkspaceView({
                 })
                 .join('');
 
+              const moreRow =
+                hiddenCount > 0
+                  ? `<div style="font-size:9px;color:${textSecondary};margin-top:2px;">+${hiddenCount} activos más</div>`
+                  : '';
+
               const totalRow = `
-                <div style="display:flex;justify-content:space-between;gap:14px;margin-bottom:6px;padding-bottom:5px;border-bottom:1px solid ${borderCol};font-family:JetBrains Mono,monospace;">
+                <div style="display:flex;justify-content:space-between;gap:10px;margin-bottom:4px;padding-bottom:4px;border-bottom:1px solid ${borderCol};font-family:JetBrains Mono,monospace;">
                   <strong style="color:${textPrimary};">Total</strong>
                   <strong style="color:${todayAccentColor};">${formatEur(Number(totalVal ?? 0), privacyMode)}</strong>
                 </div>
               `;
 
               return `
-                <div style="min-width:205px;padding:2px 4px;">
+                <div style="min-width:${isDesktop ? 200 : 165}px;padding:1px 3px;">
                   <div style="font-weight:700;margin-bottom:3px;display:flex;align-items:center;">${dateLabel}${badgeHtml}</div>
                   ${noteHtml}
                   ${totalRow}
                   ${assetRows}
+                  ${moreRow}
                 </div>
               `;
             },
@@ -847,13 +861,13 @@ export function VariableWorkspaceView({
             textStyle: { color: textSecondary, fontSize: 10 },
           },
           grid: {
-            left: 8,
-            right: 14,
+            left: 6,
+            right: 12,
             top:
               isDesktop && continuousProjection.assetSeries.length <= 7
                 ? 30
-                : 14,
-            bottom: 4,
+                : 10,
+            bottom: 2,
             containLabel: true,
           },
           xAxis: {
@@ -879,7 +893,6 @@ export function VariableWorkspaceView({
         return option;
       }
 
-      // MODO INDIVIDUAL — FUTURO + CHECKPOINTS (líneas separadas en EUR)
       const series = continuousProjection.assetSeries.map((curve, idx) => {
         const color = curve.isHistoricalClosed
           ? '#64748b'
@@ -887,7 +900,7 @@ export function VariableWorkspaceView({
             CATEGORY_METADATA[curve.category].color);
 
         return {
-          name: truncateName(curve.name),
+          name: truncateName(curve.name, isDesktop ? 24 : 18),
           type: 'line' as const,
           smooth: false,
           showSymbol: false,
@@ -909,7 +922,7 @@ export function VariableWorkspaceView({
           backgroundColor: surfaceBg,
           borderColor: borderCol,
           borderWidth: 1,
-          textStyle: { color: textPrimary, fontSize: 11 },
+          textStyle: { color: textPrimary, fontSize: tooltipFontSize },
           valueFormatter: (val) =>
             typeof val === 'number' ? formatEur(val, privacyMode) : '—',
         },
@@ -920,10 +933,10 @@ export function VariableWorkspaceView({
           textStyle: { color: textSecondary, fontSize: 10 },
         },
         grid: {
-          left: 8,
-          right: 14,
-          top: isDesktop && series.length <= 7 ? 30 : 14,
-          bottom: 4,
+          left: 6,
+          right: 12,
+          top: isDesktop && series.length <= 7 ? 30 : 10,
+          bottom: 2,
           containLabel: true,
         },
         xAxis: {
@@ -949,9 +962,7 @@ export function VariableWorkspaceView({
       return option;
     }
 
-    // =========================================================================
-    // GRÁFICO SECUNDARIO: HISTÓRICO PASADO DE MERCADO (1990–2026)
-    // =========================================================================
+    // GRÁFICO SECUNDARIO: HISTÓRICO MERCADO (1990–2026)
     const pastDataZoom = [
       {
         type: 'inside' as const,
@@ -972,7 +983,7 @@ export function VariableWorkspaceView({
           CATEGORY_METADATA[curve.category].color;
 
         return {
-          name: truncateName(curve.name),
+          name: truncateName(curve.name, isDesktop ? 24 : 18),
           type: 'line' as const,
           stack: 'wealth-stack',
           smooth: 0.2,
@@ -1018,7 +1029,7 @@ export function VariableWorkspaceView({
           backgroundColor: surfaceBg,
           borderColor: borderCol,
           borderWidth: 1,
-          textStyle: { color: textPrimary, fontSize: 11 },
+          textStyle: { color: textPrimary, fontSize: tooltipFontSize },
           valueFormatter: (val) =>
             typeof val === 'number' ? formatEur(val, privacyMode) : '—',
         },
@@ -1029,13 +1040,13 @@ export function VariableWorkspaceView({
           textStyle: { color: textSecondary, fontSize: 10 },
         },
         grid: {
-          left: 8,
+          left: 6,
           right: 12,
           top:
             isDesktop && pastStackedProjection.assetSeries.length <= 7
               ? 30
-              : 12,
-          bottom: 4,
+              : 10,
+          bottom: 2,
           containLabel: true,
         },
         xAxis: {
@@ -1061,7 +1072,6 @@ export function VariableWorkspaceView({
       return option;
     }
 
-    // MODO INDIVIDUAL — PASADO (Base 100 histórico)
     const years: number[] = [];
     for (let y = yearRange.startYear; y <= yearRange.endYear; y += 1) {
       years.push(y);
@@ -1082,7 +1092,7 @@ export function VariableWorkspaceView({
         CATEGORY_METADATA[item.holding.category].color;
 
       return {
-        name: truncateName(item.holding.name),
+        name: truncateName(item.holding.name, isDesktop ? 24 : 18),
         type: 'line' as const,
         smooth: 0.2,
         showSymbol: years.length <= 12,
@@ -1104,7 +1114,7 @@ export function VariableWorkspaceView({
         backgroundColor: surfaceBg,
         borderColor: borderCol,
         borderWidth: 1,
-        textStyle: { color: textPrimary, fontSize: 11 },
+        textStyle: { color: textPrimary, fontSize: tooltipFontSize },
         valueFormatter: (val) =>
           typeof val === 'number'
             ? `${val.toLocaleString('es-ES', { maximumFractionDigits: 1 })} (Base 100)`
@@ -1117,10 +1127,10 @@ export function VariableWorkspaceView({
         textStyle: { color: textSecondary, fontSize: 10 },
       },
       grid: {
-        left: 8,
+        left: 6,
         right: 12,
-        top: isDesktop && series.length <= 7 ? 30 : 12,
-        bottom: 4,
+        top: isDesktop && series.length <= 7 ? 30 : 10,
+        bottom: 2,
         containLabel: true,
       },
       xAxis: {
@@ -1177,7 +1187,6 @@ export function VariableWorkspaceView({
       ? continuousProjection.finalTotalEur
       : pastStackedProjection.finalTotalEur;
 
-  // Media ponderada de crecimiento + % del patrimonio total actualmente seleccionado
   const {
     activeSelectionWeightedCagr,
     selectedAmountEur,
@@ -1247,7 +1256,6 @@ export function VariableWorkspaceView({
         </div>
       </div>
 
-      {/* Resumen matemático de la selección actual */}
       <div className="mt-3.5 grid grid-cols-2 gap-2.5 border-t border-slate-200/80 pt-3.5 dark:border-slate-800">
         <div className="rounded-xl border border-slate-200/80 bg-slate-50/80 p-3 dark:border-slate-800 dark:bg-slate-950/50">
           <p className="text-[10px] font-medium tracking-wider text-slate-500 uppercase dark:text-slate-400">
@@ -1287,15 +1295,15 @@ export function VariableWorkspaceView({
   return (
     <section
       aria-label="Espacio de trabajo del Gráfico Variable"
-      className="space-y-4"
+      className="space-y-3 sm:space-y-4"
     >
       {/* Cabecera de sección */}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
-          <h2 className="text-base font-semibold tracking-tight text-slate-900 sm:text-lg dark:text-white">
+          <h2 className="text-sm font-semibold tracking-tight text-slate-900 sm:text-lg dark:text-white">
             Gráfico Variable · Checkpoints, Futuro y Pasado (EUR)
           </h2>
-          <p className="text-xs text-slate-500 dark:text-slate-400">
+          <p className="hidden text-xs text-slate-500 sm:block dark:text-slate-400">
             Sigue tu evolución real hasta Hoy mediante checkpoints y proyecta{' '}
             {futureHorizonYears} años al futuro con zoom libre
           </p>
@@ -1304,16 +1312,14 @@ export function VariableWorkspaceView({
         <button
           type="button"
           onClick={handleScrollToCheckpoints}
-          className="inline-flex items-center gap-1.5 rounded-xl border border-cyan-500/35 bg-cyan-500/10 px-3 py-1.5 text-xs font-semibold text-cyan-700 transition-colors hover:bg-cyan-500/20 lg:hidden dark:text-cyan-300"
+          className="inline-flex items-center gap-1.5 rounded-xl border border-cyan-500/35 bg-cyan-500/10 px-2.5 py-1 text-[11px] font-semibold text-cyan-700 transition-colors hover:bg-cyan-500/20 lg:hidden dark:text-cyan-300"
         >
           <BookmarkCheck className="h-3.5 w-3.5" />
           <span>Checkpoints ({checkpoints.length})</span>
         </button>
       </div>
 
-      {/* Layout 3 zonas:
-          - PC (lg+): Izquierda (4 cols) = Simulador reservado + Checkpoints | Derecha (8 cols) = Gráfica sticky + Controles + Slider + Lista
-          - Móvil (<lg): Gráfica sticky -> Controles -> Slider -> Lista -> Checkpoints -> Simulador reservado */}
+      {/* Layout 3 zonas */}
       <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-12">
         {/* Columna izquierda en PC */}
         <div
@@ -1327,34 +1333,35 @@ export function VariableWorkspaceView({
         </div>
 
         {/* Columna derecha en PC / Flujo principal en móvil */}
-        <div className="space-y-4 lg:col-span-8">
-          {/* ZONA PRINCIPAL: GRÁFICA FIJA ARRIBA + ZOOM TEMPORAL */}
+        <div className="space-y-3 sm:space-y-4 lg:col-span-8">
+          {/* ZONA PRINCIPAL: GRÁFICA FIJA ARRIBA (compacta en móvil, amplia en PC) */}
           <div
             ref={chartStickyWrapperRef}
             style={{ top: 'var(--sticky-header-height, 0px)' }}
-            className="sticky z-20 -mx-1 -mt-1 bg-slate-50 px-1 pt-1 pb-2 dark:bg-slate-950"
+            className="sticky z-20 -mx-1 -mt-1 bg-slate-50 px-1 pt-1 pb-1.5 sm:pb-2 dark:bg-slate-950"
           >
-            <div className="rounded-2xl border border-slate-200/90 bg-white p-3.5 shadow-sm sm:p-4 dark:border-slate-800/90 dark:bg-slate-900">
-              {/* HUD alternador Futuro / Pasado + Puntito de frescura arriba a la derecha */}
-              <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+            <div className="rounded-2xl border border-slate-200/90 bg-white p-2.5 shadow-sm sm:p-4 dark:border-slate-800/90 dark:bg-slate-900">
+              {/* HUD alternador Futuro / Pasado + Puntito de frescura siempre en 1 sola fila */}
+              <div className="mb-1.5 flex items-center justify-between gap-1.5 sm:mb-2 sm:gap-2">
                 <div
                   role="tablist"
                   aria-label="Selector de modo de gráfico"
-                  className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-slate-100/80 p-0.5 dark:border-slate-800 dark:bg-slate-950/70"
+                  className="inline-flex min-w-0 items-center gap-0.5 rounded-xl border border-slate-200 bg-slate-100/80 p-0.5 sm:gap-1 dark:border-slate-800 dark:bg-slate-950/70"
                 >
                   <button
                     type="button"
                     role="tab"
                     aria-selected={chartMode === 'future'}
                     onClick={() => setChartMode('future')}
-                    className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[11px] font-semibold transition-all sm:px-3 sm:text-xs ${
+                    className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-semibold whitespace-nowrap transition-all sm:gap-1.5 sm:px-3 sm:text-xs ${
                       chartMode === 'future'
                         ? 'bg-white text-indigo-600 shadow-sm dark:bg-slate-800 dark:text-indigo-300'
                         : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
                     }`}
                   >
-                    <TrendingUp className="h-3.5 w-3.5 shrink-0" />
-                    <span>
+                    <TrendingUp className="h-3 w-3 shrink-0 sm:h-3.5 sm:w-3.5" />
+                    <span className="sm:hidden">Futuro</span>
+                    <span className="hidden sm:inline">
                       {continuousProjection.pastCheckpointsCount > 0
                         ? `Evolución + ${futureHorizonYears}a`
                         : `Futuro (${futureHorizonYears}a)`}
@@ -1366,18 +1373,19 @@ export function VariableWorkspaceView({
                     role="tab"
                     aria-selected={chartMode === 'past'}
                     onClick={() => setChartMode('past')}
-                    className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[11px] font-semibold transition-all sm:px-3 sm:text-xs ${
+                    className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-semibold whitespace-nowrap transition-all sm:gap-1.5 sm:px-3 sm:text-xs ${
                       chartMode === 'past'
                         ? 'bg-white text-indigo-600 shadow-sm dark:bg-slate-800 dark:text-indigo-300'
                         : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
                     }`}
                   >
-                    <History className="h-3.5 w-3.5 shrink-0" />
-                    <span>Histórico Mercado</span>
+                    <History className="h-3 w-3 shrink-0 sm:h-3.5 sm:w-3.5" />
+                    <span className="sm:hidden">Mercado</span>
+                    <span className="hidden sm:inline">Histórico Mercado</span>
                   </button>
                 </div>
 
-                <div className="flex items-center gap-2">
+                <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
                   {hasEnabledAssets && isAccumulated && (
                     <span className="tabular-nums-pro hidden rounded-lg border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] font-semibold text-slate-700 sm:inline-flex dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100">
                       Total{' '}
@@ -1414,8 +1422,11 @@ export function VariableWorkspaceView({
               </p>
 
               {state.holdings.length === 0 ? (
-                <div className="flex h-[160px] flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-slate-200 bg-slate-50/60 px-4 text-center lg:h-[245px] dark:border-slate-800 dark:bg-slate-950/40">
-                  <Sparkles className="h-6 w-6 text-indigo-400" />
+                <div
+                  style={{ height: chartHeight }}
+                  className="flex flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-slate-200 bg-slate-50/60 px-4 text-center dark:border-slate-800 dark:bg-slate-950/40"
+                >
+                  <Sparkles className="h-5 w-5 text-indigo-400 sm:h-6 sm:w-6" />
                   <p className="text-xs font-semibold text-slate-700 dark:text-slate-200">
                     Añade activos a tu cartera para proyectar su evolución en
                     EUR
@@ -1432,7 +1443,10 @@ export function VariableWorkspaceView({
                   )}
                 </div>
               ) : !hasEnabledAssets ? (
-                <div className="flex h-[160px] flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-slate-200 bg-slate-50/60 px-4 text-center lg:h-[245px] dark:border-slate-800 dark:bg-slate-950/40">
+                <div
+                  style={{ height: chartHeight }}
+                  className="flex flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-slate-200 bg-slate-50/60 px-4 text-center dark:border-slate-800 dark:bg-slate-950/40"
+                >
                   <p className="text-xs font-semibold text-slate-700 dark:text-slate-200">
                     Activa al menos un activo en la lista inferior para verlo en
                     el gráfico
@@ -1450,7 +1464,7 @@ export function VariableWorkspaceView({
                   <EChartCanvas
                     key={chartRenderKey}
                     option={chartOption}
-                    height={isDesktop ? 245 : 160}
+                    height={chartHeight}
                     enableZoomControls
                     zoomWindow={activeZoom}
                     minZoomSpan={chartMode === 'future' ? 0.05 : 8}
@@ -1471,7 +1485,7 @@ export function VariableWorkspaceView({
             </div>
           </div>
 
-          {/* Barra de casillas debajo del gráfico: Acumular, Quitar comisiones (+⚙️), Inflación (+⚙️) */}
+          {/* Barra de casillas debajo del gráfico */}
           <VariableControlsBar
             holdings={performanceSummary.items.map((i) => i.holding)}
             isAccumulated={isAccumulated}
@@ -1487,7 +1501,7 @@ export function VariableWorkspaceView({
             onChangeInflationRate={setInflationRatePct}
           />
 
-          {/* Slider doble 1990–2026 para el cálculo de rentabilidad media */}
+          {/* Slider doble 1990–2026 para rentabilidad media */}
           <DualYearRangeSlider
             minYear={minYear}
             maxYear={maxYear}
@@ -1495,7 +1509,7 @@ export function VariableWorkspaceView({
             onChange={handleYearRangeChange}
           />
 
-          {/* ZONA INFERIOR: LISTA DE ACTIVOS CON BANNER CONGELADO DE ESQUINAS SIEMPRE REDONDEADAS */}
+          {/* ZONA INFERIOR: LISTA DE ACTIVOS CON BANNER CONGELADO (ultracompacto en móvil, completo en PC) */}
           <div>
             <div
               style={{
@@ -1503,76 +1517,82 @@ export function VariableWorkspaceView({
               }}
               className="sticky z-10 bg-slate-50 dark:bg-slate-950"
             >
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-t-2xl border border-slate-200/90 bg-white px-4 py-3 shadow-xs dark:border-slate-800/90 dark:bg-slate-900">
+              <div className="flex flex-col gap-1.5 rounded-t-2xl border border-slate-200/90 bg-white px-3 py-2 shadow-xs sm:flex-row sm:flex-wrap sm:items-center sm:justify-between sm:gap-2 sm:px-4 sm:py-3 dark:border-slate-800/90 dark:bg-slate-900">
                 <div className="min-w-0">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
-                      Activos en los Gráficos y Rentabilidad Media (
-                      {yearRange.startYear}–{yearRange.endYear})
+                  <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+                    <h3 className="text-xs font-semibold text-slate-900 sm:text-sm dark:text-white">
+                      <span className="sm:hidden">
+                        Activos ({yearRange.startYear}–{yearRange.endYear})
+                      </span>
+                      <span className="hidden sm:inline">
+                        Activos en los Gráficos y Rentabilidad Media (
+                        {yearRange.startYear}–{yearRange.endYear})
+                      </span>
                     </h3>
 
                     {performanceSummary.items.length > 0 && (
-                      <div className="flex flex-wrap items-center gap-1.5">
+                      <div className="flex flex-wrap items-center gap-1 sm:gap-1.5">
                         <span
                           title="Media anual ponderada (CAGR) de los activos marcados"
-                          className={`tabular-nums-pro inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-bold ${selectionCagrBadgeTone}`}
+                          className={`tabular-nums-pro inline-flex items-center gap-0.5 rounded-full border px-1.5 py-0 text-[10px] font-bold sm:gap-1 sm:px-2 sm:py-0.5 sm:text-[11px] ${selectionCagrBadgeTone}`}
                         >
                           {activeSelectionWeightedCagr !== null &&
                             activeSelectionWeightedCagr > 0.05 && (
-                              <TrendingUp className="h-3 w-3 shrink-0" />
+                              <TrendingUp className="h-2.5 w-2.5 shrink-0 sm:h-3 sm:w-3" />
                             )}
                           {activeSelectionWeightedCagr !== null &&
                             activeSelectionWeightedCagr < -0.05 && (
-                              <TrendingDown className="h-3 w-3 shrink-0" />
+                              <TrendingDown className="h-2.5 w-2.5 shrink-0 sm:h-3 sm:w-3" />
                             )}
                           <span>
-                            Media:{' '}
+                            <span className="hidden sm:inline">Media: </span>
                             {activeSelectionWeightedCagr !== null
-                              ? `${formatSignedPct(activeSelectionWeightedCagr)}/año`
+                              ? `${formatSignedPct(activeSelectionWeightedCagr)}/a`
                               : '—'}
                           </span>
                         </span>
 
                         <span
                           title={`${formatEur(selectedAmountEur, privacyMode)} de ${formatEur(performanceSummary.totalAmountEur, privacyMode)}`}
-                          className={`tabular-nums-pro inline-flex items-center rounded-full border px-2 py-0.5 text-[11px] font-semibold ${
+                          className={`tabular-nums-pro inline-flex items-center rounded-full border px-1.5 py-0 text-[10px] font-semibold sm:px-2 sm:py-0.5 sm:text-[11px] ${
                             selectedShareOfTotalPct > 0
                               ? 'border-indigo-500/35 bg-indigo-500/12 text-indigo-700 dark:text-indigo-300'
                               : 'border-slate-200 bg-slate-100 text-slate-500 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-400'
                           }`}
                         >
-                          {formatPercent(selectedShareOfTotalPct, 1)} del total
+                          {formatPercent(selectedShareOfTotalPct, 1)}
+                          <span className="hidden sm:inline">&nbsp;del total</span>
                         </span>
                       </div>
                     )}
                   </div>
 
-                  <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+                  <p className="mt-0.5 hidden text-[11px] text-slate-500 sm:block dark:text-slate-400">
                     Marca o desmarca cada activo para incluirlo en ambos
                     gráficos (efectivo desactivado por defecto)
                   </p>
                 </div>
 
                 {performanceSummary.items.length > 0 && (
-                  <div className="flex flex-wrap items-center gap-1">
+                  <div className="flex items-center gap-1">
                     <button
                       type="button"
                       onClick={handleSelectInvestmentsOnly}
-                      className="rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-[10px] font-semibold text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700"
+                      className="rounded-lg border border-slate-200 bg-slate-50 px-2 py-0.5 text-[10px] font-semibold text-slate-600 hover:bg-slate-100 sm:py-1 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700"
                     >
                       Solo inversiones
                     </button>
                     <button
                       type="button"
                       onClick={handleSelectAllHoldings}
-                      className="rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-[10px] font-semibold text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700"
+                      className="rounded-lg border border-slate-200 bg-slate-50 px-2 py-0.5 text-[10px] font-semibold text-slate-600 hover:bg-slate-100 sm:py-1 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700"
                     >
                       Todos
                     </button>
                     <button
                       type="button"
                       onClick={handleClearAllHoldings}
-                      className="rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-[10px] font-semibold text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700"
+                      className="rounded-lg border border-slate-200 bg-slate-50 px-2 py-0.5 text-[10px] font-semibold text-slate-600 hover:bg-slate-100 sm:py-1 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700"
                     >
                       Ninguno
                     </button>
@@ -1612,13 +1632,13 @@ export function VariableWorkspaceView({
                   return (
                     <label
                       key={item.holding.id}
-                      className={`flex cursor-pointer items-center justify-between gap-3 px-4 py-3 transition-all select-none ${
+                      className={`flex cursor-pointer items-center justify-between gap-2.5 px-3 py-2.5 transition-all select-none sm:gap-3 sm:px-4 sm:py-3 ${
                         checked
                           ? 'bg-white hover:bg-slate-50/90 dark:bg-transparent dark:hover:bg-slate-800/40'
                           : 'bg-slate-50/50 opacity-55 hover:opacity-80 dark:bg-slate-950/35'
                       }`}
                     >
-                      <div className="flex min-w-0 items-start gap-2.5">
+                      <div className="flex min-w-0 items-start gap-2 sm:gap-2.5">
                         <input
                           type="checkbox"
                           checked={checked}

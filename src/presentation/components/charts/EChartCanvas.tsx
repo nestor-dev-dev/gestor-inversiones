@@ -15,11 +15,37 @@ interface EChartCanvasProps {
   readonly height?: number | string;
   readonly onElementClick?: (params: ECElementEvent) => void;
   readonly onBlankClick?: () => void;
-  /** Activa zoom y pan universales (Ctrl+rueda, Ctrl +/-, pinch 2 dedos, arrastre) */
+  /** Activa zoom y pan universales (Ctrl+rueda, Ctrl +/-/0, pinch 2 dedos, arrastre) */
   readonly enableZoomControls?: boolean;
   readonly zoomWindow?: ChartZoomWindow;
   readonly minZoomSpan?: number;
   readonly onZoomChange?: (next: ChartZoomWindow) => void;
+}
+
+const TEXT_INPUT_TYPES = new Set([
+  'text',
+  'number',
+  'date',
+  'datetime-local',
+  'search',
+  'email',
+  'password',
+  'tel',
+  'url',
+]);
+
+function isTypingInField(el: Element | null): boolean {
+  if (!el) return false;
+  if (el instanceof HTMLTextAreaElement || el instanceof HTMLSelectElement) {
+    return true;
+  }
+  if (el instanceof HTMLElement && el.isContentEditable) {
+    return true;
+  }
+  if (el instanceof HTMLInputElement) {
+    return TEXT_INPUT_TYPES.has((el.type || 'text').toLowerCase());
+  }
+  return false;
 }
 
 function clampZoomWindow(
@@ -104,7 +130,7 @@ function shiftZoomWindow(
  * - Gestiona el ciclo de vida (init/dispose) sin fugas de memoria.
  * - Redimensiona fluidamente con ResizeObserver al cambiar el layout o ventana.
  * - Soporta eventos de clic en elementos (drill-down) y en fondo vacío (limpiar resaltado).
- * - Opcionalmente soporta zoom/pan universal (Ctrl+rueda, Ctrl +/-/0, pinch 2 dedos, pan táctil y ratón).
+ * - Opcionalmente soporta zoom/pan universal (Ctrl+rueda, Ctrl +/-/0, pinch 2 dedos sin tooltip, pan táctil y ratón).
  */
 export function EChartCanvas({
   option,
@@ -125,7 +151,6 @@ export function EChartCanvas({
   const enableZoomRef = useRef(enableZoomControls);
   const minZoomSpanRef = useRef(minZoomSpan);
   const zoomRef = useRef<ChartZoomWindow>(zoomWindow ?? { start: 0, end: 100 });
-  const isHoveredRef = useRef(false);
 
   useEffect(() => {
     clickHandlerRef.current = onElementClick;
@@ -146,6 +171,20 @@ export function EChartCanvas({
   useEffect(() => {
     minZoomSpanRef.current = minZoomSpan;
   }, [minZoomSpan]);
+
+  const hideTooltip = () => {
+    const chart = chartInstanceRef.current;
+    if (!chart) return;
+    try {
+      chart.dispatchAction({ type: 'hideTip' });
+      chart.dispatchAction({
+        type: 'updateAxisPointer',
+        currTrigger: 'leave',
+      });
+    } catch {
+      // Silencioso
+    }
+  };
 
   const applyZoomToChart = (next: ChartZoomWindow, notifyParent: boolean) => {
     const clean = clampZoomWindow(next.start, next.end, minZoomSpanRef.current);
@@ -245,13 +284,13 @@ export function EChartCanvas({
             end: current.end,
           });
         } catch {
-          // Silencioso si no aplica dataZoom
+          // Silencioso
         }
       }
     }
   }, [option]);
 
-  // Sincroniza cambios externos de zoomWindow (por ejemplo desde el slider doble o botones)
+  // Sincroniza cambios externos de zoomWindow (slider doble o botones)
   useEffect(() => {
     if (!enableZoomControls || !zoomWindow) return;
     const clean = clampZoomWindow(
@@ -267,21 +306,14 @@ export function EChartCanvas({
     }
   }, [enableZoomControls, minZoomSpan, zoomWindow]);
 
-  // Gestos universales de zoom y pan (Ctrl+rueda, Ctrl +/-/0, pinch táctil 2 dedos, pan 1 dedo)
+  // Gestos universales de zoom y pan
   useEffect(() => {
     if (!enableZoomControls) return;
     const container = containerRef.current;
     if (!container) return;
 
-    const handleMouseEnter = () => {
-      isHoveredRef.current = true;
-    };
-    const handleMouseLeave = () => {
-      isHoveredRef.current = false;
-    };
-
     const handleWheel = (event: WheelEvent) => {
-      if (!event.ctrlKey && !event.metaKey) return;
+      if ((!event.ctrlKey && !event.metaKey) || event.altKey) return;
       event.preventDefault();
 
       const rect = container.getBoundingClientRect();
@@ -297,56 +329,60 @@ export function EChartCanvas({
       applyZoomToChart(next, true);
     };
 
+    // Atajos de teclado globales (Ctrl +, Ctrl -, Ctrl 0) incluyendo layout español e ISO
     const handleKeyDown = (event: KeyboardEvent) => {
-      const isActiveTarget =
-        isHoveredRef.current ||
-        document.activeElement === container ||
-        container.contains(document.activeElement);
-      if (!isActiveTarget) return;
+      if (isTypingInField(document.activeElement)) return;
 
-      // No interferir si el usuario está escribiendo dentro de un input
-      const activeTag = document.activeElement?.tagName;
-      if (
-        activeTag === 'INPUT' ||
-        activeTag === 'TEXTAREA' ||
-        activeTag === 'SELECT'
-      ) {
-        return;
-      }
-
-      if (event.ctrlKey || event.metaKey) {
-        if (
+      // En Windows, AltGr activa ctrlKey + altKey a la vez: lo ignoramos para no interferir
+      if ((event.ctrlKey || event.metaKey) && !event.altKey) {
+        const isZoomIn =
           event.key === '+' ||
           event.key === '=' ||
-          event.code === 'NumpadAdd'
-        ) {
-          event.preventDefault();
-          const next = scaleZoomAroundAnchor(
-            zoomRef.current,
-            0.75,
-            0.5,
-            minZoomSpanRef.current,
-          );
-          applyZoomToChart(next, true);
-          return;
-        }
-        if (
+          event.code === 'Equal' ||
+          event.code === 'NumpadAdd' ||
+          event.code === 'BracketRight';
+
+        const isZoomOut =
           event.key === '-' ||
           event.key === '_' ||
-          event.code === 'NumpadSubtract'
-        ) {
+          event.code === 'Minus' ||
+          event.code === 'NumpadSubtract' ||
+          event.code === 'Slash';
+
+        const isZoomReset =
+          event.key === '0' ||
+          event.code === 'Digit0' ||
+          event.code === 'Numpad0';
+
+        if (isZoomIn) {
           event.preventDefault();
+          event.stopPropagation();
           const next = scaleZoomAroundAnchor(
             zoomRef.current,
-            1.333,
+            0.72,
             0.5,
             minZoomSpanRef.current,
           );
           applyZoomToChart(next, true);
           return;
         }
-        if (event.key === '0' || event.code === 'Numpad0') {
+
+        if (isZoomOut) {
           event.preventDefault();
+          event.stopPropagation();
+          const next = scaleZoomAroundAnchor(
+            zoomRef.current,
+            1.38,
+            0.5,
+            minZoomSpanRef.current,
+          );
+          applyZoomToChart(next, true);
+          return;
+        }
+
+        if (isZoomReset) {
+          event.preventDefault();
+          event.stopPropagation();
           applyZoomToChart({ start: 0, end: 100 }, true);
           return;
         }
@@ -370,7 +406,7 @@ export function EChartCanvas({
       }
     };
 
-    // Estado táctil: pinch con 2 dedos y arrastre horizontal con 1 dedo
+    // Estado táctil: 2 dedos = pinch SIN tooltip; 1 dedo = tooltip (o pan horizontal si hay zoom)
     let pinchState: {
       initialDist: number;
       initialMidX: number;
@@ -384,9 +420,17 @@ export function EChartCanvas({
       axis: 'x' | 'y' | null;
     } | null = null;
 
+    let suppressTooltipUntil = 0;
+
     const handleTouchStart = (event: TouchEvent) => {
-      if (event.touches.length === 2) {
+      if (event.touches.length >= 2) {
+        // Intercepta antes de que ECharts reciba el evento para que NO aparezca el tooltip
+        event.preventDefault();
+        event.stopPropagation();
         panState = null;
+        suppressTooltipUntil = Date.now() + 400;
+        hideTooltip();
+
         const t1 = event.touches[0];
         const t2 = event.touches[1];
         const dist = Math.hypot(
@@ -398,8 +442,17 @@ export function EChartCanvas({
           initialMidX: (t1.clientX + t2.clientX) / 2,
           initialWindow: zoomRef.current,
         };
-      } else if (event.touches.length === 1) {
+        return;
+      }
+
+      if (event.touches.length === 1) {
         pinchState = null;
+        if (Date.now() < suppressTooltipUntil) {
+          event.stopPropagation();
+          hideTooltip();
+          return;
+        }
+
         const span = zoomRef.current.end - zoomRef.current.start;
         if (span < 99.5) {
           const t = event.touches[0];
@@ -419,8 +472,26 @@ export function EChartCanvas({
       const rect = container.getBoundingClientRect();
       if (rect.width <= 0) return;
 
-      if (event.touches.length === 2 && pinchState) {
+      if (event.touches.length >= 2) {
         event.preventDefault();
+        event.stopPropagation();
+        suppressTooltipUntil = Date.now() + 400;
+        hideTooltip();
+
+        if (!pinchState) {
+          const t1 = event.touches[0];
+          const t2 = event.touches[1];
+          pinchState = {
+            initialDist: Math.max(
+              10,
+              Math.hypot(t2.clientX - t1.clientX, t2.clientY - t1.clientY),
+            ),
+            initialMidX: (t1.clientX + t2.clientX) / 2,
+            initialWindow: zoomRef.current,
+          };
+          return;
+        }
+
         const t1 = event.touches[0];
         const t2 = event.touches[1];
         const currentDist = Math.hypot(
@@ -452,31 +523,46 @@ export function EChartCanvas({
         return;
       }
 
-      if (event.touches.length === 1 && panState) {
-        const t = event.touches[0];
-        const dx = t.clientX - panState.startX;
-        const dy = t.clientY - panState.startY;
-
-        if (panState.axis === null && Math.hypot(dx, dy) > 8) {
-          panState.axis = Math.abs(dx) > Math.abs(dy) * 1.1 ? 'x' : 'y';
+      if (event.touches.length === 1) {
+        if (Date.now() < suppressTooltipUntil) {
+          event.stopPropagation();
+          hideTooltip();
+          return;
         }
 
-        if (panState.axis === 'x') {
-          event.preventDefault();
-          const span =
-            panState.initialWindow.end - panState.initialWindow.start;
-          const deltaPct = -(dx / rect.width) * span;
-          const next = shiftZoomWindow(
-            panState.initialWindow,
-            deltaPct,
-            minZoomSpanRef.current,
-          );
-          applyZoomToChart(next, true);
+        if (panState) {
+          const t = event.touches[0];
+          const dx = t.clientX - panState.startX;
+          const dy = t.clientY - panState.startY;
+
+          if (panState.axis === null && Math.hypot(dx, dy) > 10) {
+            panState.axis = Math.abs(dx) > Math.abs(dy) * 1.15 ? 'x' : 'y';
+          }
+
+          if (panState.axis === 'x') {
+            event.preventDefault();
+            event.stopPropagation();
+            hideTooltip();
+            const span =
+              panState.initialWindow.end - panState.initialWindow.start;
+            const deltaPct = -(dx / rect.width) * span;
+            const next = shiftZoomWindow(
+              panState.initialWindow,
+              deltaPct,
+              minZoomSpanRef.current,
+            );
+            applyZoomToChart(next, true);
+          }
         }
       }
     };
 
     const handleTouchEnd = (event: TouchEvent) => {
+      if (pinchState !== null) {
+        event.stopPropagation();
+        suppressTooltipUntil = Date.now() + 350;
+        hideTooltip();
+      }
       if (event.touches.length < 2) {
         pinchState = null;
       }
@@ -485,30 +571,36 @@ export function EChartCanvas({
       }
     };
 
-    container.addEventListener('mouseenter', handleMouseEnter);
-    container.addEventListener('mouseleave', handleMouseLeave);
     container.addEventListener('wheel', handleWheel, { passive: false });
     container.addEventListener('touchstart', handleTouchStart, {
-      passive: true,
-    });
-    container.addEventListener('touchmove', handleTouchMove, {
+      capture: true,
       passive: false,
     });
-    container.addEventListener('touchend', handleTouchEnd, { passive: true });
-    container.addEventListener('touchcancel', handleTouchEnd, {
-      passive: true,
+    container.addEventListener('touchmove', handleTouchMove, {
+      capture: true,
+      passive: false,
     });
-    window.addEventListener('keydown', handleKeyDown);
+    container.addEventListener('touchend', handleTouchEnd, { capture: true });
+    container.addEventListener('touchcancel', handleTouchEnd, {
+      capture: true,
+    });
+    window.addEventListener('keydown', handleKeyDown, true);
 
     return () => {
-      container.removeEventListener('mouseenter', handleMouseEnter);
-      container.removeEventListener('mouseleave', handleMouseLeave);
       container.removeEventListener('wheel', handleWheel);
-      container.removeEventListener('touchstart', handleTouchStart);
-      container.removeEventListener('touchmove', handleTouchMove);
-      container.removeEventListener('touchend', handleTouchEnd);
-      container.removeEventListener('touchcancel', handleTouchEnd);
-      window.removeEventListener('keydown', handleKeyDown);
+      container.removeEventListener('touchstart', handleTouchStart, {
+        capture: true,
+      });
+      container.removeEventListener('touchmove', handleTouchMove, {
+        capture: true,
+      });
+      container.removeEventListener('touchend', handleTouchEnd, {
+        capture: true,
+      });
+      container.removeEventListener('touchcancel', handleTouchEnd, {
+        capture: true,
+      });
+      window.removeEventListener('keydown', handleKeyDown, true);
     };
   }, [enableZoomControls]);
 

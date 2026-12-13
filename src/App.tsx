@@ -61,6 +61,9 @@ export default function App() {
     activeSection === 'portfolio' ||
     activeSection === 'platforms';
 
+  // En móvil, los KPIs no se congelan en la pestaña Variable para dejar espacio real al gráfico y la lista
+  const unpinKpisOnMobile = activeSection === 'variable';
+
   const notify = useCallback(
     (text: string, tone: ToastMessage['tone'] = 'info') => {
       setToast({ text, tone });
@@ -74,7 +77,7 @@ export default function App() {
     return () => window.clearTimeout(timer);
   }, [toast]);
 
-  // Mide dinámicamente la cabecera fija para anclar la gráfica móvil justo debajo
+  // Mide dinámicamente la cabecera fija para anclar la gráfica móvil y de PC justo debajo
   useEffect(() => {
     const el = stickyHeaderRef.current;
     if (!el) return;
@@ -93,7 +96,7 @@ export default function App() {
 
     window.addEventListener('resize', updateHeight);
     return () => window.removeEventListener('resize', updateHeight);
-  }, []);
+  }, [activeSection]);
 
   // Clic fuera de los elementos interactivos -> restaura todo a claro
   useEffect(() => {
@@ -109,7 +112,6 @@ export default function App() {
         return;
       }
 
-      // En Cartera y Plataformas, interactuar con botones/inputs/selects mantiene el filtro KPI
       if (
         activeSection !== 'overview' &&
         target.closest(
@@ -182,7 +184,7 @@ export default function App() {
   const handleLoadDemo = () => {
     loadDemoPortfolio();
     notify(
-      'Plantilla demo cargada. ¡Explora los gráficos, el rebalanceo y las plataformas!',
+      'Plantilla demo cargada con histórico de checkpoints. ¡Explora todos los gráficos!',
       'success',
     );
   };
@@ -214,7 +216,7 @@ export default function App() {
       }
       className="min-h-screen bg-slate-50 text-slate-900 transition-colors dark:bg-slate-950 dark:text-slate-100"
     >
-      {/* Cabecera fija unificada: Navbar + 4 KPIs en escritorio / 2 KPIs interactivos en móvil */}
+      {/* Cabecera fija unificada (en móvil en Variable oculta KPIs fijos para no comer pantalla) */}
       <div
         ref={stickyHeaderRef}
         className="sticky top-0 z-30 border-b border-slate-200/80 bg-slate-50/92 backdrop-blur-md dark:border-slate-800/80 dark:bg-slate-950/92"
@@ -227,7 +229,11 @@ export default function App() {
           sticky={false}
         />
 
-        <div className="mx-auto max-w-[1600px] px-3 py-2 sm:px-6 sm:py-2.5">
+        <div
+          className={`mx-auto max-w-[1600px] px-3 py-2 sm:px-6 sm:py-2.5 ${
+            unpinKpisOnMobile ? 'hidden lg:block' : ''
+          }`}
+        >
           <KpiBar
             layout="pinned"
             highlight={isHighlightInteractive ? hudHighlight : null}
@@ -263,8 +269,20 @@ export default function App() {
         </div>
       )}
 
-      <main className="mx-auto max-w-[1600px] space-y-5 px-3 py-4 sm:space-y-6 sm:px-6 sm:py-5">
-        {/* En móvil: Patrimonio Total y TER desplazables para no saturar la cabecera fija */}
+      <main className="mx-auto max-w-[1600px] space-y-4 px-3 py-3 sm:space-y-6 sm:px-6 sm:py-5">
+        {/* En móvil dentro de Variable, los KPIs se muestran arriba pero deslizan con el contenido */}
+        {unpinKpisOnMobile && (
+          <div className="lg:hidden">
+            <KpiBar
+              layout="pinned"
+              highlight={null}
+              onHighlightChange={setHudHighlight}
+              interactive={false}
+            />
+          </div>
+        )}
+
+        {/* En móvil: Patrimonio Total y TER desplazables */}
         <KpiBar
           layout="mobile-extras"
           highlight={isHighlightInteractive ? hudHighlight : null}

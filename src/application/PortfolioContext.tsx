@@ -87,7 +87,10 @@ export interface PortfolioContextValue {
   readonly deleteCheckpoint: (checkpointId: string) => void;
   readonly mergeCheckpoints: (
     selectedIds: readonly string[],
-    options?: { readonly keepDate?: 'latest' | 'earliest'; readonly note?: string },
+    options?: {
+      readonly keepDate?: 'latest' | 'earliest';
+      readonly note?: string;
+    },
   ) => CheckpointMutationResult;
   readonly setRebalanceConfig: (config: RebalanceConfig) => void;
   readonly setEmergencyFundConfig: (config: EmergencyFundConfig) => void;
@@ -120,28 +123,46 @@ function offsetDateKeyFromToday(daysAgo: number): string {
   return getLocalTodayDateKey(d);
 }
 
+/**
+ * Genera 11 checkpoints realistas a lo largo de 18 meses (con incorporación progresiva
+ * de activos, una ligera corrección intermedia y 3 cambios seguidos al final para probar fusión).
+ */
 function buildDemoCheckpoints(
   holdings: readonly PortfolioHolding[],
 ): PortfolioCheckpoint[] {
   const stages: ReadonlyArray<{
     readonly daysAgo: number;
+    readonly coverage: number;
     readonly factor: number;
     readonly note: string;
   }> = [
-    { daysAgo: 180, factor: 0.72, note: 'Inicio de cartera demo' },
-    { daysAgo: 90, factor: 0.84, note: 'Aportación trimestral' },
-    { daysAgo: 4, factor: 0.96, note: 'Ajuste de liquidez' },
-    { daysAgo: 1, factor: 0.99, note: 'Rebalanceo reciente' },
-    { daysAgo: 0, factor: 1, note: 'Estado actual' },
+    { daysAgo: 540, coverage: 0.4, factor: 0.34, note: 'Inicio de cartera demo' },
+    { daysAgo: 450, coverage: 0.55, factor: 0.45, note: 'Primera aportación trimestral' },
+    { daysAgo: 365, coverage: 0.7, factor: 0.56, note: 'Incorporación de renta fija y oro' },
+    { daysAgo: 275, coverage: 0.85, factor: 0.64, note: 'Aporte + diversificación' },
+    { daysAgo: 210, coverage: 0.9, factor: 0.61, note: 'Corrección temporal de mercado' },
+    { daysAgo: 150, coverage: 1, factor: 0.74, note: 'Cartera completa + compra en caída' },
+    { daysAgo: 90, coverage: 1, factor: 0.83, note: 'Aportación trimestral' },
+    { daysAgo: 45, coverage: 1, factor: 0.9, note: 'Aporte mensual' },
+    { daysAgo: 5, coverage: 1, factor: 0.96, note: 'Ajuste de liquidez' },
+    { daysAgo: 2, coverage: 1, factor: 0.985, note: 'Rebalanceo parcial' },
+    { daysAgo: 0, coverage: 1, factor: 1, note: 'Estado actual' },
   ];
 
   let list: PortfolioCheckpoint[] = [];
   for (const stage of stages) {
-    const scaled = holdings.map((h) => ({
-      ...h,
-      amountEur: Math.round(h.amountEur * stage.factor * 100) / 100,
-    }));
-    list = upsertDailyCheckpoint(list, scaled, {
+    const activeCount = Math.max(1, Math.ceil(holdings.length * stage.coverage));
+    const subset = holdings.slice(0, activeCount).map((h, idx) => {
+      // Pequeña variación determinista por activo para que las curvas no sean copias paralelas
+      const wave = stage.daysAgo === 0 ? 1 : 1 + (((idx % 3) - 1) * 0.04);
+      const amount = Math.max(
+        0,
+        Math.round(h.amountEur * stage.factor * wave * 100) / 100,
+      );
+      return { ...h, amountEur: amount };
+    });
+
+    list = upsertDailyCheckpoint(list, subset, {
       dateKey: offsetDateKeyFromToday(stage.daysAgo),
       note: stage.note,
     });
