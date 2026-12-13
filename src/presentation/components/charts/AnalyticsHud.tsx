@@ -183,6 +183,155 @@ export function AnalyticsHud({
     );
   }, [activeCategory, summary.categories]);
 
+  const isInvestmentDrilldown = selectedBreakdown?.group === 'investment';
+
+  const drilldownPanel = selectedBreakdown ? (
+    <div
+      data-highlight-keep="true"
+      style={{ borderColor: `${selectedBreakdown.color}88` }}
+      className="rounded-2xl border-2 bg-white p-4 shadow-sm dark:bg-slate-900/80"
+    >
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+        <div className="min-w-0">
+          <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
+            Desglose rápido · {selectedBreakdown.label}
+          </h3>
+          <p className="text-xs text-slate-500 dark:text-slate-400">
+            {formatEur(selectedBreakdown.totalEur, privacyMode)} (
+            {formatPercent(selectedBreakdown.percentOfTotal)} del patrimonio
+            total)
+          </p>
+        </div>
+
+        <div className="flex items-center gap-2">
+          {onGoToPortfolio && (
+            <button
+              type="button"
+              onClick={onGoToPortfolio}
+              className="rounded-lg border border-indigo-500/30 bg-indigo-500/10 px-2.5 py-1.5 text-xs font-medium text-indigo-600 transition-colors hover:bg-indigo-500/20 dark:text-indigo-300"
+            >
+              Gestionar en Cartera
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={handleClearHighlight}
+            title="Cerrar desglose"
+            className="rounded-lg p-1.5 text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+      </div>
+
+      {selectedBreakdown.holdings.length === 0 ? (
+        <p className="py-4 text-center text-xs text-slate-500 dark:text-slate-400">
+          No hay posiciones registradas en{' '}
+          {CATEGORY_METADATA[selectedBreakdown.category].label}.
+        </p>
+      ) : (
+        <>
+          {/* Tarjetas nativas en móvil */}
+          <div className="space-y-2 md:hidden">
+            {selectedBreakdown.holdings.map((item) => (
+              <div
+                key={item.holding.id}
+                className="rounded-xl border border-slate-200/80 bg-slate-50/70 p-3 dark:border-slate-800 dark:bg-slate-950/40"
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <p className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                      {item.holding.name}
+                    </p>
+                    <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+                      {item.holding.platform}
+                      {item.holding.isin ? ` · ${item.holding.isin}` : ''}
+                    </p>
+                  </div>
+                  <div className="shrink-0 text-right">
+                    <p className="tabular-nums-pro text-xs font-bold text-slate-900 dark:text-white">
+                      {formatEur(item.holding.amountEur, privacyMode)}
+                    </p>
+                    <p className="tabular-nums-pro text-[11px] font-medium text-indigo-600 dark:text-indigo-300">
+                      {formatPercent(item.percentOfTotal)}
+                    </p>
+                  </div>
+                </div>
+                <div className="mt-2 flex flex-wrap items-center justify-between gap-2 border-t border-slate-200/60 pt-2 text-[11px] dark:border-slate-800/70">
+                  <span className="rounded-md bg-slate-200/70 px-2 py-0.5 text-[10px] font-medium text-slate-700 dark:bg-slate-800 dark:text-slate-300">
+                    {TAX_TREATMENT_LABELS[item.holding.taxTreatment]}
+                  </span>
+                  <span className="tabular-nums-pro text-slate-500 dark:text-slate-400">
+                    TER {formatTer(item.holding.ter)} ·{' '}
+                    {formatPercent(item.percentOfCategory)} cat.
+                  </span>
+                </div>
+              </div>
+            ))}
+          </div>
+
+          {/* Tabla completa en escritorio */}
+          <div className="hidden overflow-x-auto md:block">
+            <table className="w-full text-left text-xs">
+              <thead>
+                <tr className="border-b border-slate-200 text-[11px] uppercase tracking-wider text-slate-500 dark:border-slate-800 dark:text-slate-400">
+                  <th className="pb-2 pr-3 font-medium">Activo</th>
+                  <th className="pb-2 pr-3 font-medium">Plataforma</th>
+                  <th className="pb-2 pr-3 font-medium">Fiscalidad</th>
+                  <th className="pb-2 pr-3 text-right font-medium">TER</th>
+                  <th className="pb-2 pr-3 text-right font-medium">Importe</th>
+                  <th className="pb-2 pr-3 text-right font-medium">% Cat.</th>
+                  <th className="pb-2 text-right font-medium">% Total</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70">
+                {selectedBreakdown.holdings.map((item) => (
+                  <tr
+                    key={item.holding.id}
+                    className="transition-colors hover:bg-slate-50/80 dark:hover:bg-slate-800/40"
+                  >
+                    <td className="py-2.5 pr-3">
+                      <p className="font-medium text-slate-900 dark:text-slate-100">
+                        {item.holding.name}
+                      </p>
+                      {(item.holding.isin || item.holding.ticker) && (
+                        <p className="tabular-nums-pro text-[11px] text-slate-500 dark:text-slate-400">
+                          {[item.holding.isin, item.holding.ticker]
+                            .filter(Boolean)
+                            .join(' · ')}
+                        </p>
+                      )}
+                    </td>
+                    <td className="py-2.5 pr-3 text-slate-600 dark:text-slate-300">
+                      {item.holding.platform}
+                    </td>
+                    <td className="py-2.5 pr-3">
+                      <span className="inline-flex rounded-md bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+                        {TAX_TREATMENT_LABELS[item.holding.taxTreatment]}
+                      </span>
+                    </td>
+                    <td className="tabular-nums-pro py-2.5 pr-3 text-right text-slate-600 dark:text-slate-300">
+                      {formatTer(item.holding.ter)}
+                    </td>
+                    <td className="tabular-nums-pro py-2.5 pr-3 text-right font-semibold text-slate-900 dark:text-white">
+                      {formatEur(item.holding.amountEur, privacyMode)}
+                    </td>
+                    <td className="tabular-nums-pro py-2.5 pr-3 text-right text-slate-600 dark:text-slate-300">
+                      {formatPercent(item.percentOfCategory)}
+                    </td>
+                    <td className="tabular-nums-pro py-2.5 text-right font-medium text-indigo-600 dark:text-indigo-300">
+                      {formatPercent(item.percentOfTotal)}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </>
+      )}
+    </div>
+  ) : null;
+
   return (
     <section aria-label="HUD de análisis gráfico" className="space-y-4">
       {/* Cabecera del HUD: título siempre arriba de las pestañas */}
@@ -283,6 +432,9 @@ export function AnalyticsHud({
             privacyMode={privacyMode}
             highlight={effectiveHighlight}
             onSelectCategory={handleToggleCategory}
+            investmentDrilldownSlot={
+              isInvestmentDrilldown ? drilldownPanel : null
+            }
           />
         </div>
       )}
@@ -296,158 +448,16 @@ export function AnalyticsHud({
           privacyMode={privacyMode}
           highlight={effectiveHighlight}
           onSelectCategory={handleToggleCategory}
+          investmentDrilldownSlot={
+            isInvestmentDrilldown ? drilldownPanel : null
+          }
         />
       )}
 
-      {/* Panel rápido de Drill-Down al pulsar una categoría en los gráficos */}
-      {selectedBreakdown && (
-        <div
-          data-highlight-keep="true"
-          style={{ borderColor: `${selectedBreakdown.color}88` }}
-          className="rounded-2xl border-2 bg-white p-4 shadow-sm dark:bg-slate-900/80"
-        >
-          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-            <div className="min-w-0">
-              <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
-                Desglose rápido · {selectedBreakdown.label}
-              </h3>
-              <p className="text-xs text-slate-500 dark:text-slate-400">
-                {formatEur(selectedBreakdown.totalEur, privacyMode)} (
-                {formatPercent(selectedBreakdown.percentOfTotal)} del patrimonio
-                total)
-              </p>
-            </div>
-
-            <div className="flex items-center gap-2">
-              {onGoToPortfolio && (
-                <button
-                  type="button"
-                  onClick={onGoToPortfolio}
-                  className="rounded-lg border border-indigo-500/30 bg-indigo-500/10 px-2.5 py-1.5 text-xs font-medium text-indigo-600 transition-colors hover:bg-indigo-500/20 dark:text-indigo-300"
-                >
-                  Gestionar en Cartera
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={handleClearHighlight}
-                title="Cerrar desglose"
-                className="rounded-lg p-1.5 text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-          </div>
-
-          {selectedBreakdown.holdings.length === 0 ? (
-            <p className="py-4 text-center text-xs text-slate-500 dark:text-slate-400">
-              No hay posiciones registradas en{' '}
-              {CATEGORY_METADATA[selectedBreakdown.category].label}.
-            </p>
-          ) : (
-            <>
-              {/* Tarjetas nativas en móvil */}
-              <div className="space-y-2 md:hidden">
-                {selectedBreakdown.holdings.map((item) => (
-                  <div
-                    key={item.holding.id}
-                    className="rounded-xl border border-slate-200/80 bg-slate-50/70 p-3 dark:border-slate-800 dark:bg-slate-950/40"
-                  >
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="min-w-0">
-                        <p className="text-xs font-semibold text-slate-900 dark:text-slate-100">
-                          {item.holding.name}
-                        </p>
-                        <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
-                          {item.holding.platform}
-                          {item.holding.isin ? ` · ${item.holding.isin}` : ''}
-                        </p>
-                      </div>
-                      <div className="shrink-0 text-right">
-                        <p className="tabular-nums-pro text-xs font-bold text-slate-900 dark:text-white">
-                          {formatEur(item.holding.amountEur, privacyMode)}
-                        </p>
-                        <p className="tabular-nums-pro text-[11px] font-medium text-indigo-600 dark:text-indigo-300">
-                          {formatPercent(item.percentOfTotal)}
-                        </p>
-                      </div>
-                    </div>
-                    <div className="mt-2 flex flex-wrap items-center justify-between gap-2 border-t border-slate-200/60 pt-2 text-[11px] dark:border-slate-800/70">
-                      <span className="rounded-md bg-slate-200/70 px-2 py-0.5 text-[10px] font-medium text-slate-700 dark:bg-slate-800 dark:text-slate-300">
-                        {TAX_TREATMENT_LABELS[item.holding.taxTreatment]}
-                      </span>
-                      <span className="tabular-nums-pro text-slate-500 dark:text-slate-400">
-                        TER {formatTer(item.holding.ter)} ·{' '}
-                        {formatPercent(item.percentOfCategory)} cat.
-                      </span>
-                    </div>
-                  </div>
-                ))}
-              </div>
-
-              {/* Tabla completa en escritorio */}
-              <div className="hidden overflow-x-auto md:block">
-                <table className="w-full text-left text-xs">
-                  <thead>
-                    <tr className="border-b border-slate-200 text-[11px] uppercase tracking-wider text-slate-500 dark:border-slate-800 dark:text-slate-400">
-                      <th className="pb-2 pr-3 font-medium">Activo</th>
-                      <th className="pb-2 pr-3 font-medium">Plataforma</th>
-                      <th className="pb-2 pr-3 font-medium">Fiscalidad</th>
-                      <th className="pb-2 pr-3 text-right font-medium">TER</th>
-                      <th className="pb-2 pr-3 text-right font-medium">
-                        Importe
-                      </th>
-                      <th className="pb-2 pr-3 text-right font-medium">
-                        % Cat.
-                      </th>
-                      <th className="pb-2 text-right font-medium">% Total</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70">
-                    {selectedBreakdown.holdings.map((item) => (
-                      <tr
-                        key={item.holding.id}
-                        className="transition-colors hover:bg-slate-50/80 dark:hover:bg-slate-800/40"
-                      >
-                        <td className="py-2.5 pr-3">
-                          <p className="font-medium text-slate-900 dark:text-slate-100">
-                            {item.holding.name}
-                          </p>
-                          {(item.holding.isin || item.holding.ticker) && (
-                            <p className="tabular-nums-pro text-[11px] text-slate-500 dark:text-slate-400">
-                              {[item.holding.isin, item.holding.ticker]
-                                .filter(Boolean)
-                                .join(' · ')}
-                            </p>
-                          )}
-                        </td>
-                        <td className="py-2.5 pr-3 text-slate-600 dark:text-slate-300">
-                          {item.holding.platform}
-                        </td>
-                        <td className="py-2.5 pr-3">
-                          <span className="inline-flex rounded-md bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-600 dark:bg-slate-800 dark:text-slate-300">
-                            {TAX_TREATMENT_LABELS[item.holding.taxTreatment]}
-                          </span>
-                        </td>
-                        <td className="tabular-nums-pro py-2.5 pr-3 text-right text-slate-600 dark:text-slate-300">
-                          {formatTer(item.holding.ter)}
-                        </td>
-                        <td className="tabular-nums-pro py-2.5 pr-3 text-right font-semibold text-slate-900 dark:text-white">
-                          {formatEur(item.holding.amountEur, privacyMode)}
-                        </td>
-                        <td className="tabular-nums-pro py-2.5 pr-3 text-right text-slate-600 dark:text-slate-300">
-                          {formatPercent(item.percentOfCategory)}
-                        </td>
-                        <td className="tabular-nums-pro py-2.5 text-right font-medium text-indigo-600 dark:text-indigo-300">
-                          {formatPercent(item.percentOfTotal)}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </>
-          )}
+      {/* En escritorio siempre debajo de las tablas; en móvil solo para Efectivo (Inversión ya salió arriba) */}
+      {drilldownPanel && (
+        <div className={isInvestmentDrilldown ? 'hidden lg:block' : 'block'}>
+          {drilldownPanel}
         </div>
       )}
     </section>

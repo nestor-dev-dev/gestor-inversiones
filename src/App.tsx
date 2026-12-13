@@ -178,7 +178,7 @@ export default function App() {
           sticky={false}
         />
 
-        <div className="mx-auto max-w-7xl px-3 py-2 sm:px-6 sm:py-2.5">
+        <div className="mx-auto max-w-[1600px] px-3 py-2 sm:px-6 sm:py-2.5">
           <KpiBar
             layout="pinned"
             highlight={isHighlightInteractive ? hudHighlight : null}
@@ -214,7 +214,7 @@ export default function App() {
         </div>
       )}
 
-      <main className="mx-auto max-w-7xl space-y-5 px-3 py-4 sm:space-y-6 sm:px-6 sm:py-5">
+      <main className="mx-auto max-w-[1600px] space-y-5 px-3 py-4 sm:space-y-6 sm:px-6 sm:py-5">
         {/* En móvil: Patrimonio Total y TER desplazables para no saturar la cabecera fija */}
         <KpiBar
           layout="mobile-extras"
@@ -299,7 +299,7 @@ export default function App() {
       </main>
 
       <footer className="mt-10 border-t border-slate-200/80 py-5 dark:border-slate-800/80">
-        <div className="mx-auto flex max-w-7xl flex-col items-center justify-between gap-2 px-4 text-xs text-slate-500 sm:flex-row sm:px-6 dark:text-slate-400">
+        <div className="mx-auto flex max-w-[1600px] flex-col items-center justify-between gap-2 px-4 text-xs text-slate-500 sm:flex-row sm:px-6 dark:text-slate-400">
           <div className="flex items-center gap-2">
             <Database className="h-3.5 w-3.5 text-emerald-500" />
             <span>

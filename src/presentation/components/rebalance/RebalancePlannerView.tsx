@@ -10,7 +10,10 @@ import {
   TrendingUp,
 } from 'lucide-react';
 import { usePortfolio } from '../../../application/PortfolioContext';
-import type { BandStatus } from '../../../domain/models/metrics';
+import type {
+  BandStatus,
+  RebalanceAllocationItem,
+} from '../../../domain/models/metrics';
 import { calculateRebalancePlan } from '../../../domain/services/rebalanceCalculator';
 import { formatEur, formatPercent } from '../../utils/formatters';
 import { EChartCanvas } from '../charts/EChartCanvas';
@@ -24,6 +27,7 @@ interface RebalancePlannerViewProps {
 }
 
 const QUICK_CONTRIBUTIONS = [100, 250, 500, 1000, 2000] as const;
+const MOBILE_CHART_CHUNK_SIZE = 4;
 
 const BAND_BADGE: Record<
   BandStatus,
@@ -45,6 +49,106 @@ const BAND_BADGE: Record<
       'border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-300',
   },
 };
+
+function chunkItems<T>(items: readonly T[], size: number): T[][] {
+  const chunks: T[][] = [];
+  for (let i = 0; i < items.length; i += size) {
+    chunks.push(items.slice(i, i + size));
+  }
+  return chunks;
+}
+
+function buildConvergenceOption(
+  items: readonly RebalanceAllocationItem[],
+  isDark: boolean,
+  options: { readonly showLegend: boolean; readonly compact: boolean },
+): EChartsOption {
+  const textPrimary = isDark ? '#f8fafc' : '#0f172a';
+  const textSecondary = isDark ? '#94a3b8' : '#475569';
+  const gridLine = isDark
+    ? 'rgba(148, 163, 184, 0.12)'
+    : 'rgba(15, 23, 42, 0.08)';
+  const surfaceBg = isDark ? '#0f172a' : '#ffffff';
+  const borderCol = isDark ? '#1e293b' : '#e2e8f0';
+
+  const maxLen = options.compact ? 14 : 18;
+  const labels = items.map((i) =>
+    i.label.length > maxLen ? `${i.label.slice(0, maxLen - 2)}…` : i.label,
+  );
+
+  return {
+    backgroundColor: 'transparent',
+    tooltip: {
+      trigger: 'axis',
+      confine: true,
+      axisPointer: { type: 'shadow' },
+      backgroundColor: surfaceBg,
+      borderColor: borderCol,
+      borderWidth: 1,
+      textStyle: { color: textPrimary, fontSize: 12 },
+      valueFormatter: (val) => `${Number(val ?? 0).toFixed(2)}%`,
+    },
+    legend: options.showLegend
+      ? {
+          top: 0,
+          right: 0,
+          textStyle: { color: textSecondary, fontSize: 11 },
+        }
+      : { show: false },
+    grid: {
+      left: 4,
+      right: 10,
+      top: options.showLegend ? 34 : 12,
+      bottom: 8,
+      containLabel: true,
+    },
+    xAxis: {
+      type: 'category',
+      data: labels,
+      axisLine: { show: false },
+      axisTick: { show: false },
+      axisLabel: {
+        color: textSecondary,
+        fontSize: 10,
+        interval: 0,
+        rotate: !options.compact && items.length > 4 ? 18 : 0,
+      },
+    },
+    yAxis: {
+      type: 'value',
+      max: 100,
+      splitLine: { lineStyle: { color: gridLine, type: 'dashed' } },
+      axisLabel: {
+        color: textSecondary,
+        fontSize: 10,
+        formatter: '{value}%',
+      },
+    },
+    series: [
+      {
+        name: 'Peso Actual',
+        type: 'bar',
+        barMaxWidth: options.compact ? 16 : 20,
+        itemStyle: { color: '#64748b', borderRadius: [4, 4, 0, 0] },
+        data: items.map((i) => Number(i.currentPercent.toFixed(2))),
+      },
+      {
+        name: 'Tras Aportación',
+        type: 'bar',
+        barMaxWidth: options.compact ? 16 : 20,
+        itemStyle: { color: '#8b5cf6', borderRadius: [4, 4, 0, 0] },
+        data: items.map((i) => Number(i.projectedPercent.toFixed(2))),
+      },
+      {
+        name: 'Objetivo',
+        type: 'bar',
+        barMaxWidth: options.compact ? 16 : 20,
+        itemStyle: { color: '#10b981', borderRadius: [4, 4, 0, 0] },
+        data: items.map((i) => Number(i.targetPercent.toFixed(2))),
+      },
+    ],
+  };
+}
 
 export function RebalancePlannerView({ onNotify }: RebalancePlannerViewProps) {
   const { state, setRebalanceConfig, updateHoldingAmount } = usePortfolio();
@@ -98,90 +202,28 @@ export function RebalancePlannerView({ onNotify }: RebalancePlannerViewProps) {
     );
   };
 
-  const chartOption = useMemo<EChartsOption>(() => {
-    const textPrimary = isDark ? '#f8fafc' : '#0f172a';
-    const textSecondary = isDark ? '#94a3b8' : '#475569';
-    const gridLine = isDark
-      ? 'rgba(148, 163, 184, 0.12)'
-      : 'rgba(15, 23, 42, 0.08)';
-    const surfaceBg = isDark ? '#0f172a' : '#ffffff';
-    const borderCol = isDark ? '#1e293b' : '#e2e8f0';
+  const desktopChartOption = useMemo<EChartsOption>(
+    () =>
+      buildConvergenceOption(plan.items, isDark, {
+        showLegend: true,
+        compact: false,
+      }),
+    [isDark, plan.items],
+  );
 
-    const labels = plan.items.map((i) =>
-      i.label.length > 18 ? `${i.label.slice(0, 16)}…` : i.label,
-    );
-
-    return {
-      backgroundColor: 'transparent',
-      tooltip: {
-        trigger: 'axis',
-        confine: true,
-        axisPointer: { type: 'shadow' },
-        backgroundColor: surfaceBg,
-        borderColor: borderCol,
-        borderWidth: 1,
-        textStyle: { color: textPrimary, fontSize: 12 },
-        valueFormatter: (val) => `${Number(val ?? 0).toFixed(2)}%`,
-      },
-      legend: {
-        top: 0,
-        right: 0,
-        textStyle: { color: textSecondary, fontSize: 11 },
-      },
-      grid: {
-        left: 6,
-        right: 12,
-        top: 34,
-        bottom: 8,
-        containLabel: true,
-      },
-      xAxis: {
-        type: 'category',
-        data: labels,
-        axisLine: { show: false },
-        axisTick: { show: false },
-        axisLabel: {
-          color: textSecondary,
-          fontSize: 10,
-          interval: 0,
-          rotate: plan.items.length > 4 ? 18 : 0,
-        },
-      },
-      yAxis: {
-        type: 'value',
-        max: 100,
-        splitLine: { lineStyle: { color: gridLine, type: 'dashed' } },
-        axisLabel: {
-          color: textSecondary,
-          fontSize: 11,
-          formatter: '{value}%',
-        },
-      },
-      series: [
-        {
-          name: 'Peso Actual',
-          type: 'bar',
-          barMaxWidth: 20,
-          itemStyle: { color: '#64748b', borderRadius: [4, 4, 0, 0] },
-          data: plan.items.map((i) => Number(i.currentPercent.toFixed(2))),
-        },
-        {
-          name: 'Tras Aportación',
-          type: 'bar',
-          barMaxWidth: 20,
-          itemStyle: { color: '#8b5cf6', borderRadius: [4, 4, 0, 0] },
-          data: plan.items.map((i) => Number(i.projectedPercent.toFixed(2))),
-        },
-        {
-          name: 'Objetivo',
-          type: 'bar',
-          barMaxWidth: 20,
-          itemStyle: { color: '#10b981', borderRadius: [4, 4, 0, 0] },
-          data: plan.items.map((i) => Number(i.targetPercent.toFixed(2))),
-        },
-      ],
-    };
-  }, [isDark, plan.items]);
+  const mobileChartChunks = useMemo(
+    () =>
+      chunkItems(plan.items, MOBILE_CHART_CHUNK_SIZE).map((chunk, idx) => ({
+        key: `${idx}-${chunk.map((c) => c.targetId).join('-')}`,
+        rangeLabel: `${idx * MOBILE_CHART_CHUNK_SIZE + 1}–${idx * MOBILE_CHART_CHUNK_SIZE + chunk.length} de ${plan.items.length}`,
+        option: buildConvergenceOption(chunk, isDark, {
+          showLegend: idx === 0,
+          compact: true,
+        }),
+        height: idx === 0 ? 225 : 195,
+      })),
+    [isDark, plan.items],
+  );
 
   return (
     <section
@@ -289,8 +331,7 @@ export function RebalancePlannerView({ onNotify }: RebalancePlannerViewProps) {
         </div>
       </div>
 
-      {/* 2. Layout optimizado en 2 columnas en pantallas grandes (xl):
-             Izquierda: Pesos Objetivo y Horquillas | Derecha: Reparto Sugerido + Convergencia */}
+      {/* 2. Layout optimizado en 2 columnas en pantallas grandes (xl) */}
       <div className="grid grid-cols-1 items-start gap-4 xl:grid-cols-12">
         <div className="xl:col-span-5">
           <RebalanceTargetEditor
@@ -482,7 +523,7 @@ export function RebalancePlannerView({ onNotify }: RebalancePlannerViewProps) {
                                   }}
                                 />
                                 <div className="min-w-0">
-                                  <p className="max-w-[200px] truncate font-medium text-slate-900 dark:text-slate-100">
+                                  <p className="max-w-[220px] truncate font-medium text-slate-900 dark:text-slate-100">
                                     {item.label}
                                   </p>
                                   <div className="flex flex-wrap items-center gap-1.5">
@@ -586,7 +627,35 @@ export function RebalancePlannerView({ onNotify }: RebalancePlannerViewProps) {
                   Compara tu peso actual frente al resultado inmediato tras
                   aplicar la aportación sugerida
                 </p>
-                <EChartCanvas option={chartOption} height={250} />
+
+                {/* En móvil: bloques apilados de máximo 4 activos para que se lea claro */}
+                <div className="space-y-3 md:hidden">
+                  {mobileChartChunks.map((chunk, idx) => (
+                    <div
+                      key={chunk.key}
+                      className={
+                        idx > 0
+                          ? 'border-t border-slate-100 pt-2.5 dark:border-slate-800/80'
+                          : ''
+                      }
+                    >
+                      {mobileChartChunks.length > 1 && (
+                        <p className="mb-1 text-[10px] font-medium text-slate-400 dark:text-slate-500">
+                          Bloque {idx + 1} · {chunk.rangeLabel}
+                        </p>
+                      )}
+                      <EChartCanvas
+                        option={chunk.option}
+                        height={chunk.height}
+                      />
+                    </div>
+                  ))}
+                </div>
+
+                {/* En tablet/escritorio: gráfico completo */}
+                <div className="hidden md:block">
+                  <EChartCanvas option={desktopChartOption} height={250} />
+                </div>
               </div>
             </>
           )}

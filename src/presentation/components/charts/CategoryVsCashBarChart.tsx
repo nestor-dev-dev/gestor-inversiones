@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { useMemo, type ReactNode } from 'react';
 import { ShieldCheck, TrendingUp } from 'lucide-react';
 import {
   CATEGORY_METADATA,
@@ -16,6 +16,8 @@ interface CategoryVsCashBarChartProps {
   readonly privacyMode: boolean;
   readonly highlight?: HudHighlight;
   readonly onSelectCategory?: (category: AssetCategoryId) => void;
+  /** Slot opcional que aparece justo debajo de Inversiones en pantallas verticales (<lg) */
+  readonly investmentDrilldownSlot?: ReactNode;
 }
 
 interface BarTableBlockProps {
@@ -164,6 +166,7 @@ export function CategoryVsCashBarChart({
   privacyMode,
   highlight = null,
   onSelectCategory,
+  investmentDrilldownSlot,
 }: CategoryVsCashBarChartProps) {
   const { investmentItems, cashItems, maxEur, investmentTotal, cashTotal } =
     useMemo(() => {
@@ -199,17 +202,24 @@ export function CategoryVsCashBarChart({
 
   return (
     <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-      <BarTableBlock
-        title="Tabla de Inversión (€)"
-        group="investment"
-        items={investmentItems}
-        maxEur={maxEur}
-        groupTotalEur={investmentTotal}
-        totalWealthEur={totalWealthEur}
-        privacyMode={privacyMode}
-        highlight={highlight}
-        onSelectCategory={onSelectCategory}
-      />
+      <div className="space-y-4">
+        <BarTableBlock
+          title="Tabla de Inversión (€)"
+          group="investment"
+          items={investmentItems}
+          maxEur={maxEur}
+          groupTotalEur={investmentTotal}
+          totalWealthEur={totalWealthEur}
+          privacyMode={privacyMode}
+          highlight={highlight}
+          onSelectCategory={onSelectCategory}
+        />
+
+        {/* En pantallas verticales (<lg), el desglose de inversiones aparece aquí */}
+        {investmentDrilldownSlot && (
+          <div className="lg:hidden">{investmentDrilldownSlot}</div>
+        )}
+      </div>
 
       <BarTableBlock
         title="Tabla de Efectivo / Liquidez (€)"
