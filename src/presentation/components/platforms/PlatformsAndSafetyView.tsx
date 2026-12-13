@@ -78,6 +78,7 @@ export function PlatformsAndSafetyView() {
       backgroundColor: 'transparent',
       tooltip: {
         trigger: 'axis',
+        confine: true,
         axisPointer: { type: 'shadow' },
         backgroundColor: surfaceBg,
         borderColor: borderCol,
@@ -123,7 +124,7 @@ export function PlatformsAndSafetyView() {
       },
       grid: {
         left: 10,
-        right: 24,
+        right: 20,
         top: 34,
         bottom: 8,
         containLabel: true,
@@ -184,7 +185,8 @@ export function PlatformsAndSafetyView() {
             Plataformas, Seguridad y Colchón de Emergencia
           </h2>
           <p className="text-xs text-slate-500 dark:text-slate-400">
-            Controla dónde está custodiado tu capital, tus límites FGD / Modelo 721 y la salud de tu reserva de liquidez
+            Controla dónde está custodiado tu capital, tus límites FGD / Modelo
+            721 y la salud de tu reserva de liquidez
           </p>
         </div>
 
@@ -260,8 +262,8 @@ export function PlatformsAndSafetyView() {
                       {alert.message}
                     </p>
                     <p className="tabular-nums-pro mt-1 text-[11px] font-medium opacity-80">
-                      Actual: {formatEur(alert.currentEur, privacyMode)} · Umbral:{' '}
-                      {formatEur(alert.thresholdEur, false)}
+                      Actual: {formatEur(alert.currentEur, privacyMode)} ·
+                      Umbral: {formatEur(alert.thresholdEur, false)}
                     </p>
                   </div>
                 </div>
@@ -273,7 +275,8 @@ export function PlatformsAndSafetyView() {
         <div className="flex items-center gap-2.5 rounded-2xl border border-emerald-500/25 bg-emerald-500/5 px-4 py-3 text-xs text-emerald-700 dark:text-emerald-300">
           <CheckCircle2 className="h-4 w-4 shrink-0" />
           <span>
-            Todas tus plataformas están dentro de los límites configurados (FGD, diversificación de bróker y umbral Modelo 721).
+            Todas tus plataformas están dentro de los límites configurados (FGD,
+            diversificación de bróker y umbral Modelo 721).
           </span>
         </div>
       )}
@@ -286,23 +289,25 @@ export function PlatformsAndSafetyView() {
             Sin plataformas registradas todavía
           </p>
           <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-            Cuando añadas posiciones en tu cartera, aquí verás el reparto automático por bróker, banco y custodia.
+            Cuando añadas posiciones en tu cartera, aquí verás el reparto
+            automático por bróker, banco y custodia.
           </p>
         </div>
       ) : (
         <>
           {/* Gráfico interactivo de exposición */}
-          <div className="rounded-2xl border border-slate-200/90 bg-white p-5 shadow-sm dark:border-slate-800/90 dark:bg-slate-900/70">
+          <div className="rounded-2xl border border-slate-200/90 bg-white p-4 shadow-sm sm:p-5 dark:border-slate-800/90 dark:bg-slate-900/70">
             <div className="mb-2 flex items-center justify-between gap-2">
               <div>
                 <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
                   Exposición por Entidad / Plataforma (€)
                 </h3>
                 <p className="text-xs text-slate-500 dark:text-slate-400">
-                  Desglose entre capital invertido y liquidez depositada en cada bróker o banco
+                  Desglose entre capital invertido y liquidez depositada en cada
+                  bróker o banco
                 </p>
               </div>
-              <span className="rounded-md bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+              <span className="shrink-0 rounded-md bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-600 dark:bg-slate-800 dark:text-slate-300">
                 {platformExposures.length} entidades
               </span>
             </div>
@@ -314,8 +319,11 @@ export function PlatformsAndSafetyView() {
           <div className="grid grid-cols-1 gap-3.5 md:grid-cols-2">
             {platformExposures.map((exp) => {
               const regionBadge = REGION_META[exp.region];
-              const { fgdLimitEur, brokerDiversificationWarningEur, modelo721ThresholdEur } =
-                state.platformLimitsConfig;
+              const {
+                fgdLimitEur,
+                brokerDiversificationWarningEur,
+                modelo721ThresholdEur,
+              } = state.platformLimitsConfig;
 
               const fgdRatio =
                 fgdLimitEur > 0 && exp.cashEur > 0
@@ -361,7 +369,9 @@ export function PlatformsAndSafetyView() {
                           <Wallet className="h-3 w-3" />
                           <span>
                             {exp.holdingsCount}{' '}
-                            {exp.holdingsCount === 1 ? 'posición' : 'posiciones'}
+                            {exp.holdingsCount === 1
+                              ? 'posición'
+                              : 'posiciones'}
                           </span>
                         </p>
                       </div>

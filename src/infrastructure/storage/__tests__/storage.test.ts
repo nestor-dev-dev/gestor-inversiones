@@ -37,7 +37,7 @@ function createInMemoryStorage(): KeyValueStorage {
   };
 }
 
-describe('Catálogo maestro de activos (10 categorías + Fondo/ETF + RWA)', () => {
+describe('Catálogo maestro de activos (10 categorías + Fondo/ETF + RWA + Brókers)', () => {
   it('cubre las 10 categorías con >= 20 opciones en todas salvo Oro', () => {
     const stats = getCatalogStats();
     expect(ASSET_CATEGORIES).toHaveLength(10);
@@ -80,10 +80,13 @@ describe('Catálogo maestro de activos (10 categorías + Fondo/ETF + RWA)', () =
     expect(findCatalogVariant('etf-global-agg-bond', 'etf-vanguard-vagf')?.variant.ter).toBe(0.08);
   });
 
-  it('incluye criptos de renta fija (RWA Treasuries) y busca sin tildes por ISIN o ticker', () => {
+  it('incluye criptos RWA, brókers populares (XTB, DEGIRO) y busca sin tildes por ISIN o ticker', () => {
     expect(searchCatalogProducts('crypto', 'usdy').some((p) => p.id === 'crypto-rwa-usdy')).toBe(true);
     expect(searchCatalogProducts('crypto', 'buidl').some((p) => p.id === 'crypto-rwa-buidl')).toBe(true);
     expect(searchCatalogProducts('crypto', 'susds').some((p) => p.id === 'crypto-rwa-susds')).toBe(true);
+
+    expect(searchCatalogProducts('remunerated_account', 'xtb').some((p) => p.id === 'rem-xtb-cash')).toBe(true);
+    expect(searchCatalogProducts('non_remunerated_account', 'degiro').some((p) => p.id === 'cash-degiro')).toBe(true);
 
     const byIsin = searchCatalogProducts('all', 'ie0003p15332');
     expect(byIsin).toHaveLength(1);
@@ -95,17 +98,39 @@ describe('Catálogo maestro de activos (10 categorías + Fondo/ETF + RWA)', () =
 });
 
 describe('Persistencia localStorage y Backup JSON/CSV', () => {
-  it('guarda y recupera el estado completo desde el repositorio', () => {
+  it('guarda y recupera el estado completo (incluyendo hideEmptyCategories y rentabilidad estimada)', () => {
     const memory = createInMemoryStorage();
     const repo = new LocalStoragePortfolioRepository(memory, 'test_key');
-    const demo = createDemoPortfolioState();
 
-    expect(repo.save(demo)).toBe(true);
+    let state = createDemoPortfolioState();
+    state = portfolioReducer(state, { type: 'TOGGLE_HIDE_EMPTY_CATEGORIES' });
+    state = portfolioReducer(state, {
+      type: 'ADD_HOLDING',
+      payload: {
+        id: 'custom-real-estate',
+        category: 'other',
+        name: 'Plaza de garaje',
+        isCustom: true,
+        amountEur: 18000,
+        expectedAnnualReturnPct: 6.5,
+        taxTreatment: 'no_traspasable',
+        platform: 'Patrimonio Inmobiliario',
+        platformRegion: 'es',
+      },
+    });
+
+    expect(repo.save(state)).toBe(true);
 
     const loaded = repo.load();
     expect(loaded).not.toBeNull();
-    expect(loaded?.holdings).toHaveLength(demo.holdings.length);
+    expect(loaded?.holdings).toHaveLength(state.holdings.length);
     expect(loaded?.uiPreferences.theme).toBe('dark');
+    expect(loaded?.uiPreferences.hideEmptyCategories).toBe(true);
+
+    const savedCustom = loaded?.holdings.find(
+      (h) => h.id === 'custom-real-estate',
+    );
+    expect(savedCustom?.expectedAnnualReturnPct).toBe(6.5);
   });
 
   it('tolera JSON corrupto en localStorage devolviendo null sin lanzar excepción', () => {
@@ -130,11 +155,27 @@ describe('Persistencia localStorage y Backup JSON/CSV', () => {
     expect(badJson.ok).toBe(false);
   });
 
-  it('serializa posiciones a CSV con BOM UTF-8 y cabeceras', () => {
-    const demo = createDemoPortfolioState();
-    const csv = serializeHoldingsToCsv(demo.holdings);
+  it('serializa posiciones a CSV con BOM UTF-8, cabeceras y Rentabilidad_Anual_Pct', () => {
+    const state = portfolioReducer(createDemoPortfolioState(), {
+      type: 'ADD_HOLDING',
+      payload: {
+        id: 'custom-return-csv',
+        category: 'other',
+        name: 'Activo Custom Rentable',
+        isCustom: true,
+        amountEur: 1000,
+        expectedAnnualReturnPct: 8.25,
+        taxTreatment: 'no_traspasable',
+        platform: 'Propio',
+        platformRegion: 'es',
+      },
+    });
+
+    const csv = serializeHoldingsToCsv(state.holdings);
 
     expect(csv.startsWith('\uFEFFCategoria,Grupo,Nombre')).toBe(true);
+    expect(csv).toContain('Rentabilidad_Anual_Pct');
+    expect(csv).toContain('8.25');
     expect(csv).toContain('IE0003P15332');
     expect(csv).toContain('MyInvestor');
   });
@@ -182,15 +223,18 @@ describe('portfolioReducer', () => {
     expect(state.rebalanceConfig.targets).toHaveLength(0);
   });
 
-  it('alterna modo privacidad y tema oscuro/claro', () => {
+  it('alterna modo privacidad, ocultar categorías vacías y tema oscuro/claro', () => {
     let state = createEmptyPortfolioState();
     expect(state.uiPreferences.theme).toBe('dark');
     expect(state.uiPreferences.privacyMode).toBe(false);
+    expect(state.uiPreferences.hideEmptyCategories).toBe(false);
 
     state = portfolioReducer(state, { type: 'TOGGLE_PRIVACY_MODE' });
+    state = portfolioReducer(state, { type: 'TOGGLE_HIDE_EMPTY_CATEGORIES' });
     state = portfolioReducer(state, { type: 'TOGGLE_THEME' });
 
     expect(state.uiPreferences.privacyMode).toBe(true);
+    expect(state.uiPreferences.hideEmptyCategories).toBe(true);
     expect(state.uiPreferences.theme).toBe('light');
   });
 });

@@ -60,7 +60,7 @@ export function createDemoPortfolioState(): PortfolioState {
       isCustom: false,
       amountEur: 125.58,
       isin: 'ES0165265002',
-      ter: 0.4,
+      ter: 0.41,
       taxTreatment: 'traspasable',
       platform: 'MyInvestor',
       platformRegion: 'es',
