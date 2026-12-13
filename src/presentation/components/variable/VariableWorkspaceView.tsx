@@ -4,11 +4,14 @@ import {
   BookmarkCheck,
   History,
   Info,
+  Lock,
   Plus,
   SlidersHorizontal,
   Sparkles,
   TrendingDown,
   TrendingUp,
+  Unlock,
+  X,
 } from 'lucide-react';
 import { usePortfolio } from '../../../application/PortfolioContext';
 import {
@@ -65,6 +68,21 @@ interface VariableWorkspaceViewProps {
   ) => void;
 }
 
+interface InspectedPointRow {
+  readonly id: string;
+  readonly name: string;
+  readonly color: string;
+  readonly valueText: string;
+}
+
+interface InspectedPointData {
+  readonly title: string;
+  readonly badge?: { readonly label: string; readonly tone: 'today' | 'checkpoint' };
+  readonly note?: string;
+  readonly totalText?: string;
+  readonly rows: readonly InspectedPointRow[];
+}
+
 const SECONDARY_SERIES_PALETTE = [
   '#6366f1',
   '#0ea5e9',
@@ -81,6 +99,10 @@ const SECONDARY_SERIES_PALETTE = [
 ] as const;
 
 const FULL_ZOOM: ChartZoomWindow = { start: 0, end: 100 };
+
+function roundTo2(value: number): number {
+  return Math.round((value + Number.EPSILON) * 100) / 100;
+}
 
 function formatSignedPct(value: number | null, decimals = 2): string {
   if (value === null || !Number.isFinite(value)) return 'Sin datos';
@@ -130,43 +152,57 @@ function niceAxisMax(rawMax: number): number | undefined {
                     : normalized <= 8
                       ? 8
                       : 10;
-  return Math.round(step * magnitude * 100) / 100;
+  return roundTo2(step * magnitude);
 }
 
-function computeVisibleMaxInTimeWindow(
+/**
+ * Interpola el valor de una serie temporal ordenada en cualquier timestamp `targetTs`.
+ */
+function sampleTimeSeriesAt(
   points: readonly (readonly [number, number])[],
-  winStartTs: number,
-  winEndTs: number,
+  targetTs: number,
 ): number {
   if (points.length === 0) return 0;
+  if (targetTs <= points[0][0]) return points[0][1];
+  if (targetTs >= points[points.length - 1][0]) {
+    return points[points.length - 1][1];
+  }
 
-  let maxVal = 0;
-
-  const sampleAt = (targetTs: number): number => {
-    if (targetTs <= points[0][0]) return points[0][1];
-    if (targetTs >= points[points.length - 1][0]) {
-      return points[points.length - 1][1];
+  for (let i = 1; i < points.length; i += 1) {
+    const [t0, v0] = points[i - 1];
+    const [t1, v1] = points[i];
+    if (targetTs >= t0 && targetTs <= t1) {
+      const ratio = t1 > t0 ? (targetTs - t0) / (t1 - t0) : 0;
+      return roundTo2(v0 + (v1 - v0) * ratio);
     }
-    for (let i = 1; i < points.length; i += 1) {
-      const [t0, v0] = points[i - 1];
-      const [t1, v1] = points[i];
-      if (targetTs >= t0 && targetTs <= t1) {
-        const ratio = t1 > t0 ? (targetTs - t0) / (t1 - t0) : 0;
-        return v0 + (v1 - v0) * ratio;
-      }
-    }
-    return 0;
-  };
+  }
+  return 0;
+}
 
-  maxVal = Math.max(maxVal, sampleAt(winStartTs), sampleAt(winEndTs));
+/**
+ * Recorta e interpola una serie temporal al intervalo visible [winStartTs, winEndTs].
+ * Evita que puntos lejanos (ej. 2076) desborden las coordenadas del SVG al hacer zoom.
+ */
+function buildSlicedTimestamps(
+  allTimestamps: readonly number[],
+  winStartTs: number,
+  winEndTs: number,
+): number[] {
+  if (allTimestamps.length === 0) return [];
+  const startTs = Math.round(winStartTs);
+  const endTs = Math.round(winEndTs);
+  const result: number[] = [startTs];
 
-  for (const [ts, val] of points) {
-    if (ts >= winStartTs && ts <= winEndTs && val > maxVal) {
-      maxVal = val;
+  for (const ts of allTimestamps) {
+    if (ts > startTs + 1000 && ts < endTs - 1000) {
+      result.push(ts);
     }
   }
 
-  return maxVal;
+  if (endTs > startTs + 1000) {
+    result.push(endTs);
+  }
+  return result;
 }
 
 function buildHoldingColors(
@@ -229,6 +265,15 @@ export function VariableWorkspaceView({
   const [futureZoom, setFutureZoom] = useState<ChartZoomWindow>(FULL_ZOOM);
   const [pastZoom, setPastZoom] = useState<ChartZoomWindow>(FULL_ZOOM);
 
+  // Candado: abierto (false) = arrastrar desplaza el gráfico; cerrado (true) = deslizar recorre puntos
+  const [isPanLocked, setIsPanLocked] = useState(false);
+
+  // Punto actualmente inspeccionado (se renderiza FUERA de la gráfica)
+  const [inspectedAxisValue, setInspectedAxisValue] = useState<
+    number | string | null
+  >(null);
+  const [clearPointerToken, setClearPointerToken] = useState(0);
+
   const [applyFees, setApplyFees] = useState(false);
   const [feeOverrides, setFeeOverrides] = useState<
     Readonly<Record<string, number>>
@@ -253,6 +298,7 @@ export function VariableWorkspaceView({
   );
 
   const chartStickyWrapperRef = useRef<HTMLDivElement | null>(null);
+  const chartCardRef = useRef<HTMLDivElement | null>(null);
   const [stickyChartHeight, setStickyChartHeight] = useState(0);
 
   const minYear = Math.min(HISTORICAL_MIN_YEAR, database.minYear);
@@ -272,15 +318,53 @@ export function VariableWorkspaceView({
     chartMode === 'future' ? accumulateFuture : accumulatePast;
   const activeZoom = chartMode === 'future' ? futureZoom : pastZoom;
 
-  // En móvil, altura compacta proporcional al viewport para dejar siempre ~50% libre al hacer scroll
   const chartHeight = isDesktop
     ? 245
     : Math.max(105, Math.min(135, Math.round(viewportHeight * 0.18)));
 
-  const handleYearRangeChange = useCallback((next: YearRange) => {
-    setYearRange(next);
-    setPastZoom(FULL_ZOOM);
+  const dismissInspector = useCallback(() => {
+    setInspectedAxisValue(null);
+    setClearPointerToken((t) => t + 1);
   }, []);
+
+  // Cierra el inspector al tocar o clicar en cualquier sitio fuera de la tarjeta del gráfico
+  useEffect(() => {
+    if (inspectedAxisValue === null) return;
+
+    const handleOutsidePointerDown = (event: PointerEvent) => {
+      const target = event.target as Node | null;
+      if (target && chartCardRef.current?.contains(target)) {
+        return;
+      }
+      dismissInspector();
+    };
+
+    document.addEventListener('pointerdown', handleOutsidePointerDown, true);
+    return () => {
+      document.removeEventListener(
+        'pointerdown',
+        handleOutsidePointerDown,
+        true,
+      );
+    };
+  }, [dismissInspector, inspectedAxisValue]);
+
+  const handleSelectChartMode = useCallback(
+    (mode: VariableChartMode) => {
+      setChartMode(mode);
+      dismissInspector();
+    },
+    [dismissInspector],
+  );
+
+  const handleYearRangeChange = useCallback(
+    (next: YearRange) => {
+      setYearRange(next);
+      setPastZoom(FULL_ZOOM);
+      dismissInspector();
+    },
+    [dismissInspector],
+  );
 
   const handleActiveZoomChange = useCallback(
     (next: ChartZoomWindow) => {
@@ -289,6 +373,7 @@ export function VariableWorkspaceView({
       } else {
         setPastZoom(next);
       }
+      setInspectedAxisValue(null);
     },
     [chartMode],
   );
@@ -393,8 +478,9 @@ export function VariableWorkspaceView({
         ...prev,
         [holding.id]: !currentlyEnabled,
       }));
+      dismissInspector();
     },
-    [isHoldingEnabled],
+    [dismissInspector, isHoldingEnabled],
   );
 
   const handleSelectInvestmentsOnly = useCallback(() => {
@@ -403,7 +489,8 @@ export function VariableWorkspaceView({
       next[h.id] = CATEGORY_METADATA[h.category].group !== 'cash';
     }
     setEnabledOverrides(next);
-  }, [state.holdings]);
+    dismissInspector();
+  }, [dismissInspector, state.holdings]);
 
   const handleSelectAllHoldings = useCallback(() => {
     const next: Record<string, boolean> = {};
@@ -411,7 +498,8 @@ export function VariableWorkspaceView({
       next[h.id] = true;
     }
     setEnabledOverrides(next);
-  }, [state.holdings]);
+    dismissInspector();
+  }, [dismissInspector, state.holdings]);
 
   const handleClearAllHoldings = useCallback(() => {
     const next: Record<string, boolean> = {};
@@ -419,7 +507,8 @@ export function VariableWorkspaceView({
       next[h.id] = false;
     }
     setEnabledOverrides(next);
-  }, [state.holdings]);
+    dismissInspector();
+  }, [dismissInspector, state.holdings]);
 
   const handleToggleAccumulated = useCallback(() => {
     if (chartMode === 'future') {
@@ -427,7 +516,8 @@ export function VariableWorkspaceView({
     } else {
       setAccumulatePast((prev) => !prev);
     }
-  }, [chartMode]);
+    dismissInspector();
+  }, [chartMode, dismissInspector]);
 
   const handleChangeFeeOverride = useCallback(
     (holdingId: string, nextPct: number) => {
@@ -590,137 +680,390 @@ export function VariableWorkspaceView({
     return map;
   }, [continuousProjection.timeline]);
 
-  const { zoomStartLabel, zoomEndLabel } = useMemo(() => {
-    if (chartMode === 'future') {
-      const { firstTs, spanMs } = futureTimeBounds;
-      const winStart = firstTs + (futureZoom.start / 100) * spanMs;
-      const winEnd = firstTs + (futureZoom.end / 100) * spanMs;
-      const visibleDays = (winEnd - winStart) / (24 * 60 * 60 * 1000);
-      const showDay = visibleDays < 1100;
+  // Datos recortados e interpolados exactamente a la ventana de zoom visible (elimina overflow SVG y bugs de área)
+  const visibleFutureWindow = useMemo(() => {
+    const { firstTs, spanMs } = futureTimeBounds;
+    const winStartTs = firstTs + (futureZoom.start / 100) * spanMs;
+    const winEndTs = firstTs + (futureZoom.end / 100) * spanMs;
+
+    const allTimestamps = continuousProjection.timeline.map(
+      (pt) => pt.timestampMs,
+    );
+    const timestamps = buildSlicedTimestamps(
+      allTimestamps,
+      winStartTs,
+      winEndTs,
+    );
+
+    const series = continuousProjection.assetSeries.map((curve) => {
+      const color = curve.isHistoricalClosed
+        ? '#64748b'
+        : (holdingColors.get(curve.holdingId) ??
+          CATEGORY_METADATA[curve.category].color);
+
+      const values = timestamps.map((ts) =>
+        sampleTimeSeriesAt(curve.points, ts),
+      );
       return {
-        zoomStartLabel: formatTimestampShortEs(winStart, showDay),
-        zoomEndLabel: formatTimestampShortEs(winEnd, showDay),
+        holdingId: curve.holdingId,
+        name: curve.name,
+        color,
+        isHistoricalClosed: Boolean(curve.isHistoricalClosed),
+        values,
+        points: timestamps.map(
+          (ts, idx) => [ts, values[idx]] as [number, number],
+        ),
       };
+    });
+
+    // Total exactamente igual a la suma de las bandas visibles en cada timestamp
+    const totalValues = timestamps.map((_, idx) =>
+      roundTo2(series.reduce((sum, s) => sum + (s.values[idx] ?? 0), 0)),
+    );
+
+    const totalPoints = timestamps.map(
+      (ts, idx) => [ts, totalValues[idx]] as [number, number],
+    );
+
+    return {
+      winStartTs: timestamps[0] ?? winStartTs,
+      winEndTs: timestamps[timestamps.length - 1] ?? winEndTs,
+      timestamps,
+      series,
+      totalValues,
+      totalPoints,
+    };
+  }, [continuousProjection, futureTimeBounds, futureZoom, holdingColors]);
+
+  // Ventana recortada para el modo Histórico Mercado (1990–2026)
+  const visiblePastWindow = useMemo(() => {
+    const allYears: number[] = [];
+    for (let y = yearRange.startYear; y <= yearRange.endYear; y += 1) {
+      allYears.push(y);
     }
 
-    const yearsCount = Math.max(1, yearRange.endYear - yearRange.startYear);
-    const sYear = Math.round(
-      yearRange.startYear + (pastZoom.start / 100) * yearsCount,
+    const maxIdx = Math.max(0, allYears.length - 1);
+    let startIdx = Math.floor((pastZoom.start / 100) * maxIdx);
+    let endIdx = Math.ceil((pastZoom.end / 100) * maxIdx);
+
+    if (allYears.length >= 2 && endIdx <= startIdx) {
+      if (endIdx < maxIdx) endIdx = startIdx + 1;
+      else startIdx = Math.max(0, endIdx - 1);
+    }
+
+    const years = allYears.slice(startIdx, endIdx + 1);
+
+    const stackedSeries = pastStackedProjection.assetSeries.map((curve) => ({
+      holdingId: curve.holdingId,
+      name: curve.name,
+      color:
+        holdingColors.get(curve.holdingId) ??
+        CATEGORY_METADATA[curve.category].color,
+      values: curve.valuesEur.slice(startIdx, endIdx + 1),
+    }));
+
+    const totalValues = pastStackedProjection.totalValuesEur.slice(
+      startIdx,
+      endIdx + 1,
     );
-    const eYear = Math.round(
-      yearRange.startYear + (pastZoom.end / 100) * yearsCount,
-    );
+
+    const base100Series = performanceSummary.items
+      .filter(
+        (item) =>
+          enabledHoldingIds.has(item.holding.id) &&
+          item.result.yearlyPoints.length > 0,
+      )
+      .map((item) => {
+        const pointByYear = new Map(
+          item.result.yearlyPoints.map((pt) => [pt.year, pt.indexValue]),
+        );
+        return {
+          holdingId: item.holding.id,
+          name: item.holding.name,
+          color:
+            holdingColors.get(item.holding.id) ??
+            CATEGORY_METADATA[item.holding.category].color,
+          values: years.map((y) => pointByYear.get(y) ?? null),
+        };
+      });
+
     return {
-      zoomStartLabel: String(sYear),
-      zoomEndLabel: String(eYear),
+      years,
+      stackedSeries,
+      totalValues,
+      base100Series,
     };
   }, [
-    chartMode,
-    futureTimeBounds,
-    futureZoom.end,
-    futureZoom.start,
-    pastZoom.end,
-    pastZoom.start,
+    enabledHoldingIds,
+    holdingColors,
+    pastStackedProjection,
+    pastZoom,
+    performanceSummary.items,
     yearRange.endYear,
     yearRange.startYear,
   ]);
 
+  const { zoomStartLabel, zoomEndLabel } = useMemo(() => {
+    if (chartMode === 'future') {
+      const visibleDays =
+        (visibleFutureWindow.winEndTs - visibleFutureWindow.winStartTs) /
+        (24 * 60 * 60 * 1000);
+      const showDay = visibleDays < 1100;
+      return {
+        zoomStartLabel: formatTimestampShortEs(
+          visibleFutureWindow.winStartTs,
+          showDay,
+        ),
+        zoomEndLabel: formatTimestampShortEs(
+          visibleFutureWindow.winEndTs,
+          showDay,
+        ),
+      };
+    }
+
+    return {
+      zoomStartLabel: String(
+        visiblePastWindow.years[0] ?? yearRange.startYear,
+      ),
+      zoomEndLabel: String(
+        visiblePastWindow.years[visiblePastWindow.years.length - 1] ??
+          yearRange.endYear,
+      ),
+    };
+  }, [
+    chartMode,
+    visibleFutureWindow.winEndTs,
+    visibleFutureWindow.winStartTs,
+    visiblePastWindow.years,
+    yearRange.endYear,
+    yearRange.startYear,
+  ]);
+
+  // Datos estructurados del punto inspeccionado para mostrar FUERA del gráfico
+  const inspectedPoint = useMemo<InspectedPointData | null>(() => {
+    if (inspectedAxisValue === null) return null;
+
+    if (chartMode === 'future') {
+      const targetTs = Number(inspectedAxisValue);
+      if (!Number.isFinite(targetTs) || visibleFutureWindow.timestamps.length === 0) {
+        return null;
+      }
+
+      // Encuentra el timestamp visible más cercano al valor devuelto por ECharts
+      let bestIdx = 0;
+      let bestDiff = Math.abs(visibleFutureWindow.timestamps[0] - targetTs);
+      for (let i = 1; i < visibleFutureWindow.timestamps.length; i += 1) {
+        const diff = Math.abs(visibleFutureWindow.timestamps[i] - targetTs);
+        if (diff < bestDiff) {
+          bestDiff = diff;
+          bestIdx = i;
+        }
+      }
+
+      const ts = visibleFutureWindow.timestamps[bestIdx];
+      const meta = timelineMetaByTs.get(ts);
+      const visibleDays =
+        (visibleFutureWindow.winEndTs - visibleFutureWindow.winStartTs) /
+        (24 * 60 * 60 * 1000);
+      const showDay = Boolean(meta && !meta.isFuture) || visibleDays < 1100;
+
+      const rows: InspectedPointRow[] = [...visibleFutureWindow.series]
+        .reverse()
+        .map((s) => ({
+          id: s.holdingId,
+          name: s.name,
+          color: s.color,
+          valueText: formatEur(s.values[bestIdx] ?? 0, privacyMode),
+        }));
+
+      return {
+        title: formatTimestampShortEs(ts, showDay),
+        badge: meta?.isToday
+          ? { label: 'Hoy', tone: 'today' }
+          : meta?.isCheckpoint
+            ? { label: 'Checkpoint', tone: 'checkpoint' }
+            : undefined,
+        note: meta?.note,
+        totalText: formatEur(
+          visibleFutureWindow.totalValues[bestIdx] ?? 0,
+          privacyMode,
+        ),
+        rows,
+      };
+    }
+
+    // Modo Histórico Mercado
+    let idx = -1;
+    if (typeof inspectedAxisValue === 'number') {
+      idx = Math.round(inspectedAxisValue);
+    } else {
+      idx = visiblePastWindow.years.findIndex(
+        (y) => String(y) === inspectedAxisValue,
+      );
+    }
+
+    if (idx < 0 || idx >= visiblePastWindow.years.length) return null;
+    const year = visiblePastWindow.years[idx];
+
+    if (isAccumulated) {
+      const rows: InspectedPointRow[] = [...visiblePastWindow.stackedSeries]
+        .reverse()
+        .map((s) => ({
+          id: s.holdingId,
+          name: s.name,
+          color: s.color,
+          valueText: formatEur(s.values[idx] ?? 0, privacyMode),
+        }));
+
+      return {
+        title: `Año ${year}`,
+        totalText: formatEur(
+          visiblePastWindow.totalValues[idx] ?? 0,
+          privacyMode,
+        ),
+        rows,
+      };
+    }
+
+    const rows: InspectedPointRow[] = visiblePastWindow.base100Series
+      .map((s) => {
+        const val = s.values[idx];
+        return {
+          id: s.holdingId,
+          name: s.name,
+          color: s.color,
+          raw: val,
+          valueText:
+            typeof val === 'number'
+              ? `${val.toLocaleString('es-ES', { maximumFractionDigits: 1 })} (Base 100)`
+              : '—',
+        };
+      })
+      .sort((a, b) => (b.raw ?? -Infinity) - (a.raw ?? -Infinity));
+
+    return {
+      title: `Año ${year} · Base 100`,
+      rows,
+    };
+  }, [
+    chartMode,
+    inspectedAxisValue,
+    isAccumulated,
+    privacyMode,
+    timelineMetaByTs,
+    visibleFutureWindow,
+    visiblePastWindow,
+  ]);
+
+  // Opciones de ECharts limpias: sin tooltip encima de la gráfica, sin overflow SVG y sin bugs de emphasis
   const chartOption = useMemo<EChartsOption>((): EChartsOption => {
-    const textPrimary = isDark ? '#f8fafc' : '#0f172a';
     const textSecondary = isDark ? '#94a3b8' : '#475569';
     const gridLine = isDark
       ? 'rgba(148, 163, 184, 0.12)'
       : 'rgba(15, 23, 42, 0.08)';
-    const surfaceBg = isDark ? '#0f172a' : '#ffffff';
-    const borderCol = isDark ? '#1e293b' : '#e2e8f0';
     const totalLineColor = isDark ? '#ffffff' : '#0f172a';
     const todayAccentColor = isDark ? '#38bdf8' : '#4f46e5';
-    const tooltipFontSize = isDesktop ? 11 : 10;
 
+    // Tooltip oculto en el canvas: conserva la línea vertical (crosshair) y emite updateAxisPointer hacia el inspector externo
+    const headlessAxisTooltip = {
+      trigger: 'axis' as const,
+      alwaysShowContent: false,
+      backgroundColor: 'transparent',
+      borderWidth: 0,
+      padding: 0,
+      extraCssText:
+        'display:none !important;box-shadow:none !important;pointer-events:none !important;',
+      axisPointer: {
+        type: 'line' as const,
+        lineStyle: {
+          color: isDark
+            ? 'rgba(148, 163, 184, 0.55)'
+            : 'rgba(71, 85, 105, 0.45)',
+          width: 1,
+          type: 'dashed' as const,
+        },
+      },
+      formatter: () => '',
+    };
+
+    // =========================================================================
+    // GRÁFICO PRINCIPAL: CHECKPOINTS -> HOY -> +50 AÑOS (RECORTADO A VENTANA)
+    // =========================================================================
     if (chartMode === 'future') {
-      const { firstTs, spanMs } = futureTimeBounds;
-      const winStartTs = firstTs + (futureZoom.start / 100) * spanMs;
-      const winEndTs = firstTs + (futureZoom.end / 100) * spanMs;
+      const { winStartTs, winEndTs, series, totalValues, totalPoints } =
+        visibleFutureWindow;
 
       let visibleMaxEur = 0;
       if (isAccumulated) {
-        visibleMaxEur = computeVisibleMaxInTimeWindow(
-          continuousProjection.totalPoints,
-          winStartTs,
-          winEndTs,
-        );
+        for (const v of totalValues) {
+          if (v > visibleMaxEur) visibleMaxEur = v;
+        }
       } else {
-        for (const curve of continuousProjection.assetSeries) {
-          visibleMaxEur = Math.max(
-            visibleMaxEur,
-            computeVisibleMaxInTimeWindow(curve.points, winStartTs, winEndTs),
-          );
+        for (const s of series) {
+          for (const v of s.values) {
+            if (v > visibleMaxEur) visibleMaxEur = v;
+          }
         }
       }
       const dynamicYMax = niceAxisMax(visibleMaxEur);
 
-      const todayMarkLine = {
-        silent: true,
-        symbol: ['none', 'none'] as [string, string],
-        lineStyle: {
-          type: 'dashed' as const,
-          color: todayAccentColor,
-          width: 1.5,
-        },
-        label: {
-          show: true,
-          formatter: 'Hoy',
-          position: 'insideEndTop' as const,
-          color: todayAccentColor,
-          fontSize: 10,
-          fontWeight: 700,
-        },
-        data: [{ xAxis: continuousProjection.todayTimestampMs }],
-      };
+      const todayVisible =
+        continuousProjection.todayTimestampMs >= winStartTs - 1000 &&
+        continuousProjection.todayTimestampMs <= winEndTs + 1000;
+      const todayRatio =
+        winEndTs > winStartTs
+          ? (continuousProjection.todayTimestampMs - winStartTs) /
+            (winEndTs - winStartTs)
+          : 0;
 
-      const dataZoomConfig = [
-        {
-          type: 'inside' as const,
-          xAxisIndex: 0,
-          filterMode: 'none' as const,
-          start: futureZoom.start,
-          end: futureZoom.end,
-          zoomOnMouseWheel: false,
-          moveOnMouseWheel: false,
-          moveOnMouseMove: true,
-        },
-      ];
+      const todayMarkLine = todayVisible
+        ? {
+            silent: true,
+            symbol: ['none', 'none'] as [string, string],
+            lineStyle: {
+              type: 'dashed' as const,
+              color: todayAccentColor,
+              width: 1.5,
+            },
+            label: {
+              show: true,
+              formatter: 'Hoy',
+              position: 'insideEndTop' as const,
+              rotate: 0,
+              distance: 4,
+              align: (todayRatio < 0.15
+                ? 'left'
+                : todayRatio > 0.85
+                  ? 'right'
+                  : 'center') as 'left' | 'right' | 'center',
+              color: todayAccentColor,
+              fontSize: 10,
+              fontWeight: 700,
+            },
+            data: [{ xAxis: continuousProjection.todayTimestampMs }],
+          }
+        : undefined;
 
       if (isAccumulated) {
-        const stackedSeries = continuousProjection.assetSeries.map((curve) => {
-          const color = curve.isHistoricalClosed
-            ? '#64748b'
-            : (holdingColors.get(curve.holdingId) ??
-              CATEGORY_METADATA[curve.category].color);
+        const stackedSeries = series.map((s) => ({
+          name: truncateName(s.name, isDesktop ? 24 : 18),
+          type: 'line' as const,
+          stack: 'wealth-stack',
+          stackStrategy: 'all' as const,
+          smooth: false,
+          showSymbol: false,
+          clip: true,
+          lineStyle: { width: 1.5, color: s.color },
+          itemStyle: { color: s.color },
+          areaStyle: {
+            color: s.color,
+            opacity: s.isHistoricalClosed ? 0.25 : isDark ? 0.42 : 0.34,
+          },
+          emphasis: { disabled: true },
+          data: s.points,
+        }));
 
-          return {
-            name: truncateName(curve.name, isDesktop ? 24 : 18),
-            type: 'line' as const,
-            stack: 'wealth-stack',
-            smooth: false,
-            showSymbol: false,
-            symbolSize: 5,
-            lineStyle: { width: 1.5, color },
-            itemStyle: { color },
-            areaStyle: {
-              color,
-              opacity: curve.isHistoricalClosed
-                ? 0.25
-                : isDark
-                  ? 0.42
-                  : 0.34,
-            },
-            emphasis: { focus: 'series' as const },
-            data: curve.points.map(([ts, val]) => [ts, val] as [number, number]),
-          };
-        });
-
-        const totalData = continuousProjection.totalPoints.map(([ts, val]) => {
+        const totalData = totalPoints.map(([ts, val]) => {
           const meta = timelineMetaByTs.get(ts);
           const isCp = Boolean(meta?.isCheckpoint);
           const isToday = Boolean(meta?.isToday);
@@ -743,119 +1086,28 @@ export function VariableWorkspaceView({
           type: 'line' as const,
           smooth: false,
           showSymbol: true,
+          clip: true,
           z: 20,
           lineStyle: {
             width: 3,
             color: totalLineColor,
-            shadowBlur: 10,
+            shadowBlur: 8,
             shadowColor: isDark
-              ? 'rgba(255, 255, 255, 0.35)'
-              : 'rgba(15, 23, 42, 0.2)',
+              ? 'rgba(255, 255, 255, 0.3)'
+              : 'rgba(15, 23, 42, 0.18)',
           },
           itemStyle: { color: totalLineColor },
-          markLine: todayMarkLine,
+          emphasis: { disabled: true },
+          ...(todayMarkLine ? { markLine: todayMarkLine } : {}),
           data: totalData,
         };
 
         const option: EChartsOption = {
           backgroundColor: 'transparent',
           animation: false,
-          dataZoom: dataZoomConfig,
-          tooltip: {
-            trigger: 'axis',
-            confine: true,
-            backgroundColor: surfaceBg,
-            borderColor: borderCol,
-            borderWidth: 1,
-            textStyle: { color: textPrimary, fontSize: tooltipFontSize },
-            formatter: (rawParams: unknown) => {
-              const list = Array.isArray(rawParams) ? rawParams : [rawParams];
-              const first = list[0] as
-                | { value?: [number, number] }
-                | undefined;
-              const ts = Array.isArray(first?.value) ? first.value[0] : 0;
-              const meta = timelineMetaByTs.get(ts);
-
-              const dateLabel = ts
-                ? formatTimestampShortEs(ts, !meta?.isFuture)
-                : '';
-              const badgeHtml = meta?.isToday
-                ? `<span style="margin-left:6px;padding:1px 6px;border-radius:9999px;background:${todayAccentColor}25;color:${todayAccentColor};font-size:9px;font-weight:700;">Hoy</span>`
-                : meta?.isCheckpoint
-                  ? `<span style="margin-left:6px;padding:1px 6px;border-radius:9999px;background:#06b6d425;color:#22d3ee;font-size:9px;font-weight:700;">Checkpoint</span>`
-                  : '';
-
-              const noteHtml = meta?.note
-                ? `<div style="font-size:10px;color:${textSecondary};margin-bottom:4px;">${meta.note}</div>`
-                : '';
-
-              const totalItem = list.find(
-                (p) =>
-                  (p as { seriesName?: string }).seriesName ===
-                  'Total Acumulado',
-              ) as { value?: [number, number] } | undefined;
-
-              const totalVal = Array.isArray(totalItem?.value)
-                ? totalItem.value[1]
-                : 0;
-
-              const filteredAssets = list
-                .filter(
-                  (p) =>
-                    (p as { seriesName?: string }).seriesName !==
-                    'Total Acumulado',
-                )
-                .reverse();
-
-              const maxRows = isDesktop ? filteredAssets.length : 5;
-              const visibleAssets = filteredAssets.slice(0, maxRows);
-              const hiddenCount = filteredAssets.length - visibleAssets.length;
-
-              const assetRows = visibleAssets
-                .map((raw) => {
-                  const p = raw as {
-                    seriesName?: string;
-                    value?: [number, number];
-                    color?: string;
-                  };
-                  const v = Array.isArray(p.value) ? p.value[1] : 0;
-                  return `
-                    <div style="display:flex;justify-content:space-between;gap:10px;font-family:JetBrains Mono,monospace;font-size:${tooltipFontSize}px;">
-                      <span style="display:flex;align-items:center;gap:5px;color:${textSecondary};max-width:${isDesktop ? 165 : 130}px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">
-                        <span style="width:6px;height:6px;border-radius:9999px;background:${p.color ?? '#8b5cf6'};flex-shrink:0;"></span>
-                        ${p.seriesName ?? ''}
-                      </span>
-                      <span>${formatEur(Number(v ?? 0), privacyMode)}</span>
-                    </div>
-                  `;
-                })
-                .join('');
-
-              const moreRow =
-                hiddenCount > 0
-                  ? `<div style="font-size:9px;color:${textSecondary};margin-top:2px;">+${hiddenCount} activos más</div>`
-                  : '';
-
-              const totalRow = `
-                <div style="display:flex;justify-content:space-between;gap:10px;margin-bottom:4px;padding-bottom:4px;border-bottom:1px solid ${borderCol};font-family:JetBrains Mono,monospace;">
-                  <strong style="color:${textPrimary};">Total</strong>
-                  <strong style="color:${todayAccentColor};">${formatEur(Number(totalVal ?? 0), privacyMode)}</strong>
-                </div>
-              `;
-
-              return `
-                <div style="min-width:${isDesktop ? 200 : 165}px;padding:1px 3px;">
-                  <div style="font-weight:700;margin-bottom:3px;display:flex;align-items:center;">${dateLabel}${badgeHtml}</div>
-                  ${noteHtml}
-                  ${totalRow}
-                  ${assetRows}
-                  ${moreRow}
-                </div>
-              `;
-            },
-          },
+          tooltip: headlessAxisTooltip,
           legend: {
-            show: isDesktop && continuousProjection.assetSeries.length <= 7,
+            show: isDesktop && series.length <= 7,
             top: 0,
             left: 0,
             textStyle: { color: textSecondary, fontSize: 10 },
@@ -863,15 +1115,14 @@ export function VariableWorkspaceView({
           grid: {
             left: 6,
             right: 12,
-            top:
-              isDesktop && continuousProjection.assetSeries.length <= 7
-                ? 30
-                : 10,
+            top: isDesktop && series.length <= 7 ? 30 : 12,
             bottom: 2,
             containLabel: true,
           },
           xAxis: {
             type: 'time',
+            min: winStartTs,
+            max: winEndTs,
             axisLine: { show: false },
             axisTick: { show: false },
             axisLabel: { color: textSecondary, fontSize: 10 },
@@ -893,41 +1144,25 @@ export function VariableWorkspaceView({
         return option;
       }
 
-      const series = continuousProjection.assetSeries.map((curve, idx) => {
-        const color = curve.isHistoricalClosed
-          ? '#64748b'
-          : (holdingColors.get(curve.holdingId) ??
-            CATEGORY_METADATA[curve.category].color);
-
-        return {
-          name: truncateName(curve.name, isDesktop ? 24 : 18),
-          type: 'line' as const,
-          smooth: false,
-          showSymbol: false,
-          symbolSize: 5,
-          lineStyle: { width: 2.2, color },
-          itemStyle: { color },
-          ...(idx === 0 ? { markLine: todayMarkLine } : {}),
-          data: curve.points.map(([ts, val]) => [ts, val] as [number, number]),
-        };
-      });
+      const lineSeries = series.map((s, idx) => ({
+        name: truncateName(s.name, isDesktop ? 24 : 18),
+        type: 'line' as const,
+        smooth: false,
+        showSymbol: false,
+        clip: true,
+        lineStyle: { width: 2.2, color: s.color },
+        itemStyle: { color: s.color },
+        emphasis: { disabled: true },
+        ...(idx === 0 && todayMarkLine ? { markLine: todayMarkLine } : {}),
+        data: s.points,
+      }));
 
       const option: EChartsOption = {
         backgroundColor: 'transparent',
         animation: false,
-        dataZoom: dataZoomConfig,
-        tooltip: {
-          trigger: 'axis',
-          confine: true,
-          backgroundColor: surfaceBg,
-          borderColor: borderCol,
-          borderWidth: 1,
-          textStyle: { color: textPrimary, fontSize: tooltipFontSize },
-          valueFormatter: (val) =>
-            typeof val === 'number' ? formatEur(val, privacyMode) : '—',
-        },
+        tooltip: headlessAxisTooltip,
         legend: {
-          show: isDesktop && series.length <= 7,
+          show: isDesktop && lineSeries.length <= 7,
           top: 0,
           left: 0,
           textStyle: { color: textSecondary, fontSize: 10 },
@@ -935,12 +1170,14 @@ export function VariableWorkspaceView({
         grid: {
           left: 6,
           right: 12,
-          top: isDesktop && series.length <= 7 ? 30 : 10,
+          top: isDesktop && lineSeries.length <= 7 ? 30 : 12,
           bottom: 2,
           containLabel: true,
         },
         xAxis: {
           type: 'time',
+          min: winStartTs,
+          max: winEndTs,
           axisLine: { show: false },
           axisTick: { show: false },
           axisLabel: { color: textSecondary, fontSize: 10 },
@@ -956,85 +1193,61 @@ export function VariableWorkspaceView({
             formatter: (val: number) => formatCompactEur(val, privacyMode),
           },
         },
-        series,
+        series: lineSeries,
       };
 
       return option;
     }
 
-    // GRÁFICO SECUNDARIO: HISTÓRICO MERCADO (1990–2026)
-    const pastDataZoom = [
-      {
-        type: 'inside' as const,
-        xAxisIndex: 0,
-        filterMode: 'none' as const,
-        start: pastZoom.start,
-        end: pastZoom.end,
-        zoomOnMouseWheel: false,
-        moveOnMouseWheel: false,
-        moveOnMouseMove: true,
-      },
-    ];
+    // =========================================================================
+    // GRÁFICO SECUNDARIO: HISTÓRICO MERCADO (RECORTADO A VENTANA)
+    // =========================================================================
+    const { years, stackedSeries, totalValues, base100Series } =
+      visiblePastWindow;
 
     if (isAccumulated) {
-      const stackedSeries = pastStackedProjection.assetSeries.map((curve) => {
-        const color =
-          holdingColors.get(curve.holdingId) ??
-          CATEGORY_METADATA[curve.category].color;
-
-        return {
-          name: truncateName(curve.name, isDesktop ? 24 : 18),
-          type: 'line' as const,
-          stack: 'wealth-stack',
-          smooth: 0.2,
-          showSymbol: false,
-          symbolSize: 5,
-          lineStyle: { width: 1.5, color },
-          itemStyle: { color },
-          areaStyle: {
-            color,
-            opacity: isDark ? 0.42 : 0.34,
-          },
-          emphasis: { focus: 'series' as const },
-          data: [...curve.valuesEur],
-        };
-      });
+      const areaSeries = stackedSeries.map((s) => ({
+        name: truncateName(s.name, isDesktop ? 24 : 18),
+        type: 'line' as const,
+        stack: 'wealth-stack',
+        stackStrategy: 'all' as const,
+        smooth: 0.2,
+        showSymbol: false,
+        lineStyle: { width: 1.5, color: s.color },
+        itemStyle: { color: s.color },
+        areaStyle: {
+          color: s.color,
+          opacity: isDark ? 0.42 : 0.34,
+        },
+        emphasis: { disabled: true },
+        data: [...s.values],
+      }));
 
       const totalSeries = {
         name: 'Total Acumulado',
         type: 'line' as const,
         smooth: 0.2,
         showSymbol: false,
-        symbolSize: 6,
         z: 20,
         lineStyle: {
           width: 3,
           color: totalLineColor,
-          shadowBlur: 10,
+          shadowBlur: 8,
           shadowColor: isDark
-            ? 'rgba(255, 255, 255, 0.35)'
-            : 'rgba(15, 23, 42, 0.2)',
+            ? 'rgba(255, 255, 255, 0.3)'
+            : 'rgba(15, 23, 42, 0.18)',
         },
         itemStyle: { color: totalLineColor },
-        data: [...pastStackedProjection.totalValuesEur],
+        emphasis: { disabled: true },
+        data: [...totalValues],
       };
 
       const option: EChartsOption = {
         backgroundColor: 'transparent',
         animation: false,
-        dataZoom: pastDataZoom,
-        tooltip: {
-          trigger: 'axis',
-          confine: true,
-          backgroundColor: surfaceBg,
-          borderColor: borderCol,
-          borderWidth: 1,
-          textStyle: { color: textPrimary, fontSize: tooltipFontSize },
-          valueFormatter: (val) =>
-            typeof val === 'number' ? formatEur(val, privacyMode) : '—',
-        },
+        tooltip: headlessAxisTooltip,
         legend: {
-          show: isDesktop && pastStackedProjection.assetSeries.length <= 7,
+          show: isDesktop && stackedSeries.length <= 7,
           top: 0,
           left: 0,
           textStyle: { color: textSecondary, fontSize: 10 },
@@ -1042,23 +1255,21 @@ export function VariableWorkspaceView({
         grid: {
           left: 6,
           right: 12,
-          top:
-            isDesktop && pastStackedProjection.assetSeries.length <= 7
-              ? 30
-              : 10,
+          top: isDesktop && stackedSeries.length <= 7 ? 30 : 10,
           bottom: 2,
           containLabel: true,
         },
         xAxis: {
           type: 'category',
           boundaryGap: false,
-          data: pastStackedProjection.years.map(String),
+          data: years.map(String),
           axisLine: { show: false },
           axisTick: { show: false },
           axisLabel: { color: textSecondary, fontSize: 10 },
         },
         yAxis: {
           type: 'value',
+          min: 0,
           splitLine: { lineStyle: { color: gridLine, type: 'dashed' } },
           axisLabel: {
             color: textSecondary,
@@ -1066,62 +1277,31 @@ export function VariableWorkspaceView({
             formatter: (val: number) => formatCompactEur(val, privacyMode),
           },
         },
-        series: [...stackedSeries, totalSeries],
+        series: [...areaSeries, totalSeries],
       };
 
       return option;
     }
 
-    const years: number[] = [];
-    for (let y = yearRange.startYear; y <= yearRange.endYear; y += 1) {
-      years.push(y);
-    }
-
-    const enabledHistoryItems = performanceSummary.items.filter(
-      (item) =>
-        enabledHoldingIds.has(item.holding.id) &&
-        item.result.yearlyPoints.length > 0,
-    );
-
-    const series = enabledHistoryItems.map((item) => {
-      const pointByYear = new Map(
-        item.result.yearlyPoints.map((pt) => [pt.year, pt.indexValue]),
-      );
-      const color =
-        holdingColors.get(item.holding.id) ??
-        CATEGORY_METADATA[item.holding.category].color;
-
-      return {
-        name: truncateName(item.holding.name, isDesktop ? 24 : 18),
-        type: 'line' as const,
-        smooth: 0.2,
-        showSymbol: years.length <= 12,
-        symbolSize: 5,
-        connectNulls: false,
-        lineStyle: { width: 2.2, color },
-        itemStyle: { color },
-        data: years.map((y) => pointByYear.get(y) ?? null),
-      };
-    });
+    const lineSeries = base100Series.map((s) => ({
+      name: truncateName(s.name, isDesktop ? 24 : 18),
+      type: 'line' as const,
+      smooth: 0.2,
+      showSymbol: years.length <= 12,
+      symbolSize: 5,
+      connectNulls: false,
+      lineStyle: { width: 2.2, color: s.color },
+      itemStyle: { color: s.color },
+      emphasis: { disabled: true },
+      data: [...s.values],
+    }));
 
     const option: EChartsOption = {
       backgroundColor: 'transparent',
       animation: false,
-      dataZoom: pastDataZoom,
-      tooltip: {
-        trigger: 'axis',
-        confine: true,
-        backgroundColor: surfaceBg,
-        borderColor: borderCol,
-        borderWidth: 1,
-        textStyle: { color: textPrimary, fontSize: tooltipFontSize },
-        valueFormatter: (val) =>
-          typeof val === 'number'
-            ? `${val.toLocaleString('es-ES', { maximumFractionDigits: 1 })} (Base 100)`
-            : '—',
-      },
+      tooltip: headlessAxisTooltip,
       legend: {
-        show: isDesktop && series.length <= 7,
+        show: isDesktop && lineSeries.length <= 7,
         top: 0,
         left: 0,
         textStyle: { color: textSecondary, fontSize: 10 },
@@ -1129,7 +1309,7 @@ export function VariableWorkspaceView({
       grid: {
         left: 6,
         right: 12,
-        top: isDesktop && series.length <= 7 ? 30 : 10,
+        top: isDesktop && lineSeries.length <= 7 ? 30 : 10,
         bottom: 2,
         containLabel: true,
       },
@@ -1150,29 +1330,20 @@ export function VariableWorkspaceView({
           formatter: (val: number) => `${Math.round(val)}`,
         },
       },
-      series,
+      series: lineSeries,
     };
 
     return option;
   }, [
     chartMode,
-    continuousProjection,
-    enabledHoldingIds,
-    futureTimeBounds,
-    futureZoom.end,
-    futureZoom.start,
-    holdingColors,
+    continuousProjection.todayTimestampMs,
     isAccumulated,
     isDark,
     isDesktop,
-    pastStackedProjection,
-    pastZoom.end,
-    pastZoom.start,
-    performanceSummary.items,
     privacyMode,
     timelineMetaByTs,
-    yearRange.endYear,
-    yearRange.startYear,
+    visibleFutureWindow,
+    visiblePastWindow,
   ]);
 
   const chartRenderKey = `${chartMode}-${isAccumulated ? 'stack' : 'line'}-${[
@@ -1334,14 +1505,17 @@ export function VariableWorkspaceView({
 
         {/* Columna derecha en PC / Flujo principal en móvil */}
         <div className="space-y-3 sm:space-y-4 lg:col-span-8">
-          {/* ZONA PRINCIPAL: GRÁFICA FIJA ARRIBA (compacta en móvil, amplia en PC) */}
+          {/* ZONA PRINCIPAL: GRÁFICA FIJA ARRIBA + INSPECTOR EXTERNO DEBAJO */}
           <div
             ref={chartStickyWrapperRef}
             style={{ top: 'var(--sticky-header-height, 0px)' }}
             className="sticky z-20 -mx-1 -mt-1 bg-slate-50 px-1 pt-1 pb-1.5 sm:pb-2 dark:bg-slate-950"
           >
-            <div className="rounded-2xl border border-slate-200/90 bg-white p-2.5 shadow-sm sm:p-4 dark:border-slate-800/90 dark:bg-slate-900">
-              {/* HUD alternador Futuro / Pasado + Puntito de frescura siempre en 1 sola fila */}
+            <div
+              ref={chartCardRef}
+              className="relative rounded-2xl border border-slate-200/90 bg-white p-2.5 shadow-sm sm:p-4 dark:border-slate-800/90 dark:bg-slate-900"
+            >
+              {/* HUD alternador Futuro / Pasado + Candado + Frescura en 1 sola fila */}
               <div className="mb-1.5 flex items-center justify-between gap-1.5 sm:mb-2 sm:gap-2">
                 <div
                   role="tablist"
@@ -1352,7 +1526,7 @@ export function VariableWorkspaceView({
                     type="button"
                     role="tab"
                     aria-selected={chartMode === 'future'}
-                    onClick={() => setChartMode('future')}
+                    onClick={() => handleSelectChartMode('future')}
                     className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-semibold whitespace-nowrap transition-all sm:gap-1.5 sm:px-3 sm:text-xs ${
                       chartMode === 'future'
                         ? 'bg-white text-indigo-600 shadow-sm dark:bg-slate-800 dark:text-indigo-300'
@@ -1372,7 +1546,7 @@ export function VariableWorkspaceView({
                     type="button"
                     role="tab"
                     aria-selected={chartMode === 'past'}
-                    onClick={() => setChartMode('past')}
+                    onClick={() => handleSelectChartMode('past')}
                     className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-semibold whitespace-nowrap transition-all sm:gap-1.5 sm:px-3 sm:text-xs ${
                       chartMode === 'past'
                         ? 'bg-white text-indigo-600 shadow-sm dark:bg-slate-800 dark:text-indigo-300'
@@ -1398,6 +1572,32 @@ export function VariableWorkspaceView({
                       : {formatCompactEur(activeFinalTotalEur, privacyMode)}
                     </span>
                   )}
+
+                  {/* Botón Candado: alterna entre desplazar con el dedo (abierto) o recorrer puntos (cerrado) */}
+                  <button
+                    type="button"
+                    onClick={() => setIsPanLocked((prev) => !prev)}
+                    aria-pressed={isPanLocked}
+                    title={
+                      isPanLocked
+                        ? 'Posición bloqueada: desliza para ver puntos del gráfico (pulsa para volver a desplazar)'
+                        : 'Desplazamiento libre: pulsa el candado para recorrer puntos deslizando el dedo'
+                    }
+                    className={`inline-flex h-7 items-center gap-1 rounded-full border px-2 text-[11px] font-semibold transition-all ${
+                      isPanLocked
+                        ? 'border-indigo-500/60 bg-indigo-500/15 text-indigo-600 shadow-xs dark:border-indigo-400/60 dark:text-indigo-300'
+                        : 'border-slate-200 bg-slate-50/90 text-slate-500 hover:border-slate-300 hover:text-slate-800 dark:border-slate-700/80 dark:bg-slate-800/80 dark:text-slate-300 dark:hover:text-white'
+                    }`}
+                  >
+                    {isPanLocked ? (
+                      <Lock className="h-3.5 w-3.5 shrink-0" />
+                    ) : (
+                      <Unlock className="h-3.5 w-3.5 shrink-0" />
+                    )}
+                    <span className="hidden md:inline text-[10px]">
+                      {isPanLocked ? 'Puntos' : 'Mover'}
+                    </span>
+                  </button>
 
                   <DataFreshnessPopover
                     summary={freshnessSummary}
@@ -1466,9 +1666,12 @@ export function VariableWorkspaceView({
                     option={chartOption}
                     height={chartHeight}
                     enableZoomControls
+                    isPanLocked={isPanLocked}
                     zoomWindow={activeZoom}
                     minZoomSpan={chartMode === 'future' ? 0.05 : 8}
                     onZoomChange={handleActiveZoomChange}
+                    onAxisPointChange={setInspectedAxisValue}
+                    clearPointerToken={clearPointerToken}
                   />
 
                   <TimelineZoomSlider
@@ -1481,6 +1684,75 @@ export function VariableWorkspaceView({
                     onChange={handleActiveZoomChange}
                   />
                 </>
+              )}
+
+              {/* INSPECTOR EXTERNO: siempre FUERA del gráfico (anclado justo debajo sin tapar curvas ni mover el scroll) */}
+              {inspectedPoint && (
+                <div
+                  role="status"
+                  aria-live="polite"
+                  className="absolute right-0 left-0 top-full z-30 mt-1.5 rounded-xl border border-indigo-500/35 bg-white/98 p-2.5 shadow-xl backdrop-blur-md sm:p-3 dark:border-slate-700 dark:bg-slate-900/98"
+                >
+                  <div className="flex items-center justify-between gap-2 border-b border-slate-100 pb-1.5 dark:border-slate-800">
+                    <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                      <span className="tabular-nums-pro text-xs font-bold text-slate-900 dark:text-white">
+                        {inspectedPoint.title}
+                      </span>
+                      {inspectedPoint.badge && (
+                        <span
+                          className={`rounded-full px-1.5 py-0 text-[9px] font-bold ${
+                            inspectedPoint.badge.tone === 'today'
+                              ? 'bg-indigo-500/15 text-indigo-600 dark:text-indigo-300'
+                              : 'bg-cyan-500/15 text-cyan-700 dark:text-cyan-300'
+                          }`}
+                        >
+                          {inspectedPoint.badge.label}
+                        </span>
+                      )}
+                      {inspectedPoint.note && (
+                        <span className="truncate text-[10px] text-slate-500 dark:text-slate-400">
+                          · {inspectedPoint.note}
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="flex shrink-0 items-center gap-2">
+                      {inspectedPoint.totalText && (
+                        <span className="tabular-nums-pro text-xs font-bold text-indigo-600 dark:text-cyan-300">
+                          Total: {inspectedPoint.totalText}
+                        </span>
+                      )}
+                      <button
+                        type="button"
+                        onClick={dismissInspector}
+                        aria-label="Cerrar detalle del punto"
+                        className="rounded-md p-0.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="mt-1.5 grid max-h-32 grid-cols-1 gap-x-4 gap-y-1 overflow-y-auto sm:grid-cols-2 lg:grid-cols-3">
+                    {inspectedPoint.rows.map((row) => (
+                      <div
+                        key={row.id}
+                        className="flex items-center justify-between gap-2 text-[11px]"
+                      >
+                        <span className="flex min-w-0 items-center gap-1.5 text-slate-600 dark:text-slate-300">
+                          <span
+                            className="h-2 w-2 shrink-0 rounded-full"
+                            style={{ backgroundColor: row.color }}
+                          />
+                          <span className="truncate">{row.name}</span>
+                        </span>
+                        <span className="tabular-nums-pro shrink-0 font-semibold text-slate-900 dark:text-slate-100">
+                          {row.valueText}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
               )}
             </div>
           </div>
@@ -1509,7 +1781,7 @@ export function VariableWorkspaceView({
             onChange={handleYearRangeChange}
           />
 
-          {/* ZONA INFERIOR: LISTA DE ACTIVOS CON BANNER CONGELADO (ultracompacto en móvil, completo en PC) */}
+          {/* ZONA INFERIOR: LISTA DE ACTIVOS CON BANNER CONGELADO */}
           <div>
             <div
               style={{
