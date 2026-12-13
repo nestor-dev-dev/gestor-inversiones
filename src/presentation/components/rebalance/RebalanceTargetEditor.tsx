@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useMemo, useState, type KeyboardEvent } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -59,6 +59,10 @@ export function RebalanceTargetEditor({
 }: RebalanceTargetEditorProps) {
   const [selectedAddId, setSelectedAddId] = useState<string>('');
   const [inputUnit, setInputUnit] = useState<TargetInputUnit>('percent');
+  // Borrador local para evitar saltos de redondeo al teclear en "€ Objetivo"
+  const [eurDrafts, setEurDrafts] = useState<Readonly<Record<string, string>>>(
+    {},
+  );
 
   const eligibleHoldings = useMemo(
     () =>
@@ -136,8 +140,18 @@ export function RebalanceTargetEditor({
   const isSumValid =
     config.targets.length > 0 && Math.abs(totalTargetPercent - 100) < 0.01;
 
+  const clearEurDraft = (targetId: string) => {
+    setEurDrafts((prev) => {
+      if (!(targetId in prev)) return prev;
+      const next = { ...prev };
+      delete next[targetId];
+      return next;
+    });
+  };
+
   const handleModeChange = (nextMode: RebalanceMode) => {
     if (nextMode === config.mode) return;
+    setEurDrafts({});
     onChangeConfig({
       ...config,
       mode: nextMode,
@@ -146,7 +160,13 @@ export function RebalanceTargetEditor({
     setSelectedAddId('');
   };
 
+  const handleUnitChange = (nextUnit: TargetInputUnit) => {
+    setEurDrafts({});
+    setInputUnit(nextUnit);
+  };
+
   const handleToggleExcludeCash = () => {
+    setEurDrafts({});
     const nextExclude = !config.excludeCashFromTargets;
     const cleanedTargets = nextExclude
       ? config.targets.filter((t) => {
@@ -184,6 +204,7 @@ export function RebalanceTargetEditor({
   };
 
   const handleRemoveTarget = (targetId: string) => {
+    clearEurDraft(targetId);
     onChangeConfig({
       ...config,
       targets: config.targets.filter((t) => t.targetId !== targetId),
@@ -202,12 +223,18 @@ export function RebalanceTargetEditor({
     });
   };
 
-  const handleTargetEurChange = (targetId: string, rawEur: string) => {
-    const parsedEur = Number(rawEur.replace(',', '.').trim());
-    if (!Number.isFinite(parsedEur) || parsedEur < 0 || projectedBaseEur <= 0) {
+  const applyEurValueToTarget = (targetId: string, rawEur: string) => {
+    const cleaned = rawEur.replace(',', '.').trim();
+    if (!cleaned) {
       handleUpdateTarget(targetId, { targetPercent: 0 });
       return;
     }
+
+    const parsedEur = Number(cleaned);
+    if (!Number.isFinite(parsedEur) || parsedEur < 0 || projectedBaseEur <= 0) {
+      return;
+    }
+
     const nextPercent = Math.min(
       100,
       roundTo2((parsedEur / projectedBaseEur) * 100),
@@ -215,7 +242,23 @@ export function RebalanceTargetEditor({
     handleUpdateTarget(targetId, { targetPercent: nextPercent });
   };
 
+  const handleEurDraftChange = (targetId: string, rawEur: string) => {
+    setEurDrafts((prev) => ({ ...prev, [targetId]: rawEur }));
+    applyEurValueToTarget(targetId, rawEur);
+  };
+
+  const handleEurKeyDown = (
+    event: KeyboardEvent<HTMLInputElement>,
+    targetId: string,
+  ) => {
+    if (event.key === 'Enter' || event.key === 'Escape') {
+      clearEurDraft(targetId);
+      event.currentTarget.blur();
+    }
+  };
+
   const handleAutoFillFromCurrent = () => {
+    setEurDrafts({});
     const nonZero = candidates.filter((c) => c.currentEur > 0);
     const source = nonZero.length > 0 ? nonZero : candidates;
     if (source.length === 0) return;
@@ -249,6 +292,7 @@ export function RebalanceTargetEditor({
   };
 
   const handleNormalizeTo100 = () => {
+    setEurDrafts({});
     if (config.targets.length === 0) return;
 
     const currentSum = config.targets.reduce(
@@ -324,7 +368,7 @@ export function RebalanceTargetEditor({
           <div className="inline-flex rounded-xl border border-slate-200 bg-slate-100/80 p-0.5 dark:border-slate-800 dark:bg-slate-950/60">
             <button
               type="button"
-              onClick={() => setInputUnit('percent')}
+              onClick={() => handleUnitChange('percent')}
               className={`rounded-lg px-2.5 py-1 text-[11px] font-medium transition-all ${
                 inputUnit === 'percent'
                   ? 'bg-white text-indigo-600 shadow-sm dark:bg-slate-800 dark:text-indigo-300'
@@ -335,7 +379,7 @@ export function RebalanceTargetEditor({
             </button>
             <button
               type="button"
-              onClick={() => setInputUnit('eur')}
+              onClick={() => handleUnitChange('eur')}
               disabled={projectedBaseEur <= 0}
               title={
                 projectedBaseEur <= 0
@@ -416,7 +460,7 @@ export function RebalanceTargetEditor({
         </div>
       </div>
 
-      {/* Lista de objetivos configurados (tarjetas compactas sin desperdiciar ancho) */}
+      {/* Lista de objetivos configurados (scroll interno solo en escritorio xl) */}
       {config.targets.length === 0 ? (
         <div className="rounded-xl border border-dashed border-slate-300 bg-slate-50/50 p-5 text-center text-xs text-slate-500 dark:border-slate-800 dark:bg-slate-950/30 dark:text-slate-400">
           Aún no has definido objetivos. Añade elementos abajo o pulsa{' '}
@@ -426,12 +470,16 @@ export function RebalanceTargetEditor({
           para empezar rápido.
         </div>
       ) : (
-        <div className="max-h-[540px] space-y-2 overflow-y-auto pr-0.5">
+        <div className="space-y-2 xl:max-h-[560px] xl:overflow-y-auto xl:pr-0.5">
           {config.targets.map((target) => {
             const meta = candidateMap.get(target.targetId);
             const targetEurValue = roundTo2(
               (target.targetPercent / 100) * projectedBaseEur,
             );
+            const eurInputValue =
+              eurDrafts[target.targetId] !== undefined
+                ? eurDrafts[target.targetId]
+                : String(targetEurValue);
 
             return (
               <div
@@ -468,13 +516,20 @@ export function RebalanceTargetEditor({
                     </label>
                     {inputUnit === 'eur' ? (
                       <input
-                        type="number"
-                        min={0}
-                        step={10}
-                        value={targetEurValue}
-                        onChange={(e) =>
-                          handleTargetEurChange(target.targetId, e.target.value)
+                        type="text"
+                        inputMode="decimal"
+                        value={eurInputValue}
+                        onFocus={() =>
+                          setEurDrafts((prev) => ({
+                            ...prev,
+                            [target.targetId]: String(targetEurValue),
+                          }))
                         }
+                        onChange={(e) =>
+                          handleEurDraftChange(target.targetId, e.target.value)
+                        }
+                        onBlur={() => clearEurDraft(target.targetId)}
+                        onKeyDown={(e) => handleEurKeyDown(e, target.targetId)}
                         aria-label={`Objetivo en euros para ${meta?.label ?? target.targetId}`}
                         className="tabular-nums-pro w-full rounded-lg border border-slate-300 bg-white px-2 py-1 text-right text-xs font-semibold text-slate-900 focus:border-indigo-500 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-white"
                       />

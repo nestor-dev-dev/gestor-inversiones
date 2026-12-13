@@ -73,19 +73,34 @@ export default function App() {
 
   // Clic fuera de los elementos interactivos -> restaura todo a claro
   useEffect(() => {
-    if (!isHighlightInteractive || hudHighlight === null) return;
+    if (!isHighlightInteractive || hudHighlight === null || isAssetModalOpen) {
+      return;
+    }
 
     const handleDocumentClick = (event: MouseEvent) => {
       const target = event.target as HTMLElement | null;
-      if (target?.closest('[data-highlight-keep="true"]')) {
+      if (!target) return;
+
+      if (target.closest('[data-highlight-keep="true"]')) {
         return;
       }
+
+      // En Cartera y Plataformas, interactuar con botones/inputs/selects mantiene el filtro KPI
+      if (
+        activeSection !== 'overview' &&
+        target.closest(
+          'button, input, select, textarea, label, a, [role="button"]',
+        )
+      ) {
+        return;
+      }
+
       setHudHighlight(null);
     };
 
     document.addEventListener('click', handleDocumentClick);
     return () => document.removeEventListener('click', handleDocumentClick);
-  }, [hudHighlight, isHighlightInteractive]);
+  }, [activeSection, hudHighlight, isAssetModalOpen, isHighlightInteractive]);
 
   const handleSelectSection = useCallback((section: HudSection) => {
     setActiveSection(section);

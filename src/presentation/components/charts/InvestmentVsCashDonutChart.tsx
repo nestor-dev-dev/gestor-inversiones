@@ -128,7 +128,7 @@ export function InvestmentVsCashDonutChart({
           return `
             <div style="min-width: 165px; padding: 2px 4px;">
               <div style="display:flex;align-items:center;gap:6px;margin-bottom:4px;">
-                <span style="display:inline-block;width:8px;height:8px;border-radius:9999px;background:${item.color ?? '#6366f1'};"></span>
+                <span style="display:inline-block;width:8px;height:8px;border-radius:9999px;background:${item.color ?? '#8b5cf6'};"></span>
                 <strong style="font-weight:600;">${item.name ?? ''}</strong>
               </div>
               <div style="display:flex;justify-content:space-between;gap:14px;font-family:JetBrains Mono,monospace;">
@@ -171,7 +171,7 @@ export function InvestmentVsCashDonutChart({
               name: 'Inversión',
               groupId: 'investment' as LiquidityGroup,
               itemStyle: {
-                color: '#6366f1',
+                color: '#8b5cf6',
                 opacity: activeGroup === 'cash' ? 0.22 : 1,
               },
             },
@@ -180,7 +180,7 @@ export function InvestmentVsCashDonutChart({
               name: 'Efectivo',
               groupId: 'cash' as LiquidityGroup,
               itemStyle: {
-                color: '#10b981',
+                color: '#059669',
                 opacity: activeGroup === 'investment' ? 0.22 : 1,
               },
             },
@@ -225,9 +225,7 @@ export function InvestmentVsCashDonutChart({
         {isFiltered && (
           <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-amber-500/40 bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold text-amber-700 dark:text-amber-300">
             <Filter className="h-3 w-3" />
-            <span>
-              Filtrado (-{excludedLabels.length})
-            </span>
+            <span>Filtrado (-{excludedLabels.length})</span>
           </span>
         )}
       </div>
@@ -288,12 +286,12 @@ export function InvestmentVsCashDonutChart({
               type="button"
               data-highlight-keep="true"
               onClick={() => onSelectGroup?.('investment')}
-              className={`rounded-xl border border-indigo-500/25 bg-indigo-500/5 p-3 text-left transition-all ${
-                onSelectGroup ? 'cursor-pointer hover:border-indigo-500/60' : ''
+              className={`rounded-xl border border-violet-500/25 bg-violet-500/5 p-3 text-left transition-all ${
+                onSelectGroup ? 'cursor-pointer hover:border-violet-500/60' : ''
               } ${investmentDimmed ? 'opacity-35' : 'opacity-100'}`}
             >
-              <div className="flex items-center gap-2 text-xs font-medium text-indigo-600 dark:text-indigo-300">
-                <span className="h-2.5 w-2.5 rounded-full bg-indigo-500" />
+              <div className="flex items-center gap-2 text-xs font-medium text-violet-600 dark:text-violet-300">
+                <span className="h-2.5 w-2.5 rounded-full bg-violet-500" />
                 Inversión
               </div>
               <p className="tabular-nums-pro mt-1 truncate text-sm font-bold text-slate-900 dark:text-white">
@@ -315,7 +313,7 @@ export function InvestmentVsCashDonutChart({
               } ${cashDimmed ? 'opacity-35' : 'opacity-100'}`}
             >
               <div className="flex items-center gap-2 text-xs font-medium text-emerald-600 dark:text-emerald-300">
-                <span className="h-2.5 w-2.5 rounded-full bg-emerald-500" />
+                <span className="h-2.5 w-2.5 rounded-full bg-emerald-600" />
                 Efectivo
               </div>
               <p className="tabular-nums-pro mt-1 truncate text-sm font-bold text-slate-900 dark:text-white">
