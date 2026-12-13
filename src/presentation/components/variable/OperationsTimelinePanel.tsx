@@ -1,0 +1,1667 @@
+import { useMemo, useState } from 'react';
+import {
+  AlertCircle,
+  ArrowLeftRight,
+  CalendarClock,
+  Check,
+  Clock,
+  Flame,
+  Pencil,
+  Plus,
+  ShoppingBag,
+  Trash2,
+  TrendingDown,
+  TrendingUp,
+  X,
+} from 'lucide-react';
+import { usePortfolio } from '../../../application/PortfolioContext';
+import {
+  ASSET_CATEGORIES,
+  CATEGORY_METADATA,
+  type AssetCategoryId,
+} from '../../../domain/models/asset';
+import {
+  MAX_HORIZON_YEARS,
+  SALARY_CASH_ID,
+  SALARY_CASH_NAME,
+  type CashAccountRef,
+  type DateAnchorMode,
+  type FutureOperation,
+  type OperationAssetLine,
+  type OperationDateSpec,
+  type OperationFrequency,
+  type OperationKind,
+  type ResolvedOperationWindow,
+  type SaleOperationMetrics,
+} from '../../../domain/models/simulation';
+import { getLocalTodayDateKey } from '../../../domain/services/checkpointService';
+import {
+  buildTimelineLayoutLanes,
+  computeCashflowTotals,
+  getDefaultStartSpecForNewOperation,
+  getOperationTotalAmountEur,
+  validatePeriodicBuyBudget,
+} from '../../../domain/services/simulationEngine';
+import { formatCompactEur, formatEur, formatPercent } from '../../utils/formatters';
+
+interface OperationsTimelinePanelProps {
+  readonly privacyMode: boolean;
+  readonly effectiveHorizonYears: number;
+  readonly minRequiredHorizonYears: number;
+  readonly resolvedOperations: Readonly<Record<string, ResolvedOperationWindow>>;
+  readonly saleMetricsByOpId: Readonly<Record<string, SaleOperationMetrics>>;
+  readonly onNotify?: (
+    message: string,
+    tone?: 'success' | 'error' | 'info',
+  ) => void;
+}
+
+interface DraftLine {
+  readonly id: string;
+  readonly selectionKey: string; // holdingId | SALARY_CASH_ID | '__new_asset__'
+  readonly customName: string;
+  readonly customCategory: AssetCategoryId;
+  readonly customReturnText: string;
+  readonly amountText: string;
+}
+
+interface DraftCashAccount {
+  readonly selectionKey: string; // SALARY_CASH_ID | holdingId | '__new_rem__' | '__new_non_rem__'
+  readonly customName: string;
+  readonly customReturnText: string;
+}
+
+interface OperationEditorState {
+  readonly mode: 'create' | 'edit';
+  readonly operationId?: string;
+  readonly name: string;
+  readonly frequency: OperationFrequency;
+  readonly kind: OperationKind;
+  readonly startMode: DateAnchorMode;
+  readonly startExactDate: string;
+  readonly startRelativeYears: string;
+  readonly endMode: DateAnchorMode;
+  readonly endExactDate: string;
+  readonly endRelativeYears: string;
+  readonly adjustForInflation: boolean;
+  readonly lines: readonly DraftLine[];
+  readonly sourceSelectionKey: string;
+  readonly sourceCustomName: string;
+  readonly sourceCustomCategory: AssetCategoryId;
+  readonly cashAccount: DraftCashAccount;
+  readonly expenseAmountText: string;
+  readonly notes: string;
+}
+
+const KIND_META: Record<
+  OperationKind,
+  {
+    readonly label: string;
+    readonly accentClass: string;
+    readonly cardBgClass: string;
+    readonly dotColor: string;
+  }
+> = {
+  buy: {
+    label: 'Compra',
+    accentClass: 'text-emerald-700 dark:text-emerald-300',
+    cardBgClass:
+      'border-emerald-500/40 bg-emerald-500/10 hover:bg-emerald-500/15',
+    dotColor: '#10b981',
+  },
+  sell: {
+    label: 'Venta',
+    accentClass: 'text-amber-700 dark:text-amber-300',
+    cardBgClass: 'border-amber-500/40 bg-amber-500/10 hover:bg-amber-500/15',
+    dotColor: '#f59e0b',
+  },
+  transfer: {
+    label: 'Transferencia',
+    accentClass: 'text-cyan-700 dark:text-cyan-300',
+    cardBgClass: 'border-cyan-500/40 bg-cyan-500/10 hover:bg-cyan-500/15',
+    dotColor: '#06b6d4',
+  },
+  expense: {
+    label: 'Gasto',
+    accentClass: 'text-rose-700 dark:text-rose-300',
+    cardBgClass: 'border-rose-500/40 bg-rose-500/10 hover:bg-rose-500/15',
+    dotColor: '#f43f5e',
+  },
+};
+
+const FREQUENCY_LABELS: Record<OperationFrequency, string> = {
+  once: 'Única',
+  monthly: 'Mensual',
+  annual: 'Anual',
+};
+
+function createId(prefix: string): string {
+  return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+}
+
+function parsePositiveNumber(raw: string): number {
+  const cleaned = raw.replace(',', '.').trim();
+  if (!cleaned) return 0;
+  const parsed = Number(cleaned);
+  return Number.isFinite(parsed) && parsed >= 0
+    ? Math.round((parsed + Number.EPSILON) * 100) / 100
+    : 0;
+}
+
+function parseOptionalNumber(raw: string): number | undefined {
+  const cleaned = raw.replace(',', '.').trim();
+  if (!cleaned) return undefined;
+  const parsed = Number(cleaned);
+  return Number.isFinite(parsed)
+    ? Math.round((parsed + Number.EPSILON) * 100) / 100
+    : undefined;
+}
+
+function formatDateShort(dateKey: string): string {
+  const [y, m, d] = dateKey.split('-').map(Number);
+  if (!y || !m || !d) return dateKey;
+  return new Date(y, m - 1, d).toLocaleDateString('es-ES', {
+    month: 'short',
+    year: 'numeric',
+  });
+}
+
+function rgbToRgba(rgb: string, alpha: number): string {
+  const match = rgb.match(/\d+/g);
+  if (!match || match.length < 3) return rgb;
+  return `rgba(${match[0]}, ${match[1]}, ${match[2]}, ${alpha})`;
+}
+
+export function OperationsTimelinePanel({
+  privacyMode,
+  effectiveHorizonYears,
+  minRequiredHorizonYears,
+  resolvedOperations,
+  saleMetricsByOpId,
+  onNotify,
+}: OperationsTimelinePanelProps) {
+  const {
+    state,
+    simulationPlan,
+    setSimulationHorizonYears,
+    addFutureOperation,
+    updateFutureOperation,
+    deleteFutureOperation,
+  } = usePortfolio();
+
+  const todayKey = getLocalTodayDateKey();
+  const operations = simulationPlan.operations;
+  const cashflowTotals = useMemo(
+    () => computeCashflowTotals(simulationPlan.cashflow),
+    [simulationPlan.cashflow],
+  );
+
+  const [editor, setEditor] = useState<OperationEditorState | null>(null);
+  const [formError, setFormError] = useState<string | null>(null);
+  const [expandedOpId, setExpandedOpId] = useState<string | null>(null);
+
+  const investmentHoldings = useMemo(
+    () =>
+      state.holdings.filter(
+        (h) => CATEGORY_METADATA[h.category].group === 'investment',
+      ),
+    [state.holdings],
+  );
+
+  const cashHoldings = useMemo(
+    () =>
+      state.holdings.filter(
+        (h) =>
+          h.category === 'remunerated_account' ||
+          h.category === 'non_remunerated_account',
+      ),
+    [state.holdings],
+  );
+
+  // Carriles Gantt para operaciones simultáneas y alturas proporcionales
+  const ganttItems = useMemo(
+    () =>
+      buildTimelineLayoutLanes(
+        operations,
+        resolvedOperations,
+        effectiveHorizonYears,
+      ),
+    [effectiveHorizonYears, operations, resolvedOperations],
+  );
+
+  const timelineHeightPx = useMemo(
+    () => Math.max(270, Math.min(460, Math.round(effectiveHorizonYears * 8.2))),
+    [effectiveHorizonYears],
+  );
+
+  const axisMarks = useMemo(() => {
+    const startYear = Number(todayKey.slice(0, 4));
+    const steps = 4;
+    const marks: Array<{ readonly pct: number; readonly label: string }> = [];
+    for (let i = 0; i <= steps; i += 1) {
+      const pct = (i / steps) * 100;
+      const offsetYears = Math.round((effectiveHorizonYears * i) / steps);
+      marks.push({
+        pct,
+        label: i === 0 ? 'Hoy' : String(startYear + offsetYears),
+      });
+    }
+    return marks;
+  }, [effectiveHorizonYears, todayKey]);
+
+  const buildDefaultLine = (defaultAmount = '200'): DraftLine => {
+    const firstInv = investmentHoldings[0] ?? state.holdings[0];
+    return {
+      id: createId('line'),
+      selectionKey: firstInv ? firstInv.id : '__new_asset__',
+      customName: '',
+      customCategory: 'equity_funds',
+      customReturnText: '',
+      amountText: defaultAmount,
+    };
+  };
+
+  const openCreateEditor = () => {
+    const defaultStart = getDefaultStartSpecForNewOperation(
+      operations,
+      todayKey,
+      effectiveHorizonYears,
+    );
+    const suggestedBuy = Math.max(
+      50,
+      Math.min(
+        300,
+        Math.floor(cashflowTotals.monthlyInvertibleEur / 50) * 50 || 200,
+      ),
+    );
+
+    setFormError(null);
+    setEditor({
+      mode: 'create',
+      name: '',
+      frequency: 'monthly',
+      kind: 'buy',
+      startMode: defaultStart.mode,
+      startExactDate: defaultStart.exactDate ?? todayKey,
+      startRelativeYears: String(defaultStart.relativeYears ?? 0),
+      endMode: 'next_operation',
+      endExactDate: `${Number(todayKey.slice(0, 4)) + 10}${todayKey.slice(4)}`,
+      endRelativeYears: '10',
+      adjustForInflation: true,
+      lines: [buildDefaultLine(String(suggestedBuy))],
+      sourceSelectionKey: state.holdings[0]?.id ?? SALARY_CASH_ID,
+      sourceCustomName: '',
+      sourceCustomCategory: 'equity_funds',
+      cashAccount: {
+        selectionKey: SALARY_CASH_ID,
+        customName: '',
+        customReturnText: '2.5',
+      },
+      expenseAmountText: '500',
+      notes: '',
+    });
+  };
+
+  const openEditEditor = (op: FutureOperation) => {
+    const mapLineToDraft = (l: OperationAssetLine): DraftLine => {
+      const existsInPortfolio =
+        l.assetId === SALARY_CASH_ID ||
+        state.holdings.some((h) => h.id === l.assetId);
+      return {
+        id: l.id,
+        selectionKey: existsInPortfolio ? l.assetId : '__new_asset__',
+        customName: existsInPortfolio ? '' : l.assetName,
+        customCategory: l.category,
+        customReturnText:
+          l.customAnnualReturnPct !== undefined
+            ? String(l.customAnnualReturnPct)
+            : '',
+        amountText: String(l.amountEur),
+      };
+    };
+
+    const mapCashToDraft = (ref?: CashAccountRef): DraftCashAccount => {
+      if (!ref || ref.accountId === SALARY_CASH_ID) {
+        return {
+          selectionKey: SALARY_CASH_ID,
+          customName: '',
+          customReturnText: '2.5',
+        };
+      }
+      const exists = cashHoldings.some((h) => h.id === ref.accountId);
+      if (exists) {
+        return {
+          selectionKey: ref.accountId,
+          customName: '',
+          customReturnText: '2.5',
+        };
+      }
+      return {
+        selectionKey:
+          ref.category === 'remunerated_account'
+            ? '__new_rem__'
+            : '__new_non_rem__',
+        customName: ref.accountName,
+        customReturnText:
+          ref.customAnnualReturnPct !== undefined
+            ? String(ref.customAnnualReturnPct)
+            : '2.5',
+      };
+    };
+
+    const srcExists =
+      op.sourceAsset &&
+      (op.sourceAsset.assetId === SALARY_CASH_ID ||
+        state.holdings.some((h) => h.id === op.sourceAsset?.assetId));
+
+    setFormError(null);
+    setEditor({
+      mode: 'edit',
+      operationId: op.id,
+      name: op.name,
+      frequency: op.frequency,
+      kind: op.kind,
+      startMode: op.start.mode,
+      startExactDate: op.start.exactDate ?? todayKey,
+      startRelativeYears: String(op.start.relativeYears ?? 0),
+      endMode: op.end?.mode ?? 'next_operation',
+      endExactDate:
+        op.end?.exactDate ??
+        `${Number(todayKey.slice(0, 4)) + 10}${todayKey.slice(4)}`,
+      endRelativeYears: String(op.end?.relativeYears ?? 10),
+      adjustForInflation: op.adjustForInflation,
+      lines:
+        op.lines.length > 0 ? op.lines.map(mapLineToDraft) : [buildDefaultLine()],
+      sourceSelectionKey: op.sourceAsset
+        ? srcExists
+          ? op.sourceAsset.assetId
+          : '__new_asset__'
+        : state.holdings[0]?.id ?? SALARY_CASH_ID,
+      sourceCustomName:
+        op.sourceAsset && !srcExists ? op.sourceAsset.assetName : '',
+      sourceCustomCategory: op.sourceAsset?.category ?? 'equity_funds',
+      cashAccount: mapCashToDraft(op.cashAccount),
+      expenseAmountText: String(op.expenseAmountEur ?? 500),
+      notes: op.notes ?? '',
+    });
+  };
+
+  const handleFrequencyChange = (freq: OperationFrequency) => {
+    setEditor((prev) => {
+      if (!prev) return null;
+      // Transferencia solo permitida en operación única
+      const nextKind: OperationKind =
+        freq !== 'once' && prev.kind === 'transfer' ? 'buy' : prev.kind;
+      return {
+        ...prev,
+        frequency: freq,
+        kind: nextKind,
+      };
+    });
+  };
+
+  const handleLineUpdate = (lineId: string, patch: Partial<DraftLine>) => {
+    setEditor((prev) => {
+      if (!prev) return null;
+      return {
+        ...prev,
+        lines: prev.lines.map((l) => (l.id === lineId ? { ...l, ...patch } : l)),
+      };
+    });
+  };
+
+  const handleAddLine = () => {
+    setEditor((prev) => {
+      if (!prev) return null;
+      return {
+        ...prev,
+        lines: [...prev.lines, buildDefaultLine('100')],
+      };
+    });
+  };
+
+  const handleRemoveLine = (lineId: string) => {
+    setEditor((prev) => {
+      if (!prev || prev.lines.length <= 1) return prev;
+      return {
+        ...prev,
+        lines: prev.lines.filter((l) => l.id !== lineId),
+      };
+    });
+  };
+
+  const resolveDraftLineToDomain = (draft: DraftLine): OperationAssetLine => {
+    const amountEur = parsePositiveNumber(draft.amountText);
+    if (draft.selectionKey === SALARY_CASH_ID) {
+      return {
+        id: draft.id,
+        assetId: SALARY_CASH_ID,
+        assetName: SALARY_CASH_NAME,
+        category: 'non_remunerated_account',
+        amountEur,
+      };
+    }
+
+    const existing = state.holdings.find((h) => h.id === draft.selectionKey);
+    if (existing) {
+      return {
+        id: draft.id,
+        assetId: existing.id,
+        assetName: existing.name,
+        category: existing.category,
+        ...(existing.catalogProductId
+          ? { catalogProductId: existing.catalogProductId }
+          : {}),
+        amountEur,
+        ...(typeof existing.expectedAnnualReturnPct === 'number'
+          ? { customAnnualReturnPct: existing.expectedAnnualReturnPct }
+          : {}),
+        ...(typeof existing.ter === 'number' ? { ter: existing.ter } : {}),
+      };
+    }
+
+    const customReturn = parseOptionalNumber(draft.customReturnText);
+    const catMeta = CATEGORY_METADATA[draft.customCategory];
+    const cleanName =
+      draft.customName.trim() || `Nuevo ${catMeta.shortLabel}`;
+    return {
+      id: draft.id,
+      assetId: `sim-asset-${draft.customCategory}-${cleanName.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`,
+      assetName: cleanName,
+      category: draft.customCategory,
+      amountEur,
+      ...(customReturn !== undefined ? { customAnnualReturnPct: customReturn } : {}),
+    };
+  };
+
+  const resolveDraftCashAccount = (draft: DraftCashAccount): CashAccountRef => {
+    if (draft.selectionKey === SALARY_CASH_ID) {
+      return {
+        accountId: SALARY_CASH_ID,
+        accountName: SALARY_CASH_NAME,
+        category: 'non_remunerated_account',
+      };
+    }
+
+    const existing = cashHoldings.find((h) => h.id === draft.selectionKey);
+    if (existing) {
+      return {
+        accountId: existing.id,
+        accountName: existing.name,
+        category:
+          existing.category === 'remunerated_account'
+            ? 'remunerated_account'
+            : 'non_remunerated_account',
+        ...(existing.catalogProductId
+          ? { catalogProductId: existing.catalogProductId }
+          : {}),
+        ...(typeof existing.expectedAnnualReturnPct === 'number'
+          ? { customAnnualReturnPct: existing.expectedAnnualReturnPct }
+          : {}),
+      };
+    }
+
+    const isRem = draft.selectionKey === '__new_rem__';
+    const accName =
+      draft.customName.trim() ||
+      (isRem ? 'Cuenta Remunerada Nueva' : 'Cuenta Corriente Nueva');
+    const tae = isRem ? parseOptionalNumber(draft.customReturnText) : undefined;
+
+    return {
+      accountId: `sim-cash-${accName.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`,
+      accountName: accName,
+      category: isRem ? 'remunerated_account' : 'non_remunerated_account',
+      ...(tae !== undefined ? { customAnnualReturnPct: tae } : {}),
+    };
+  };
+
+  const handleSaveEditor = () => {
+    if (!editor) return;
+    setFormError(null);
+
+    const startSpec: OperationDateSpec =
+      editor.startMode === 'exact'
+        ? { mode: 'exact', exactDate: editor.startExactDate }
+        : editor.startMode === 'relative_years'
+          ? {
+              mode: 'relative_years',
+              relativeYears: parsePositiveNumber(editor.startRelativeYears),
+            }
+          : { mode: 'last_operation' };
+
+    const endSpec: OperationDateSpec | undefined =
+      editor.frequency === 'once'
+        ? undefined
+        : editor.endMode === 'exact'
+          ? { mode: 'exact', exactDate: editor.endExactDate }
+          : editor.endMode === 'relative_years'
+            ? {
+                mode: 'relative_years',
+                relativeYears: parsePositiveNumber(editor.endRelativeYears),
+              }
+            : { mode: 'next_operation' };
+
+    const domainLines =
+      editor.kind === 'expense'
+        ? []
+        : editor.lines
+            .map(resolveDraftLineToDomain)
+            .filter((l) => l.amountEur > 0);
+
+    const expenseAmt =
+      editor.kind === 'expense'
+        ? parsePositiveNumber(editor.expenseAmountText)
+        : undefined;
+
+    if (editor.kind === 'expense' && (!expenseAmt || expenseAmt <= 0)) {
+      setFormError('Introduce un importe de gasto mayor que 0 €.');
+      return;
+    }
+
+    if (editor.kind !== 'expense' && domainLines.length === 0) {
+      setFormError('Añade al menos un activo con un importe mayor que 0 €.');
+      return;
+    }
+
+    let sourceAsset: OperationAssetLine | undefined;
+    if (editor.kind === 'transfer') {
+      const totalMoved = domainLines.reduce((s, l) => s + l.amountEur, 0);
+      sourceAsset = resolveDraftLineToDomain({
+        id: 'src',
+        selectionKey: editor.sourceSelectionKey,
+        customName: editor.sourceCustomName,
+        customCategory: editor.sourceCustomCategory,
+        customReturnText: '',
+        amountText: String(totalMoved),
+      });
+    }
+
+    const needsCashAccount =
+      editor.kind === 'sell' ||
+      editor.kind === 'expense' ||
+      (editor.kind === 'buy' && editor.frequency === 'once');
+
+    const defaultTitle = `${KIND_META[editor.kind].label} ${FREQUENCY_LABELS[editor.frequency].toLowerCase()}`;
+    const builtOp: FutureOperation = {
+      id: editor.operationId ?? createId('op'),
+      name: editor.name.trim() || defaultTitle,
+      frequency: editor.frequency,
+      kind: editor.kind,
+      start: startSpec,
+      ...(endSpec ? { end: endSpec } : {}),
+      adjustForInflation: editor.adjustForInflation,
+      lines: domainLines,
+      ...(sourceAsset ? { sourceAsset } : {}),
+      ...(needsCashAccount
+        ? { cashAccount: resolveDraftCashAccount(editor.cashAccount) }
+        : {}),
+      ...(expenseAmt !== undefined ? { expenseAmountEur: expenseAmt } : {}),
+      ...(editor.notes.trim() ? { notes: editor.notes.trim() } : {}),
+    };
+
+    // Validación estricta: compras periódicas simultáneas NO pueden superar el Invertible (Sueldo - Gastos)
+    const candidateOps =
+      editor.mode === 'create'
+        ? [...operations, builtOp]
+        : operations.map((op) => (op.id === builtOp.id ? builtOp : op));
+
+    if (builtOp.kind === 'buy' && builtOp.frequency !== 'once') {
+      const budgetCheck = validatePeriodicBuyBudget(
+        candidateOps,
+        simulationPlan.cashflow,
+        todayKey,
+        effectiveHorizonYears,
+      );
+      if (!budgetCheck.ok) {
+        setFormError(
+          `Las compras periódicas simultáneas (${formatEur(budgetCheck.peakMonthlyBuyEur, false)}/mes) superan tu capacidad invertible de ${formatEur(budgetCheck.monthlyInvertibleEur, false)}/mes en ${formatEur(budgetCheck.excessEur, false)}/mes.`,
+        );
+        return;
+      }
+    }
+
+    if (editor.mode === 'create') {
+      addFutureOperation(builtOp);
+      onNotify?.(`Operación "${builtOp.name}" añadida al plan.`, 'success');
+    } else {
+      updateFutureOperation(builtOp.id, builtOp);
+      onNotify?.(`Operación "${builtOp.name}" actualizada.`, 'success');
+    }
+
+    setEditor(null);
+  };
+
+  const handleDeleteOp = (op: FutureOperation) => {
+    const ok = window.confirm(`¿Eliminar la operación "${op.name}"?`);
+    if (!ok) return;
+    deleteFutureOperation(op.id);
+    if (editor?.operationId === op.id) setEditor(null);
+    if (expandedOpId === op.id) setExpandedOpId(null);
+    onNotify?.(`Operación "${op.name}" eliminada.`, 'info');
+  };
+
+  const editorTotalEur = useMemo(() => {
+    if (!editor) return 0;
+    if (editor.kind === 'expense') {
+      return parsePositiveNumber(editor.expenseAmountText);
+    }
+    return (
+      Math.round(
+        editor.lines.reduce(
+          (sum, l) => sum + parsePositiveNumber(l.amountText),
+          0,
+        ) * 100,
+      ) / 100
+    );
+  }, [editor]);
+
+  const isEditorPeriodicBuy =
+    editor !== null && editor.kind === 'buy' && editor.frequency !== 'once';
+  const editorMonthlyBuyEq =
+    editor?.frequency === 'annual' ? editorTotalEur / 12 : editorTotalEur;
+
+  return (
+    <section
+      id="variable-operations-panel"
+      aria-label="Planificador de operaciones futuras y horizonte"
+      className="space-y-3.5 rounded-2xl border border-slate-200/90 bg-white p-4 shadow-sm dark:border-slate-800/90 dark:bg-slate-900/75"
+    >
+      {/* Cabecera */}
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div className="flex items-start gap-2.5">
+          <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-indigo-500/15 text-indigo-600 dark:text-indigo-300">
+            <CalendarClock className="h-4 w-4" />
+          </div>
+          <div>
+            <div className="flex items-center gap-1.5">
+              <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
+                Operaciones Futuras
+              </h3>
+              <span className="tabular-nums-pro rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-semibold text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+                {operations.length}
+              </span>
+            </div>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400">
+              Línea temporal vertical multi-activo
+            </p>
+          </div>
+        </div>
+
+        <button
+          type="button"
+          onClick={openCreateEditor}
+          className="inline-flex items-center gap-1 rounded-lg bg-indigo-600 px-2.5 py-1.5 text-[11px] font-semibold text-white shadow-sm transition-colors hover:bg-indigo-500"
+        >
+          <Plus className="h-3.5 w-3.5" />
+          <span>Añadir</span>
+        </button>
+      </div>
+
+      {/* Slider de Horizonte Futuro con mínimo dinámico = fin de la última operación */}
+      <div className="space-y-1.5 rounded-xl border border-slate-200/80 bg-slate-50/70 p-2.5 dark:border-slate-800 dark:bg-slate-950/60">
+        <div className="flex items-center justify-between gap-2 text-xs">
+          <span className="inline-flex items-center gap-1.5 font-semibold text-slate-700 dark:text-slate-200">
+            <Clock className="h-3.5 w-3.5 text-indigo-500" />
+            <span>Horizonte futuro</span>
+          </span>
+          <span className="tabular-nums-pro font-bold text-indigo-600 dark:text-indigo-300">
+            {effectiveHorizonYears} años (
+            {Number(todayKey.slice(0, 4)) + effectiveHorizonYears})
+          </span>
+        </div>
+
+        <input
+          type="range"
+          min={minRequiredHorizonYears}
+          max={MAX_HORIZON_YEARS}
+          step={1}
+          value={effectiveHorizonYears}
+          aria-label="Horizonte de proyección en años"
+          onChange={(e) => setSimulationHorizonYears(Number(e.target.value))}
+          className="h-1.5 w-full cursor-pointer appearance-none rounded-lg bg-slate-200 accent-indigo-600 dark:bg-slate-800"
+        />
+
+        <div className="tabular-nums-pro flex items-center justify-between text-[10px] text-slate-400 dark:text-slate-500">
+          <span>
+            Mín. {minRequiredHorizonYears}a
+            {operations.length > 0 ? ' (última op.)' : ''}
+          </span>
+          <span>Máx. {MAX_HORIZON_YEARS}a</span>
+        </div>
+      </div>
+
+      {/* Formulario inline de Alta / Edición de Operación */}
+      {editor && (
+        <div className="space-y-3 rounded-xl border border-indigo-500/40 bg-indigo-500/5 p-3 dark:bg-slate-950/75">
+          <div className="flex items-center justify-between gap-2">
+            <p className="text-xs font-bold text-slate-900 dark:text-white">
+              {editor.mode === 'create'
+                ? 'Nueva operación futura'
+                : 'Editar operación'}
+            </p>
+            <button
+              type="button"
+              onClick={() => {
+                setEditor(null);
+                setFormError(null);
+              }}
+              aria-label="Cerrar editor de operación"
+              className="rounded-md p-1 text-slate-400 hover:bg-slate-200/70 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+
+          {/* 1. Frecuencia: Única / Mensual / Anual */}
+          <div className="space-y-1">
+            <span className="text-[10px] font-semibold tracking-wider text-slate-500 uppercase dark:text-slate-400">
+              Periodicidad
+            </span>
+            <div className="grid grid-cols-3 gap-1">
+              {(['once', 'monthly', 'annual'] as const).map((freq) => (
+                <button
+                  key={freq}
+                  type="button"
+                  onClick={() => handleFrequencyChange(freq)}
+                  className={`rounded-lg border px-2 py-1.5 text-[11px] font-semibold transition-all ${
+                    editor.frequency === freq
+                      ? 'border-indigo-500 bg-indigo-600 text-white shadow-xs'
+                      : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300'
+                  }`}
+                >
+                  {FREQUENCY_LABELS[freq]}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* 2. Tipo de operación (Transferencia solo disponible en Única) */}
+          <div className="space-y-1">
+            <span className="text-[10px] font-semibold tracking-wider text-slate-500 uppercase dark:text-slate-400">
+              Tipo de operación
+            </span>
+            <div
+              className={`grid gap-1 ${
+                editor.frequency === 'once' ? 'grid-cols-4' : 'grid-cols-3'
+              }`}
+            >
+              {(editor.frequency === 'once'
+                ? (['transfer', 'buy', 'sell', 'expense'] as const)
+                : (['buy', 'sell', 'expense'] as const)
+              ).map((kind) => (
+                <button
+                  key={kind}
+                  type="button"
+                  onClick={() =>
+                    setEditor((prev) => (prev ? { ...prev, kind } : null))
+                  }
+                  className={`rounded-lg border px-1.5 py-1.5 text-[11px] font-semibold transition-all ${
+                    editor.kind === kind
+                      ? 'border-indigo-500 bg-indigo-500/15 text-indigo-700 dark:text-indigo-200'
+                      : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300'
+                  }`}
+                >
+                  {KIND_META[kind].label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* 3. Nombre */}
+          <div>
+            <label
+              htmlFor="op-name-input"
+              className="mb-1 block text-[10px] font-semibold text-slate-500 uppercase dark:text-slate-400"
+            >
+              Nombre (opcional)
+            </label>
+            <input
+              id="op-name-input"
+              type="text"
+              maxLength={60}
+              placeholder={
+                editor.kind === 'expense'
+                  ? 'Ej: Compra coche, Hipoteca, Reforma...'
+                  : editor.kind === 'sell'
+                    ? 'Ej: Vivir de rentas, Retirada parcial...'
+                    : 'Ej: Aporte mensual, Rebalanceo...'
+              }
+              value={editor.name}
+              onChange={(e) =>
+                setEditor((prev) =>
+                  prev ? { ...prev, name: e.target.value } : null,
+                )
+              }
+              className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900 placeholder:text-slate-400 focus:border-indigo-500 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-white"
+            />
+          </div>
+
+          {/* 4. Fecha de inicio (o fecha única) y Fecha de fin */}
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+            {/* Inicio / Fecha única */}
+            <div className="space-y-1 rounded-lg border border-slate-200/80 bg-white/80 p-2 dark:border-slate-800 dark:bg-slate-900/70">
+              <span className="text-[10px] font-semibold text-slate-500 uppercase dark:text-slate-400">
+                {editor.frequency === 'once' ? 'Fecha realización' : 'Inicio'}
+              </span>
+              <select
+                value={editor.startMode}
+                aria-label="Modo de fecha de inicio"
+                onChange={(e) =>
+                  setEditor((prev) =>
+                    prev
+                      ? { ...prev, startMode: e.target.value as DateAnchorMode }
+                      : null,
+                  )
+                }
+                className="w-full rounded-md border border-slate-300 bg-white px-2 py-1 text-[11px] font-medium text-slate-900 focus:border-indigo-500 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+              >
+                <option value="last_operation">Última operación</option>
+                <option value="relative_years">Dentro de X años</option>
+                <option value="exact">Fecha exacta</option>
+              </select>
+
+              {editor.startMode === 'relative_years' && (
+                <div className="relative">
+                  <input
+                    type="number"
+                    min={0}
+                    max={MAX_HORIZON_YEARS}
+                    step={0.5}
+                    value={editor.startRelativeYears}
+                    aria-label="Años desde hoy para empezar"
+                    onChange={(e) =>
+                      setEditor((prev) =>
+                        prev ? { ...prev, startRelativeYears: e.target.value } : null,
+                      )
+                    }
+                    className="tabular-nums-pro w-full rounded-md border border-slate-300 bg-white py-1 pr-11 pl-2 text-xs font-semibold text-slate-900 focus:border-indigo-500 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                  />
+                  <span className="pointer-events-none absolute top-1/2 right-2 -translate-y-1/2 text-[10px] text-slate-400">
+                    años
+                  </span>
+                </div>
+              )}
+
+              {editor.startMode === 'exact' && (
+                <input
+                  type="date"
+                  min={todayKey}
+                  value={editor.startExactDate}
+                  aria-label="Fecha exacta de inicio"
+                  onChange={(e) =>
+                    setEditor((prev) =>
+                      prev ? { ...prev, startExactDate: e.target.value } : null,
+                    )
+                  }
+                  className="tabular-nums-pro w-full rounded-md border border-slate-300 bg-white px-2 py-1 text-[11px] font-medium text-slate-900 focus:border-indigo-500 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                />
+              )}
+            </div>
+
+            {/* Fin (solo para Mensual / Anual) */}
+            {editor.frequency !== 'once' && (
+              <div className="space-y-1 rounded-lg border border-slate-200/80 bg-white/80 p-2 dark:border-slate-800 dark:bg-slate-900/70">
+                <span className="text-[10px] font-semibold text-slate-500 uppercase dark:text-slate-400">
+                  Fin
+                </span>
+                <select
+                  value={editor.endMode}
+                  aria-label="Modo de fecha de fin"
+                  onChange={(e) =>
+                    setEditor((prev) =>
+                      prev
+                        ? { ...prev, endMode: e.target.value as DateAnchorMode }
+                        : null,
+                    )
+                  }
+                  className="w-full rounded-md border border-slate-300 bg-white px-2 py-1 text-[11px] font-medium text-slate-900 focus:border-indigo-500 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                >
+                  <option value="next_operation">Próxima operación</option>
+                  <option value="relative_years">Hasta dentro de X años</option>
+                  <option value="exact">Fecha exacta</option>
+                </select>
+
+                {editor.endMode === 'relative_years' && (
+                  <div className="relative">
+                    <input
+                      type="number"
+                      min={0}
+                      max={MAX_HORIZON_YEARS}
+                      step={0.5}
+                      value={editor.endRelativeYears}
+                      aria-label="Años desde hoy para finalizar"
+                      onChange={(e) =>
+                        setEditor((prev) =>
+                          prev
+                            ? { ...prev, endRelativeYears: e.target.value }
+                            : null,
+                        )
+                      }
+                      className="tabular-nums-pro w-full rounded-md border border-slate-300 bg-white py-1 pr-11 pl-2 text-xs font-semibold text-slate-900 focus:border-indigo-500 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                    />
+                    <span className="pointer-events-none absolute top-1/2 right-2 -translate-y-1/2 text-[10px] text-slate-400">
+                      años
+                    </span>
+                  </div>
+                )}
+
+                {editor.endMode === 'exact' && (
+                  <input
+                    type="date"
+                    min={todayKey}
+                    value={editor.endExactDate}
+                    aria-label="Fecha exacta de fin"
+                    onChange={(e) =>
+                      setEditor((prev) =>
+                        prev ? { ...prev, endExactDate: e.target.value } : null,
+                      )
+                    }
+                    className="tabular-nums-pro w-full rounded-md border border-slate-300 bg-white px-2 py-1 text-[11px] font-medium text-slate-900 focus:border-indigo-500 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                  />
+                )}
+              </div>
+            )}
+          </div>
+
+          {/* 5. Origen (solo en Transferencia única) */}
+          {editor.kind === 'transfer' && (
+            <div className="space-y-1.5 rounded-lg border border-cyan-500/30 bg-cyan-500/5 p-2">
+              <span className="text-[10px] font-semibold text-cyan-700 uppercase dark:text-cyan-300">
+                Activo o cuenta de origen
+              </span>
+              <select
+                value={editor.sourceSelectionKey}
+                onChange={(e) =>
+                  setEditor((prev) =>
+                    prev
+                      ? { ...prev, sourceSelectionKey: e.target.value }
+                      : null,
+                  )
+                }
+                className="w-full rounded-md border border-slate-300 bg-white px-2 py-1 text-[11px] text-slate-900 focus:border-indigo-500 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-white"
+              >
+                <option value={SALARY_CASH_ID}>{SALARY_CASH_NAME}</option>
+                {state.holdings.map((h) => (
+                  <option key={h.id} value={h.id}>
+                    {h.name} ({CATEGORY_METADATA[h.category].shortLabel})
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+
+          {/* 6. Cuenta corriente / remunerada (para Venta, Gasto o Compra única) */}
+          {(editor.kind === 'sell' ||
+            editor.kind === 'expense' ||
+            (editor.kind === 'buy' && editor.frequency === 'once')) && (
+            <div className="space-y-1.5 rounded-lg border border-slate-200/80 bg-white/80 p-2 dark:border-slate-800 dark:bg-slate-900/70">
+              <span className="text-[10px] font-semibold text-slate-500 uppercase dark:text-slate-400">
+                {editor.kind === 'sell'
+                  ? 'Cuenta de efectivo destino'
+                  : 'Cuenta de efectivo origen'}
+              </span>
+              <select
+                value={editor.cashAccount.selectionKey}
+                onChange={(e) =>
+                  setEditor((prev) =>
+                    prev
+                      ? {
+                          ...prev,
+                          cashAccount: {
+                            ...prev.cashAccount,
+                            selectionKey: e.target.value,
+                          },
+                        }
+                      : null,
+                  )
+                }
+                className="w-full rounded-md border border-slate-300 bg-white px-2 py-1 text-[11px] text-slate-900 focus:border-indigo-500 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+              >
+                <option value={SALARY_CASH_ID}>{SALARY_CASH_NAME}</option>
+                {cashHoldings.map((h) => (
+                  <option key={h.id} value={h.id}>
+                    {h.name} ({CATEGORY_METADATA[h.category].shortLabel})
+                  </option>
+                ))}
+                <option value="__new_rem__">+ Nueva cuenta remunerada</option>
+                <option value="__new_non_rem__">
+                  + Nueva cuenta corriente (0%)
+                </option>
+              </select>
+
+              {(editor.cashAccount.selectionKey === '__new_rem__' ||
+                editor.cashAccount.selectionKey === '__new_non_rem__') && (
+                <div className="flex items-center gap-1.5">
+                  <input
+                    type="text"
+                    placeholder="Nombre de la nueva cuenta"
+                    value={editor.cashAccount.customName}
+                    onChange={(e) =>
+                      setEditor((prev) =>
+                        prev
+                          ? {
+                              ...prev,
+                              cashAccount: {
+                                ...prev.cashAccount,
+                                customName: e.target.value,
+                              },
+                            }
+                          : null,
+                      )
+                    }
+                    className="min-w-0 flex-1 rounded-md border border-slate-300 bg-white px-2 py-1 text-[11px] text-slate-900 focus:border-indigo-500 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                  />
+                  {editor.cashAccount.selectionKey === '__new_rem__' && (
+                    <div className="relative w-16 shrink-0">
+                      <input
+                        type="number"
+                        min={0}
+                        max={20}
+                        step={0.1}
+                        value={editor.cashAccount.customReturnText}
+                        aria-label="TAE anual de la cuenta nueva"
+                        onChange={(e) =>
+                          setEditor((prev) =>
+                            prev
+                              ? {
+                                  ...prev,
+                                  cashAccount: {
+                                    ...prev.cashAccount,
+                                    customReturnText: e.target.value,
+                                  },
+                                }
+                              : null,
+                          )
+                        }
+                        className="tabular-nums-pro w-full rounded-md border border-slate-300 bg-white py-1 pr-4 pl-1.5 text-right text-[11px] font-semibold text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                      />
+                      <span className="pointer-events-none absolute top-1/2 right-1.5 -translate-y-1/2 text-[10px] text-slate-400">
+                        %
+                      </span>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* 7. Importe de Gasto O Líneas Multi-Activo */}
+          {editor.kind === 'expense' ? (
+            <div className="space-y-1">
+              <label
+                htmlFor="op-expense-amount"
+                className="block text-[10px] font-semibold text-slate-500 uppercase dark:text-slate-400"
+              >
+                Importe del gasto (
+                {editor.frequency === 'monthly'
+                  ? '€/mes'
+                  : editor.frequency === 'annual'
+                    ? '€/año'
+                    : '€ único'}
+                )
+              </label>
+              <div className="relative">
+                <input
+                  id="op-expense-amount"
+                  type="text"
+                  inputMode="decimal"
+                  value={editor.expenseAmountText}
+                  onChange={(e) =>
+                    setEditor((prev) =>
+                      prev
+                        ? { ...prev, expenseAmountText: e.target.value }
+                        : null,
+                    )
+                  }
+                  className="tabular-nums-pro w-full rounded-lg border border-slate-300 bg-white py-1.5 pr-7 pl-2.5 text-xs font-bold text-slate-900 focus:border-indigo-500 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-white"
+                />
+                <span className="pointer-events-none absolute top-1/2 right-2.5 -translate-y-1/2 text-xs text-slate-400">
+                  €
+                </span>
+              </div>
+            </div>
+          ) : (
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[10px] font-semibold text-slate-500 uppercase dark:text-slate-400">
+                  {editor.kind === 'sell'
+                    ? 'Activos a vender (multi-activo)'
+                    : editor.kind === 'transfer'
+                      ? 'Destinos de la transferencia'
+                      : 'Activos a comprar (multi-activo)'}
+                </span>
+                <span className="tabular-nums-pro text-[11px] font-bold text-indigo-600 dark:text-indigo-300">
+                  Total: {formatEur(editorTotalEur, privacyMode)}
+                  {editor.frequency === 'monthly'
+                    ? '/mes'
+                    : editor.frequency === 'annual'
+                      ? '/año'
+                      : ''}
+                </span>
+              </div>
+
+              <div className="space-y-1.5">
+                {editor.lines.map((line) => (
+                  <div
+                    key={line.id}
+                    className="space-y-1.5 rounded-lg border border-slate-200/90 bg-white p-2 dark:border-slate-800 dark:bg-slate-900"
+                  >
+                    <div className="flex items-center gap-1.5">
+                      <select
+                        value={line.selectionKey}
+                        aria-label="Seleccionar activo"
+                        onChange={(e) =>
+                          handleLineUpdate(line.id, {
+                            selectionKey: e.target.value,
+                          })
+                        }
+                        className="min-w-0 flex-1 rounded-md border border-slate-300 bg-white px-2 py-1 text-[11px] text-slate-900 focus:border-indigo-500 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                      >
+                        {state.holdings.map((h) => (
+                          <option key={h.id} value={h.id}>
+                            {h.name} ({CATEGORY_METADATA[h.category].shortLabel})
+                          </option>
+                        ))}
+                        {editor.kind === 'transfer' && (
+                          <option value={SALARY_CASH_ID}>
+                            {SALARY_CASH_NAME}
+                          </option>
+                        )}
+                        <option value="__new_asset__">
+                          + Nuevo activo / categoría...
+                        </option>
+                      </select>
+
+                      <div className="relative w-22 shrink-0">
+                        <input
+                          type="text"
+                          inputMode="decimal"
+                          value={line.amountText}
+                          aria-label="Importe en euros"
+                          onChange={(e) =>
+                            handleLineUpdate(line.id, {
+                              amountText: e.target.value,
+                            })
+                          }
+                          className="tabular-nums-pro w-full rounded-md border border-slate-300 bg-white py-1 pr-5 pl-2 text-right text-[11px] font-semibold text-slate-900 focus:border-indigo-500 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                        />
+                        <span className="pointer-events-none absolute top-1/2 right-1.5 -translate-y-1/2 text-[10px] text-slate-400">
+                          €
+                        </span>
+                      </div>
+
+                      {editor.lines.length > 1 && (
+                        <button
+                          type="button"
+                          onClick={() => handleRemoveLine(line.id)}
+                          aria-label="Eliminar activo de esta operación"
+                          className="rounded-md p-1 text-slate-400 hover:bg-rose-500/15 hover:text-rose-500"
+                        >
+                          <Trash2 className="h-3 w-3" />
+                        </button>
+                      )}
+                    </div>
+
+                    {line.selectionKey === '__new_asset__' && (
+                      <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-3">
+                        <input
+                          type="text"
+                          placeholder="Nombre (ej. MSCI World)"
+                          value={line.customName}
+                          onChange={(e) =>
+                            handleLineUpdate(line.id, {
+                              customName: e.target.value,
+                            })
+                          }
+                          className="rounded-md border border-slate-300 bg-white px-2 py-1 text-[11px] text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                        />
+                        <select
+                          value={line.customCategory}
+                          onChange={(e) =>
+                            handleLineUpdate(line.id, {
+                              customCategory: e.target.value as AssetCategoryId,
+                            })
+                          }
+                          className="rounded-md border border-slate-300 bg-white px-2 py-1 text-[11px] text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                        >
+                          {ASSET_CATEGORIES.map((cat) => (
+                            <option key={cat} value={cat}>
+                              {CATEGORY_METADATA[cat].shortLabel}
+                            </option>
+                          ))}
+                        </select>
+                        <div className="relative">
+                          <input
+                            type="text"
+                            inputMode="decimal"
+                            placeholder="Rent. % (auto)"
+                            value={line.customReturnText}
+                            onChange={(e) =>
+                              handleLineUpdate(line.id, {
+                                customReturnText: e.target.value,
+                              })
+                            }
+                            className="tabular-nums-pro w-full rounded-md border border-slate-300 bg-white py-1 pr-5 pl-2 text-right text-[11px] text-slate-900 placeholder:text-slate-400 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                          />
+                          <span className="pointer-events-none absolute top-1/2 right-1.5 -translate-y-1/2 text-[10px] text-slate-400">
+                            %
+                          </span>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+
+              <button
+                type="button"
+                onClick={handleAddLine}
+                className="inline-flex items-center gap-1 text-[11px] font-semibold text-indigo-600 hover:text-indigo-500 dark:text-indigo-300"
+              >
+                <Plus className="h-3 w-3" />
+                <span>Añadir otro activo a esta operación</span>
+              </button>
+
+              {isEditorPeriodicBuy && (
+                <p
+                  className={`tabular-nums-pro text-[10px] ${
+                    editorMonthlyBuyEq > cashflowTotals.monthlyInvertibleEur + 0.01
+                      ? 'font-semibold text-rose-600 dark:text-rose-400'
+                      : 'text-slate-500 dark:text-slate-400'
+                  }`}
+                >
+                  Tope invertible actual:{' '}
+                  {formatEur(cashflowTotals.monthlyInvertibleEur, privacyMode)}
+                  /mes · Esta operación:{' '}
+                  {formatEur(editorMonthlyBuyEq, privacyMode)}/mes
+                </p>
+              )}
+            </div>
+          )}
+
+          {/* 8. Ajuste por inflación de la operación */}
+          <label className="flex cursor-pointer items-center gap-2 rounded-lg border border-slate-200/80 bg-white/80 px-2.5 py-1.5 text-[11px] font-medium text-slate-700 select-none dark:border-slate-800 dark:bg-slate-900/70 dark:text-slate-200">
+            <input
+              type="checkbox"
+              checked={editor.adjustForInflation}
+              onChange={(e) =>
+                setEditor((prev) =>
+                  prev
+                    ? { ...prev, adjustForInflation: e.target.checked }
+                    : null,
+                )
+              }
+              className="h-3.5 w-3.5 rounded accent-indigo-600"
+            />
+            <Flame className="h-3.5 w-3.5 shrink-0 text-amber-500" />
+            <span>Ajustar importe con la inflación cada año</span>
+          </label>
+
+          {formError && (
+            <div className="flex items-start gap-1.5 rounded-lg border border-rose-500/40 bg-rose-500/10 px-2.5 py-2 text-[11px] text-rose-700 dark:text-rose-300">
+              <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+              <span>{formError}</span>
+            </div>
+          )}
+
+          <div className="flex items-center justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setEditor(null);
+                setFormError(null);
+              }}
+              className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300"
+            >
+              Cancelar
+            </button>
+            <button
+              type="button"
+              onClick={handleSaveEditor}
+              className="inline-flex items-center gap-1 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-500"
+            >
+              <Check className="h-3.5 w-3.5" />
+              <span>Guardar</span>
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* LÍNEA TEMPORAL VERTICAL (GANTT PROPORCIONAL CON CARRILES SIMULTÁNEOS) */}
+      {ganttItems.length === 0 ? (
+        <div className="rounded-xl border border-dashed border-slate-300 bg-slate-50/60 p-4 text-center text-xs text-slate-500 dark:border-slate-800 dark:bg-slate-950/40 dark:text-slate-400">
+          Aún no has planificado operaciones futuras. Añade aportes mensuales,
+          gastos puntuales o retiradas de jubilación para ver su impacto en la
+          gráfica.
+        </div>
+      ) : (
+        <div className="space-y-3">
+          {/* Lienzo vertical estilo Gantt */}
+          <div className="rounded-xl border border-slate-200/80 bg-slate-50/60 p-2.5 dark:border-slate-800 dark:bg-slate-950/50">
+            <div
+              style={{ height: timelineHeightPx }}
+              className="relative flex gap-2"
+            >
+              {/* Eje vertical de años */}
+              <div className="relative w-10 shrink-0 border-r border-slate-200/90 pr-1.5 dark:border-slate-800">
+                {axisMarks.map((mark) => (
+                  <div
+                    key={mark.label}
+                    style={{
+                      top: `${mark.pct}%`,
+                      transform:
+                        mark.pct === 0
+                          ? 'translateY(0)'
+                          : mark.pct === 100
+                            ? 'translateY(-100%)'
+                            : 'translateY(-50%)',
+                    }}
+                    className="tabular-nums-pro absolute right-1.5 text-[9px] font-semibold text-slate-400 dark:text-slate-500"
+                  >
+                    {mark.label}
+                  </div>
+                ))}
+              </div>
+
+              {/* Zona de carriles paralelos */}
+              <div className="relative flex-1 overflow-hidden">
+                {/* Guías horizontales suaves */}
+                {axisMarks.map((mark) => (
+                  <div
+                    key={`grid-${mark.label}`}
+                    style={{ top: `${mark.pct}%` }}
+                    className="pointer-events-none absolute right-0 left-0 border-t border-dashed border-slate-200/80 dark:border-slate-800/80"
+                  />
+                ))}
+
+                {ganttItems.map((item) => {
+                  const op = item.operation;
+                  const meta = KIND_META[op.kind];
+                  const isOnce = op.frequency === 'once';
+                  const saleMetric = saleMetricsByOpId[op.id];
+                  const opTotalEur = getOperationTotalAmountEur(op);
+                  const isExpanded = expandedOpId === op.id;
+
+                  const widthPct = 100 / item.totalLanesInCluster;
+                  const leftPct = item.lane * widthPct;
+                  const proportionalPx = isOnce
+                    ? 34
+                    : Math.max(
+                        48,
+                        Math.round((item.heightPct / 100) * timelineHeightPx),
+                      );
+                  const topPx = Math.min(
+                    Math.max(0, timelineHeightPx - proportionalPx),
+                    Math.round((item.topPct / 100) * timelineHeightPx),
+                  );
+
+                  const saleCustomStyle =
+                    op.kind === 'sell' && saleMetric
+                      ? {
+                          borderColor: rgbToRgba(
+                            saleMetric.rateStyle.rgbColor,
+                            0.55,
+                          ),
+                          backgroundColor: rgbToRgba(
+                            saleMetric.rateStyle.rgbColor,
+                            0.12,
+                          ),
+                        }
+                      : undefined;
+
+                  return (
+                    <button
+                      key={op.id}
+                      type="button"
+                      onClick={() =>
+                        setExpandedOpId((prev) =>
+                          prev === op.id ? null : op.id,
+                        )
+                      }
+                      style={{
+                        top: `${topPx}px`,
+                        height: isOnce ? 'auto' : `${proportionalPx}px`,
+                        left: `calc(${leftPct}% + 2px)`,
+                        width: `calc(${widthPct}% - 4px)`,
+                        ...saleCustomStyle,
+                      }}
+                      title={`${op.name} (${formatDateShort(item.resolved.startDate)}${
+                        isOnce
+                          ? ''
+                          : ` → ${formatDateShort(item.resolved.endDate)}`
+                      })`}
+                      className={`group absolute flex flex-col justify-between overflow-hidden rounded-xl border px-2 py-1 text-left transition-all ${
+                        saleCustomStyle ? '' : meta.cardBgClass
+                      } ${
+                        isExpanded
+                          ? 'z-10 ring-2 ring-indigo-500/70'
+                          : 'z-0'
+                      }`}
+                    >
+                      <div className="flex items-start justify-between gap-1">
+                        <div className="flex min-w-0 items-center gap-1">
+                          {op.kind === 'buy' && (
+                            <TrendingUp className="h-3 w-3 shrink-0 text-emerald-500" />
+                          )}
+                          {op.kind === 'sell' && (
+                            <TrendingDown
+                              className="h-3 w-3 shrink-0"
+                              style={{
+                                color:
+                                  saleMetric?.rateStyle.rgbColor ?? '#f59e0b',
+                              }}
+                            />
+                          )}
+                          {op.kind === 'transfer' && (
+                            <ArrowLeftRight className="h-3 w-3 shrink-0 text-cyan-500" />
+                          )}
+                          {op.kind === 'expense' && (
+                            <ShoppingBag className="h-3 w-3 shrink-0 text-rose-500" />
+                          )}
+                          <span className="truncate text-[10px] font-bold text-slate-900 dark:text-white">
+                            {op.name}
+                          </span>
+                        </div>
+
+                        {op.kind === 'sell' && saleMetric && (
+                          <span
+                            style={{
+                              color: saleMetric.rateStyle.rgbColor,
+                              borderColor: rgbToRgba(
+                                saleMetric.rateStyle.rgbColor,
+                                0.5,
+                              ),
+                              backgroundColor: rgbToRgba(
+                                saleMetric.rateStyle.rgbColor,
+                                0.16,
+                              ),
+                            }}
+                            className="tabular-nums-pro shrink-0 rounded-full border px-1.5 py-0 text-[9px] font-extrabold"
+                          >
+                            {formatPercent(saleMetric.annualPortfolioPct, 1)}/a
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="flex flex-wrap items-center justify-between gap-1 text-[9px] text-slate-600 dark:text-slate-300">
+                        <span className="tabular-nums-pro font-semibold">
+                          {formatCompactEur(opTotalEur, privacyMode)}
+                          {op.frequency === 'monthly'
+                            ? '/m'
+                            : op.frequency === 'annual'
+                              ? '/a'
+                              : ''}
+                        </span>
+                        <span className="tabular-nums-pro text-slate-500 dark:text-slate-400">
+                          {isOnce
+                            ? item.resolved.startDate.slice(0, 4)
+                            : `${item.resolved.startDate.slice(0, 4)}–${item.resolved.endDate.slice(0, 4)}`}
+                        </span>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+
+          {/* Desglose compacto con acciones (editar/borrar) y métricas detalladas de Venta */}
+          <div className="divide-y divide-slate-100 rounded-xl border border-slate-200/80 dark:divide-slate-800/70 dark:border-slate-800">
+            {ganttItems.map((item) => {
+              const op = item.operation;
+              const meta = KIND_META[op.kind];
+              const saleMetric = saleMetricsByOpId[op.id];
+              const opTotalEur = getOperationTotalAmountEur(op);
+              const isHighlighted = expandedOpId === op.id;
+
+              return (
+                <div
+                  key={`row-${op.id}`}
+                  className={`space-y-1.5 px-3 py-2.5 text-xs transition-colors ${
+                    isHighlighted
+                      ? 'bg-indigo-500/8'
+                      : 'hover:bg-slate-50/80 dark:hover:bg-slate-800/35'
+                  }`}
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span
+                          className="h-2 w-2 shrink-0 rounded-full"
+                          style={{
+                            backgroundColor:
+                              op.kind === 'sell' && saleMetric
+                                ? saleMetric.rateStyle.rgbColor
+                                : meta.dotColor,
+                          }}
+                        />
+                        <span className="truncate font-semibold text-slate-900 dark:text-white">
+                          {op.name}
+                        </span>
+                        <span className="rounded bg-slate-100 px-1.5 py-0 text-[9px] font-semibold text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+                          {FREQUENCY_LABELS[op.frequency]}
+                        </span>
+                        {op.adjustForInflation && (
+                          <span
+                            title="Ajustado con inflación anual"
+                            className="rounded bg-amber-500/15 px-1 py-0 text-[9px] font-semibold text-amber-700 dark:text-amber-300"
+                          >
+                            +IPC
+                          </span>
+                        )}
+                      </div>
+
+                      <p className="tabular-nums-pro mt-0.5 text-[10px] text-slate-500 dark:text-slate-400">
+                        {op.frequency === 'once'
+                          ? formatDateShort(item.resolved.startDate)
+                          : `${formatDateShort(item.resolved.startDate)} → ${formatDateShort(item.resolved.endDate)} (${item.resolved.durationYears.toLocaleString('es-ES')}a)`}{' '}
+                        ·{' '}
+                        <strong className="text-slate-800 dark:text-slate-200">
+                          {formatEur(opTotalEur, privacyMode)}
+                          {op.frequency === 'monthly'
+                            ? '/mes'
+                            : op.frequency === 'annual'
+                              ? '/año'
+                              : ''}
+                        </strong>
+                      </p>
+                    </div>
+
+                    <div className="flex shrink-0 items-center gap-0.5">
+                      <button
+                        type="button"
+                        onClick={() => openEditEditor(op)}
+                        title="Editar operación"
+                        aria-label={`Editar ${op.name}`}
+                        className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-200/70 hover:text-indigo-600 dark:hover:bg-slate-800 dark:hover:text-indigo-300"
+                      >
+                        <Pencil className="h-3.5 w-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteOp(op)}
+                        title="Eliminar operación"
+                        aria-label={`Eliminar ${op.name}`}
+                        className="rounded-lg p-1.5 text-slate-400 hover:bg-rose-500/15 hover:text-rose-500"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Métricas de Venta con degradado RGB continuo (<3% verde -> 4% ámbar -> >5% rojo) */}
+                  {op.kind === 'sell' && saleMetric && (
+                    <div
+                      style={{
+                        borderColor: rgbToRgba(
+                          saleMetric.rateStyle.rgbColor,
+                          0.4,
+                        ),
+                        backgroundColor: rgbToRgba(
+                          saleMetric.rateStyle.rgbColor,
+                          0.09,
+                        ),
+                      }}
+                      className="space-y-1 rounded-lg border px-2.5 py-1.5"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-1 text-[10px]">
+                        <span
+                          style={{ color: saleMetric.rateStyle.rgbColor }}
+                          className="tabular-nums-pro font-extrabold"
+                        >
+                          Retirada: {formatPercent(saleMetric.annualPortfolioPct, 2)}
+                          /año del patrimonio · {saleMetric.rateStyle.label}
+                        </span>
+                        <span className="tabular-nums-pro text-slate-600 dark:text-slate-300">
+                          {formatEur(saleMetric.monthlyAmountEur, privacyMode)}
+                          /mes ·{' '}
+                          {formatEur(saleMetric.annualAmountEur, privacyMode)}
+                          /año
+                        </span>
+                      </div>
+
+                      <div className="flex flex-wrap gap-x-3 gap-y-0.5 text-[10px] text-slate-600 dark:text-slate-300">
+                        {saleMetric.assetBreakdown.map((ab) => (
+                          <span
+                            key={ab.assetId}
+                            className="tabular-nums-pro inline-flex items-center gap-1"
+                          >
+                            <span className="font-medium">{ab.assetName}:</span>
+                            <span>
+                              {op.frequency === 'once'
+                                ? ab.singleShotAssetPct !== null
+                                  ? `${formatPercent(ab.singleShotAssetPct, 1)} del activo`
+                                  : 'sin saldo'
+                                : ab.annualAssetPct !== null
+                                  ? `${formatPercent(ab.annualAssetPct, 1)}/año del activo`
+                                  : 'sin saldo'}
+                            </span>
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Resumen multi-activo para Compra o Transferencia */}
+                  {(op.kind === 'buy' || op.kind === 'transfer') &&
+                    op.lines.length > 0 && (
+                      <div className="flex flex-wrap gap-1">
+                        {op.lines.map((l) => (
+                          <span
+                            key={l.id}
+                            className="tabular-nums-pro rounded-md border border-slate-200/80 bg-slate-50 px-1.5 py-0.5 text-[10px] text-slate-600 dark:border-slate-800 dark:bg-slate-950/60 dark:text-slate-300"
+                          >
+                            {l.assetName}: {formatEur(l.amountEur, privacyMode)}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+    </section>
+  );
+}

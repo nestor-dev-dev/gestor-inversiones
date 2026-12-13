@@ -11,7 +11,10 @@ import {
   createDemoPortfolioState,
   createEmptyPortfolioState,
 } from '../data/seedPortfolio';
-import type { PortfolioHolding } from '../domain/models/asset';
+import {
+  CATEGORY_METADATA,
+  type PortfolioHolding,
+} from '../domain/models/asset';
 import type {
   CheckpointHoldingSnapshot,
   CheckpointMutationResult,
@@ -30,6 +33,17 @@ import type {
   UiPreferences,
 } from '../domain/models/portfolio';
 import {
+  DEFAULT_SIMULATION_PLAN,
+  MAX_HORIZON_YEARS,
+  MIN_HORIZON_YEARS,
+  SALARY_CASH_ID,
+  SALARY_CASH_NAME,
+  type CashflowConfig,
+  type FutureOperation,
+  type OperationAssetLine,
+  type SimulationPlan,
+} from '../domain/models/simulation';
+import {
   addManualCheckpoint as addManualCheckpointDomain,
   deleteCheckpoint as deleteCheckpointDomain,
   getLocalTodayDateKey,
@@ -42,6 +56,7 @@ import {
   calculateEmergencyFundStatus,
 } from '../domain/services/platformAnalyzer';
 import { calculatePortfolioSummary } from '../domain/services/portfolioCalculator';
+import { computeMinRequiredHorizonYears } from '../domain/services/simulationEngine';
 import {
   parsePortfolioFromJson,
   serializeHoldingsToCsv,
@@ -62,6 +77,7 @@ import {
 export interface PortfolioContextValue {
   readonly state: PortfolioState;
   readonly checkpoints: readonly PortfolioCheckpoint[];
+  readonly simulationPlan: SimulationPlan;
   readonly summary: PortfolioSummary;
   readonly platformExposures: readonly PlatformExposure[];
   readonly emergencyFundStatus: EmergencyFundStatus;
@@ -92,6 +108,15 @@ export interface PortfolioContextValue {
       readonly note?: string;
     },
   ) => CheckpointMutationResult;
+  readonly setSimulationPlan: (plan: SimulationPlan) => void;
+  readonly setCashflowConfig: (cashflow: CashflowConfig) => void;
+  readonly setSimulationHorizonYears: (years: number) => void;
+  readonly addFutureOperation: (operation: FutureOperation) => void;
+  readonly updateFutureOperation: (
+    operationId: string,
+    operation: FutureOperation,
+  ) => void;
+  readonly deleteFutureOperation: (operationId: string) => void;
   readonly setRebalanceConfig: (config: RebalanceConfig) => void;
   readonly setEmergencyFundConfig: (config: EmergencyFundConfig) => void;
   readonly setPlatformLimitsConfig: (config: PlatformLimitsConfig) => void;
@@ -153,8 +178,7 @@ function buildDemoCheckpoints(
   for (const stage of stages) {
     const activeCount = Math.max(1, Math.ceil(holdings.length * stage.coverage));
     const subset = holdings.slice(0, activeCount).map((h, idx) => {
-      // Pequeña variación determinista por activo para que las curvas no sean copias paralelas
-      const wave = stage.daysAgo === 0 ? 1 : 1 + (((idx % 3) - 1) * 0.04);
+      const wave = stage.daysAgo === 0 ? 1 : 1 + ((idx % 3) - 1) * 0.04;
       const amount = Math.max(
         0,
         Math.round(h.amountEur * stage.factor * wave * 100) / 100,
@@ -168,6 +192,168 @@ function buildDemoCheckpoints(
     });
   }
   return list;
+}
+
+function toOpLine(
+  id: string,
+  h: PortfolioHolding,
+  amountEur: number,
+): OperationAssetLine {
+  return {
+    id,
+    assetId: h.id,
+    assetName: h.name,
+    category: h.category,
+    ...(h.catalogProductId ? { catalogProductId: h.catalogProductId } : {}),
+    amountEur,
+    ...(typeof h.expectedAnnualReturnPct === 'number'
+      ? { customAnnualReturnPct: h.expectedAnnualReturnPct }
+      : {}),
+    ...(typeof h.ter === 'number' ? { ter: h.ter } : {}),
+  };
+}
+
+/**
+ * Genera un plan de simulación completo para la demo:
+ * - Sueldo 2.400 €/mes, Gastos básicos 950 € + Otros gastos 350 € (Invertible: 1.100 €/mes)
+ * - 4 operaciones que muestran multi-activo, solape simultáneo en Gantt, encadenado +10a y degradado en ventas.
+ */
+function buildDemoSimulationPlan(
+  holdings: readonly PortfolioHolding[],
+): SimulationPlan {
+  const investments = holdings.filter(
+    (h) => CATEGORY_METADATA[h.category].group === 'investment',
+  );
+  const remCash = holdings.find((h) => h.category === 'remunerated_account');
+
+  const top1 = investments[0];
+  const top2 = investments[1] ?? top1;
+  const top3 = investments[2] ?? top2;
+
+  const operations: FutureOperation[] = [];
+
+  if (top1) {
+    // 1. Aportación mensual multi-activo (años 0 -> 10): 600 €/mes (deja 500 €/mes en Efectivo)
+    const phase1Lines: OperationAssetLine[] = [
+      toOpLine('demo-l-1a', top1, 350),
+      ...(top2 && top2.id !== top1.id ? [toOpLine('demo-l-1b', top2, 150)] : []),
+      ...(top3 && top3.id !== top1.id && top3.id !== top2?.id
+        ? [toOpLine('demo-l-1c', top3, 100)]
+        : []),
+    ];
+
+    operations.push({
+      id: 'demo-op-buy-1',
+      name: 'Aportación mensual · Fase 1',
+      frequency: 'monthly',
+      kind: 'buy',
+      start: { mode: 'relative_years', relativeYears: 0 },
+      end: { mode: 'relative_years', relativeYears: 10 },
+      adjustForInflation: true,
+      lines: phase1Lines,
+      notes: 'Compra periódica multi-activo reservando colchón en efectivo',
+    });
+
+    // 2. Gasto puntual simultáneo (año 5) -> demuestra carriles paralelos en el Gantt
+    operations.push({
+      id: 'demo-op-car',
+      name: 'Compra coche (Gasto único)',
+      frequency: 'once',
+      kind: 'expense',
+      start: { mode: 'relative_years', relativeYears: 5 },
+      adjustForInflation: true,
+      lines: [],
+      expenseAmountEur: 12000,
+      cashAccount: {
+        accountId: SALARY_CASH_ID,
+        accountName: SALARY_CASH_NAME,
+        category: 'non_remunerated_account',
+      },
+      notes: 'Financiado con el efectivo acumulado del sueldo',
+    });
+
+    // 3. Fase intensiva (años 10 -> Próxima operación, que se cierra automáticamente en el año 20)
+    const phase2Lines: OperationAssetLine[] = [
+      toOpLine('demo-l-3a', top1, 550),
+      ...(top2 && top2.id !== top1.id ? [toOpLine('demo-l-3b', top2, 250)] : []),
+      ...(top3 && top3.id !== top1.id && top3.id !== top2?.id
+        ? [toOpLine('demo-l-3c', top3, 150)]
+        : []),
+    ];
+
+    operations.push({
+      id: 'demo-op-buy-2',
+      name: 'Aportación intensiva · Fase 2',
+      frequency: 'monthly',
+      kind: 'buy',
+      start: { mode: 'relative_years', relativeYears: 10 },
+      end: { mode: 'next_operation' },
+      adjustForInflation: true,
+      lines: phase2Lines,
+      notes: 'Escala la aportación hasta empezar a retirar en jubilación',
+    });
+
+    // 4. Retirada mensual (encadenada a la anterior -> arranca en +10a = año 20, hasta año 50)
+    const sellLines: OperationAssetLine[] = [
+      toOpLine('demo-l-4a', top1, 900),
+      ...(top2 && top2.id !== top1.id ? [toOpLine('demo-l-4b', top2, 500)] : []),
+    ];
+
+    operations.push({
+      id: 'demo-op-retire',
+      name: 'Vivir de rentas (Retirada)',
+      frequency: 'monthly',
+      kind: 'sell',
+      start: { mode: 'last_operation' },
+      end: { mode: 'relative_years', relativeYears: 50 },
+      adjustForInflation: true,
+      lines: sellLines,
+      cashAccount: remCash
+        ? {
+            accountId: remCash.id,
+            accountName: remCash.name,
+            category: 'remunerated_account',
+            ...(typeof remCash.expectedAnnualReturnPct === 'number'
+              ? { customAnnualReturnPct: remCash.expectedAnnualReturnPct }
+              : {}),
+          }
+        : {
+            accountId: SALARY_CASH_ID,
+            accountName: SALARY_CASH_NAME,
+            category: 'non_remunerated_account',
+          },
+      notes: 'Traspaso mensual desde inversiones hacia liquidez',
+    });
+  }
+
+  return {
+    horizonYears: 50,
+    cashflow: {
+      monthlySalaryEur: 2400,
+      periodView: 'monthly',
+      expenses: [
+        { id: 'exp-basic', name: 'Gastos básicos', monthlyAmountEur: 950 },
+        { id: 'exp-other', name: 'Otros gastos', monthlyAmountEur: 350 },
+      ],
+      salaryTracksInflation: true,
+      expensesTrackInflation: true,
+      salaryRouting: remCash
+        ? [
+            {
+              id: 'demo-route-rem',
+              targetAccountId: remCash.id,
+              targetAccountName: remCash.name,
+              targetCategory: 'remunerated_account',
+              percentOfSalary: 5,
+              ...(typeof remCash.expectedAnnualReturnPct === 'number'
+                ? { customAnnualReturnPct: remCash.expectedAnnualReturnPct }
+                : {}),
+            },
+          ]
+        : [],
+    },
+    operations,
+  };
 }
 
 export function PortfolioProvider({
@@ -195,6 +381,11 @@ export function PortfolioProvider({
   const checkpoints = useMemo<readonly PortfolioCheckpoint[]>(
     () => state.checkpoints ?? [],
     [state.checkpoints],
+  );
+
+  const simulationPlan = useMemo<SimulationPlan>(
+    () => state.simulationPlan ?? DEFAULT_SIMULATION_PLAN,
+    [state.simulationPlan],
   );
 
   const summary = useMemo(
@@ -296,6 +487,94 @@ export function PortfolioProvider({
     [checkpoints],
   );
 
+  const setSimulationPlan = useCallback((plan: SimulationPlan) => {
+    const minReq = computeMinRequiredHorizonYears(plan.operations);
+    const clampedHorizon = Math.max(
+      minReq,
+      Math.min(MAX_HORIZON_YEARS, Math.round(plan.horizonYears)),
+    );
+    dispatch({
+      type: 'SET_SIMULATION_PLAN',
+      payload: { ...plan, horizonYears: clampedHorizon },
+    });
+  }, []);
+
+  const setCashflowConfig = useCallback(
+    (cashflow: CashflowConfig) => {
+      dispatch({
+        type: 'SET_SIMULATION_PLAN',
+        payload: { ...simulationPlan, cashflow },
+      });
+    },
+    [simulationPlan],
+  );
+
+  const setSimulationHorizonYears = useCallback(
+    (years: number) => {
+      const minReq = computeMinRequiredHorizonYears(simulationPlan.operations);
+      const clamped = Math.max(
+        MIN_HORIZON_YEARS,
+        minReq,
+        Math.min(MAX_HORIZON_YEARS, Math.round(years)),
+      );
+      dispatch({
+        type: 'SET_SIMULATION_PLAN',
+        payload: { ...simulationPlan, horizonYears: clamped },
+      });
+    },
+    [simulationPlan],
+  );
+
+  const addFutureOperation = useCallback(
+    (operation: FutureOperation) => {
+      const nextOps = [...simulationPlan.operations, operation];
+      const minReq = computeMinRequiredHorizonYears(nextOps);
+      dispatch({
+        type: 'SET_SIMULATION_PLAN',
+        payload: {
+          ...simulationPlan,
+          operations: nextOps,
+          horizonYears: Math.max(simulationPlan.horizonYears, minReq),
+        },
+      });
+    },
+    [simulationPlan],
+  );
+
+  const updateFutureOperation = useCallback(
+    (operationId: string, operation: FutureOperation) => {
+      const nextOps = simulationPlan.operations.map((op) =>
+        op.id === operationId ? operation : op,
+      );
+      const minReq = computeMinRequiredHorizonYears(nextOps);
+      dispatch({
+        type: 'SET_SIMULATION_PLAN',
+        payload: {
+          ...simulationPlan,
+          operations: nextOps,
+          horizonYears: Math.max(simulationPlan.horizonYears, minReq),
+        },
+      });
+    },
+    [simulationPlan],
+  );
+
+  const deleteFutureOperation = useCallback(
+    (operationId: string) => {
+      const nextOps = simulationPlan.operations.filter(
+        (op) => op.id !== operationId,
+      );
+      dispatch({
+        type: 'SET_SIMULATION_PLAN',
+        payload: {
+          ...simulationPlan,
+          operations: nextOps,
+        },
+      });
+    },
+    [simulationPlan],
+  );
+
   const setRebalanceConfig = useCallback((config: RebalanceConfig) => {
     dispatch({ type: 'SET_REBALANCE_CONFIG', payload: config });
   }, []);
@@ -363,6 +642,7 @@ export function PortfolioProvider({
       payload: {
         ...demo,
         checkpoints: buildDemoCheckpoints(demo.holdings),
+        simulationPlan: buildDemoSimulationPlan(demo.holdings),
         uiPreferences: state.uiPreferences,
       },
     });
@@ -375,6 +655,7 @@ export function PortfolioProvider({
       payload: {
         ...empty,
         checkpoints: [],
+        simulationPlan: DEFAULT_SIMULATION_PLAN,
         uiPreferences: state.uiPreferences,
       },
     });
@@ -384,6 +665,7 @@ export function PortfolioProvider({
     () => ({
       state,
       checkpoints,
+      simulationPlan,
       summary,
       platformExposures,
       emergencyFundStatus,
@@ -396,6 +678,12 @@ export function PortfolioProvider({
       updateCheckpoint,
       deleteCheckpoint,
       mergeCheckpoints,
+      setSimulationPlan,
+      setCashflowConfig,
+      setSimulationHorizonYears,
+      addFutureOperation,
+      updateFutureOperation,
+      deleteFutureOperation,
       setRebalanceConfig,
       setEmergencyFundConfig,
       setPlatformLimitsConfig,
@@ -412,6 +700,7 @@ export function PortfolioProvider({
     [
       state,
       checkpoints,
+      simulationPlan,
       summary,
       platformExposures,
       emergencyFundStatus,
@@ -424,6 +713,12 @@ export function PortfolioProvider({
       updateCheckpoint,
       deleteCheckpoint,
       mergeCheckpoints,
+      setSimulationPlan,
+      setCashflowConfig,
+      setSimulationHorizonYears,
+      addFutureOperation,
+      updateFutureOperation,
+      deleteFutureOperation,
       setRebalanceConfig,
       setEmergencyFundConfig,
       setPlatformLimitsConfig,

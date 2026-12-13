@@ -7,6 +7,7 @@ import type {
   RebalanceConfig,
   UiPreferences,
 } from '../domain/models/portfolio';
+import type { SimulationPlan } from '../domain/models/simulation';
 import {
   getLocalTodayDateKey,
   upsertDailyCheckpoint,
@@ -34,6 +35,10 @@ export type PortfolioAction =
   | {
       readonly type: 'SET_CHECKPOINTS';
       readonly payload: readonly PortfolioCheckpoint[];
+    }
+  | {
+      readonly type: 'SET_SIMULATION_PLAN';
+      readonly payload: SimulationPlan;
     }
   | { readonly type: 'SET_REBALANCE_CONFIG'; readonly payload: RebalanceConfig }
   | {
@@ -193,6 +198,13 @@ export function portfolioReducer(
       return {
         ...state,
         checkpoints: action.payload,
+        lastUpdatedAt: now,
+      };
+
+    case 'SET_SIMULATION_PLAN':
+      return {
+        ...state,
+        simulationPlan: action.payload,
         lastUpdatedAt: now,
       };
 

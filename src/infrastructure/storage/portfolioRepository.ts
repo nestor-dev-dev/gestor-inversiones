@@ -18,7 +18,28 @@ import {
   type TargetAllocation,
   type UiPreferences,
 } from '../../domain/models/portfolio';
-import { sanitizeCheckpoints } from '../../domain/services/checkpointService';
+import {
+  DEFAULT_CASHFLOW_CONFIG,
+  DEFAULT_EXPENSE_ITEMS,
+  DEFAULT_SIMULATION_PLAN,
+  MAX_HORIZON_YEARS,
+  MIN_HORIZON_YEARS,
+  type CashAccountRef,
+  type CashflowConfig,
+  type DateAnchorMode,
+  type ExpenseCategoryItem,
+  type FutureOperation,
+  type OperationAssetLine,
+  type OperationDateSpec,
+  type OperationFrequency,
+  type OperationKind,
+  type SalaryRoutingRule,
+  type SimulationPlan,
+} from '../../domain/models/simulation';
+import {
+  isValidDateKey,
+  sanitizeCheckpoints,
+} from '../../domain/services/checkpointService';
 
 export const PORTFOLIO_STORAGE_KEY = 'patrimonio_pro_portfolio_v1';
 
@@ -46,6 +67,23 @@ const VALID_REGIONS = new Set<PlatformRegion>([
   'eu_foreign',
   'non_eu',
   'self_custody',
+]);
+const VALID_FREQUENCIES = new Set<OperationFrequency>([
+  'once',
+  'monthly',
+  'annual',
+]);
+const VALID_OP_KINDS = new Set<OperationKind>([
+  'transfer',
+  'buy',
+  'sell',
+  'expense',
+]);
+const VALID_DATE_MODES = new Set<DateAnchorMode>([
+  'exact',
+  'relative_years',
+  'last_operation',
+  'next_operation',
 ]);
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -163,6 +201,266 @@ function sanitizeTarget(raw: unknown): TargetAllocation | null {
   };
 }
 
+function sanitizeDateSpec(
+  raw: unknown,
+  fallback: OperationDateSpec,
+): OperationDateSpec {
+  if (!isRecord(raw)) return fallback;
+  const mode =
+    typeof raw.mode === 'string' && VALID_DATE_MODES.has(raw.mode as DateAnchorMode)
+      ? (raw.mode as DateAnchorMode)
+      : fallback.mode;
+
+  const exactDate =
+    typeof raw.exactDate === 'string' && isValidDateKey(raw.exactDate)
+      ? raw.exactDate
+      : undefined;
+
+  const relativeYears =
+    typeof raw.relativeYears === 'number' &&
+    Number.isFinite(raw.relativeYears) &&
+    raw.relativeYears >= 0
+      ? Math.min(MAX_HORIZON_YEARS, raw.relativeYears)
+      : undefined;
+
+  return {
+    mode,
+    ...(exactDate ? { exactDate } : {}),
+    ...(relativeYears !== undefined ? { relativeYears } : {}),
+  };
+}
+
+function sanitizeOperationAssetLine(raw: unknown): OperationAssetLine | null {
+  if (!isRecord(raw)) return null;
+  const id = asOptionalString(raw.id);
+  const assetId = asOptionalString(raw.assetId);
+  const assetName = asOptionalString(raw.assetName);
+  const rawCategory = raw.category;
+
+  if (
+    !id ||
+    !assetId ||
+    !assetName ||
+    typeof rawCategory !== 'string' ||
+    !VALID_CATEGORIES.has(rawCategory)
+  ) {
+    return null;
+  }
+
+  const customAnnualReturnPct =
+    typeof raw.customAnnualReturnPct === 'number' &&
+    Number.isFinite(raw.customAnnualReturnPct) &&
+    raw.customAnnualReturnPct >= -100 &&
+    raw.customAnnualReturnPct <= 1000
+      ? raw.customAnnualReturnPct
+      : undefined;
+
+  const ter =
+    typeof raw.ter === 'number' && Number.isFinite(raw.ter) && raw.ter >= 0
+      ? raw.ter
+      : undefined;
+
+  return {
+    id,
+    assetId,
+    assetName,
+    category: rawCategory as AssetCategoryId,
+    ...(asOptionalString(raw.catalogProductId)
+      ? { catalogProductId: asOptionalString(raw.catalogProductId) }
+      : {}),
+    amountEur: asNonNegativeNumber(raw.amountEur, 0),
+    ...(customAnnualReturnPct !== undefined ? { customAnnualReturnPct } : {}),
+    ...(ter !== undefined ? { ter } : {}),
+  };
+}
+
+function sanitizeCashAccountRef(raw: unknown): CashAccountRef | undefined {
+  if (!isRecord(raw)) return undefined;
+  const accountId = asOptionalString(raw.accountId);
+  const accountName = asOptionalString(raw.accountName);
+  if (!accountId || !accountName) return undefined;
+
+  const category =
+    raw.category === 'remunerated_account'
+      ? 'remunerated_account'
+      : 'non_remunerated_account';
+
+  const customAnnualReturnPct =
+    typeof raw.customAnnualReturnPct === 'number' &&
+    Number.isFinite(raw.customAnnualReturnPct) &&
+    raw.customAnnualReturnPct >= -100 &&
+    raw.customAnnualReturnPct <= 1000
+      ? raw.customAnnualReturnPct
+      : undefined;
+
+  return {
+    accountId,
+    accountName,
+    category,
+    ...(asOptionalString(raw.catalogProductId)
+      ? { catalogProductId: asOptionalString(raw.catalogProductId) }
+      : {}),
+    ...(customAnnualReturnPct !== undefined ? { customAnnualReturnPct } : {}),
+  };
+}
+
+function sanitizeFutureOperation(raw: unknown): FutureOperation | null {
+  if (!isRecord(raw)) return null;
+  const id = asOptionalString(raw.id);
+  const name = asOptionalString(raw.name);
+  const frequency = raw.frequency;
+  const kind = raw.kind;
+
+  if (
+    !id ||
+    !name ||
+    typeof frequency !== 'string' ||
+    !VALID_FREQUENCIES.has(frequency as OperationFrequency) ||
+    typeof kind !== 'string' ||
+    !VALID_OP_KINDS.has(kind as OperationKind)
+  ) {
+    return null;
+  }
+
+  // Las operaciones mensuales o anuales no pueden ser transferencias
+  const safeKind: OperationKind =
+    frequency !== 'once' && kind === 'transfer' ? 'buy' : (kind as OperationKind);
+
+  const lines = Array.isArray(raw.lines)
+    ? raw.lines
+        .map(sanitizeOperationAssetLine)
+        .filter((l): l is OperationAssetLine => l !== null)
+    : [];
+
+  const sourceAsset = raw.sourceAsset
+    ? sanitizeOperationAssetLine(raw.sourceAsset) ?? undefined
+    : undefined;
+  const cashAccount = sanitizeCashAccountRef(raw.cashAccount);
+
+  const expenseAmountEur =
+    typeof raw.expenseAmountEur === 'number' &&
+    Number.isFinite(raw.expenseAmountEur) &&
+    raw.expenseAmountEur >= 0
+      ? raw.expenseAmountEur
+      : undefined;
+
+  return {
+    id,
+    name,
+    frequency: frequency as OperationFrequency,
+    kind: safeKind,
+    start: sanitizeDateSpec(raw.start, { mode: 'relative_years', relativeYears: 0 }),
+    ...(frequency !== 'once'
+      ? { end: sanitizeDateSpec(raw.end, { mode: 'next_operation' }) }
+      : {}),
+    adjustForInflation:
+      typeof raw.adjustForInflation === 'boolean'
+        ? raw.adjustForInflation
+        : true,
+    lines,
+    ...(sourceAsset ? { sourceAsset } : {}),
+    ...(cashAccount ? { cashAccount } : {}),
+    ...(expenseAmountEur !== undefined ? { expenseAmountEur } : {}),
+    ...(asOptionalString(raw.notes) ? { notes: asOptionalString(raw.notes) } : {}),
+  };
+}
+
+function sanitizeSimulationPlan(raw: unknown): SimulationPlan | undefined {
+  if (!isRecord(raw)) return undefined;
+
+  const rawHorizon = asNonNegativeNumber(
+    raw.horizonYears,
+    DEFAULT_SIMULATION_PLAN.horizonYears,
+  );
+  const horizonYears = Math.max(
+    MIN_HORIZON_YEARS,
+    Math.min(MAX_HORIZON_YEARS, Math.round(rawHorizon)),
+  );
+
+  const rawCf = isRecord(raw.cashflow) ? raw.cashflow : {};
+  const monthlySalaryEur = asNonNegativeNumber(
+    rawCf.monthlySalaryEur,
+    DEFAULT_CASHFLOW_CONFIG.monthlySalaryEur,
+  );
+
+  const expenses: ExpenseCategoryItem[] = Array.isArray(rawCf.expenses)
+    ? rawCf.expenses
+        .map((item): ExpenseCategoryItem | null => {
+          if (!isRecord(item)) return null;
+          const id = asOptionalString(item.id);
+          const name = asOptionalString(item.name);
+          if (!id || !name) return null;
+          return {
+            id,
+            name,
+            monthlyAmountEur: asNonNegativeNumber(item.monthlyAmountEur, 0),
+          };
+        })
+        .filter((e): e is ExpenseCategoryItem => e !== null)
+    : [...DEFAULT_EXPENSE_ITEMS];
+
+  const salaryRouting: SalaryRoutingRule[] = Array.isArray(rawCf.salaryRouting)
+    ? rawCf.salaryRouting
+        .map((item): SalaryRoutingRule | null => {
+          if (!isRecord(item)) return null;
+          const id = asOptionalString(item.id);
+          const targetAccountId = asOptionalString(item.targetAccountId);
+          const targetAccountName = asOptionalString(item.targetAccountName);
+          if (!id || !targetAccountId || !targetAccountName) return null;
+          const targetCategory =
+            item.targetCategory === 'remunerated_account'
+              ? 'remunerated_account'
+              : 'non_remunerated_account';
+          const customAnnualReturnPct =
+            typeof item.customAnnualReturnPct === 'number' &&
+            Number.isFinite(item.customAnnualReturnPct)
+              ? item.customAnnualReturnPct
+              : undefined;
+          return {
+            id,
+            targetAccountId,
+            targetAccountName,
+            targetCategory,
+            percentOfSalary: Math.min(
+              100,
+              asNonNegativeNumber(item.percentOfSalary, 0),
+            ),
+            ...(customAnnualReturnPct !== undefined
+              ? { customAnnualReturnPct }
+              : {}),
+          };
+        })
+        .filter((r): r is SalaryRoutingRule => r !== null)
+    : [];
+
+  const cashflow: CashflowConfig = {
+    monthlySalaryEur,
+    periodView: rawCf.periodView === 'annual' ? 'annual' : 'monthly',
+    expenses,
+    salaryTracksInflation:
+      typeof rawCf.salaryTracksInflation === 'boolean'
+        ? rawCf.salaryTracksInflation
+        : true,
+    expensesTrackInflation:
+      typeof rawCf.expensesTrackInflation === 'boolean'
+        ? rawCf.expensesTrackInflation
+        : true,
+    salaryRouting,
+  };
+
+  const operations = Array.isArray(raw.operations)
+    ? raw.operations
+        .map(sanitizeFutureOperation)
+        .filter((op): op is FutureOperation => op !== null)
+    : [];
+
+  return {
+    horizonYears,
+    cashflow,
+    operations,
+  };
+}
+
 export function parseAndSanitizePortfolioState(
   raw: unknown,
 ): PortfolioState | null {
@@ -176,6 +474,11 @@ export function parseAndSanitizePortfolioState(
   const checkpoints = Array.isArray(raw.checkpoints)
     ? sanitizeCheckpoints(raw.checkpoints)
     : undefined;
+
+  const simulationPlan =
+    raw.simulationPlan !== undefined
+      ? sanitizeSimulationPlan(raw.simulationPlan)
+      : undefined;
 
   const rawRebalance = isRecord(raw.rebalanceConfig) ? raw.rebalanceConfig : {};
   const rebalanceConfig: RebalanceConfig = {
@@ -244,6 +547,7 @@ export function parseAndSanitizePortfolioState(
     schemaVersion: PORTFOLIO_SCHEMA_VERSION,
     holdings,
     ...(checkpoints !== undefined ? { checkpoints } : {}),
+    ...(simulationPlan !== undefined ? { simulationPlan } : {}),
     rebalanceConfig,
     emergencyFundConfig,
     platformLimitsConfig,

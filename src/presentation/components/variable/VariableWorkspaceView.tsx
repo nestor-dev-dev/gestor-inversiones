@@ -1,16 +1,18 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { EChartsOption } from 'echarts';
 import {
+  AlertTriangle,
   BookmarkCheck,
+  CalendarClock,
   History,
   Info,
   Lock,
   Plus,
-  SlidersHorizontal,
   Sparkles,
   TrendingDown,
   TrendingUp,
   Unlock,
+  Wallet,
   X,
 } from 'lucide-react';
 import { usePortfolio } from '../../../application/PortfolioContext';
@@ -19,7 +21,6 @@ import {
   type PortfolioHolding,
 } from '../../../domain/models/asset';
 import {
-  DEFAULT_FUTURE_HORIZON_YEARS,
   DEFAULT_INFLATION_RATE_PCT,
   HISTORICAL_MAX_YEAR,
   HISTORICAL_MIN_YEAR,
@@ -27,16 +28,18 @@ import {
   type VariableChartMode,
   type YearRange,
 } from '../../../domain/models/historical';
+import {
+  SALARY_CASH_ID,
+  SALARY_CASH_NAME,
+} from '../../../domain/models/simulation';
 import { getLocalTodayDateKey } from '../../../domain/services/checkpointService';
 import {
   buildSeriesFreshnessSummary,
   calculateHistoricalStackedProjection,
   evaluatePortfolioHistoricalPerformance,
 } from '../../../domain/services/historicalCalculator';
-import {
-  addYearsToDateKey,
-  buildContinuousTimelineProjection,
-} from '../../../domain/services/timelineProjection';
+import { buildSimulatedTimelineProjection } from '../../../domain/services/simulationEngine';
+import { addYearsToDateKey } from '../../../domain/services/timelineProjection';
 import {
   getInitialReturnsDatabase,
   syncReturnsDatabaseInBackground,
@@ -51,9 +54,11 @@ import {
   EChartCanvas,
   type ChartZoomWindow,
 } from '../charts/EChartCanvas';
+import { CashflowPanel } from './CashflowPanel';
 import { CheckpointsManagerPanel } from './CheckpointsManagerPanel';
 import { DataFreshnessPopover } from './DataFreshnessPopover';
 import { DualYearRangeSlider } from './DualYearRangeSlider';
+import { OperationsTimelinePanel } from './OperationsTimelinePanel';
 import {
   TimelineZoomSlider,
   type ZoomPresetOption,
@@ -80,9 +85,10 @@ interface InspectedPointData {
   readonly title: string;
   readonly badge?: {
     readonly label: string;
-    readonly tone: 'today' | 'checkpoint';
+    readonly tone: 'today' | 'checkpoint' | 'deficit';
   };
   readonly note?: string;
+  readonly deficitWarning?: string;
   readonly totalText?: string;
   readonly rows: readonly InspectedPointRow[];
 }
@@ -167,9 +173,6 @@ function niceAxisMax(rawMax: number): number | undefined {
   return roundTo2(step * magnitude);
 }
 
-/**
- * Interpola el valor de una serie temporal ordenada en cualquier timestamp `targetTs`.
- */
 function sampleTimeSeriesAt(
   points: readonly (readonly [number, number])[],
   targetTs: number,
@@ -191,10 +194,6 @@ function sampleTimeSeriesAt(
   return 0;
 }
 
-/**
- * Recorta e interpola una serie temporal al intervalo visible [winStartTs, winEndTs].
- * Evita que puntos lejanos (ej. 2076) desborden las coordenadas del SVG al hacer zoom.
- */
 function buildSlicedTimestamps(
   allTimestamps: readonly number[],
   winStartTs: number,
@@ -217,19 +216,27 @@ function buildSlicedTimestamps(
   return result;
 }
 
-function buildHoldingColors(
+function buildAssetColorMap(
   holdings: readonly PortfolioHolding[],
+  extraIds: readonly { readonly id: string; readonly category: PortfolioHolding['category'] }[],
 ): ReadonlyMap<string, string> {
   const usedColors = new Set<string>();
   const map = new Map<string, string>();
   let fallbackCursor = 0;
 
-  for (const h of holdings) {
-    const baseColor = CATEGORY_METADATA[h.category].color;
+  const assign = (id: string, category: PortfolioHolding['category']) => {
+    if (map.has(id)) return;
+    if (id === SALARY_CASH_ID) {
+      map.set(id, '#64748b');
+      usedColors.add('#64748b');
+      return;
+    }
+
+    const baseColor = CATEGORY_METADATA[category].color;
     if (!usedColors.has(baseColor)) {
       usedColors.add(baseColor);
-      map.set(h.id, baseColor);
-      continue;
+      map.set(id, baseColor);
+      return;
     }
 
     let picked: string | undefined;
@@ -253,8 +260,11 @@ function buildHoldingColors(
       ];
     fallbackCursor += 1;
     usedColors.add(finalColor);
-    map.set(h.id, finalColor);
-  }
+    map.set(id, finalColor);
+  };
+
+  for (const h of holdings) assign(h.id, h.category);
+  for (const extra of extraIds) assign(extra.id, extra.category);
 
   return map;
 }
@@ -263,7 +273,7 @@ export function VariableWorkspaceView({
   onOpenAddAsset,
   onNotify,
 }: VariableWorkspaceViewProps) {
-  const { state, checkpoints } = usePortfolio();
+  const { state, checkpoints, simulationPlan } = usePortfolio();
 
   const [database, setDatabase] = useState<HistoricalReturnsDatabase>(() =>
     getInitialReturnsDatabase(),
@@ -280,7 +290,6 @@ export function VariableWorkspaceView({
   // Candado: abierto (false) = arrastrar desplaza el gráfico; cerrado (true) = deslizar recorre puntos
   const [isPanLocked, setIsPanLocked] = useState(false);
 
-  // Punto actualmente inspeccionado (se renderiza FUERA de la gráfica)
   const [inspectedAxisValue, setInspectedAxisValue] = useState<
     number | string | null
   >(null);
@@ -295,6 +304,7 @@ export function VariableWorkspaceView({
     DEFAULT_INFLATION_RATE_PCT,
   );
 
+  // Toggles explícitos por activo (inversiones ON por defecto; efectivo y Efectivo Sueldo OFF por defecto)
   const [enabledOverrides, setEnabledOverrides] = useState<
     Readonly<Record<string, boolean>>
   >({});
@@ -317,7 +327,6 @@ export function VariableWorkspaceView({
   const maxYear = Math.max(HISTORICAL_MAX_YEAR, database.maxYear);
   const todayDateKey = getLocalTodayDateKey();
   const futureStartYear = Number(todayDateKey.slice(0, 4));
-  const futureHorizonYears = DEFAULT_FUTURE_HORIZON_YEARS;
 
   const [yearRange, setYearRange] = useState<YearRange>(() => ({
     startYear: Math.max(HISTORICAL_MIN_YEAR, HISTORICAL_MAX_YEAR - 10),
@@ -339,7 +348,6 @@ export function VariableWorkspaceView({
     setClearPointerToken((t) => t + 1);
   }, []);
 
-  // Cierra el inspector al tocar o clicar en cualquier sitio fuera de la tarjeta del gráfico
   useEffect(() => {
     if (inspectedAxisValue === null) return;
 
@@ -473,6 +481,8 @@ export function VariableWorkspaceView({
     [enabledOverrides],
   );
 
+  const isSalaryCashEnabled = enabledOverrides[SALARY_CASH_ID] ?? false;
+
   const enabledHoldingIds = useMemo(() => {
     const ids = new Set<string>();
     for (const h of state.holdings) {
@@ -495,8 +505,16 @@ export function VariableWorkspaceView({
     [dismissInspector, isHoldingEnabled],
   );
 
+  const handleToggleSalaryCash = useCallback(() => {
+    setEnabledOverrides((prev) => ({
+      ...prev,
+      [SALARY_CASH_ID]: !(prev[SALARY_CASH_ID] ?? false),
+    }));
+    dismissInspector();
+  }, [dismissInspector]);
+
   const handleSelectInvestmentsOnly = useCallback(() => {
-    const next: Record<string, boolean> = {};
+    const next: Record<string, boolean> = { [SALARY_CASH_ID]: false };
     for (const h of state.holdings) {
       next[h.id] = CATEGORY_METADATA[h.category].group !== 'cash';
     }
@@ -505,7 +523,7 @@ export function VariableWorkspaceView({
   }, [dismissInspector, state.holdings]);
 
   const handleSelectAllHoldings = useCallback(() => {
-    const next: Record<string, boolean> = {};
+    const next: Record<string, boolean> = { [SALARY_CASH_ID]: true };
     for (const h of state.holdings) {
       next[h.id] = true;
     }
@@ -514,7 +532,7 @@ export function VariableWorkspaceView({
   }, [dismissInspector, state.holdings]);
 
   const handleClearAllHoldings = useCallback(() => {
-    const next: Record<string, boolean> = {};
+    const next: Record<string, boolean> = { [SALARY_CASH_ID]: false };
     for (const h of state.holdings) {
       next[h.id] = false;
     }
@@ -542,8 +560,8 @@ export function VariableWorkspaceView({
     setFeeOverrides({});
   }, []);
 
-  const handleScrollToCheckpoints = useCallback(() => {
-    const el = document.getElementById('variable-checkpoints-panel');
+  const scrollToElement = useCallback((id: string) => {
+    const el = document.getElementById(id);
     el?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   }, []);
 
@@ -576,30 +594,51 @@ export function VariableWorkspaceView({
     ],
   );
 
-  const holdingColors = useMemo(
+  // Motor mensual completo: Checkpoints -> Hoy -> Sueldo/Gastos + Operaciones hasta el horizonte dinámico
+  const simulatedProjection = useMemo(
     () =>
-      buildHoldingColors(performanceSummary.items.map((item) => item.holding)),
-    [performanceSummary.items],
+      buildSimulatedTimelineProjection({
+        checkpoints,
+        performances: performanceSummary.items,
+        enabledHoldingIds,
+        simulationPlan,
+        database,
+        yearRange,
+        applyFees,
+        feeOverrides,
+        applyInflation,
+        inflationRatePct,
+        todayDateKey,
+        includeSalaryCashBucket: isSalaryCashEnabled,
+      }),
+    [
+      applyFees,
+      applyInflation,
+      checkpoints,
+      database,
+      enabledHoldingIds,
+      feeOverrides,
+      inflationRatePct,
+      isSalaryCashEnabled,
+      performanceSummary.items,
+      simulationPlan,
+      todayDateKey,
+      yearRange,
+    ],
   );
 
-  const continuousProjection = useMemo(
+  const effectiveHorizonYears = simulatedProjection.effectiveHorizonYears;
+
+  const holdingColors = useMemo(
     () =>
-      buildContinuousTimelineProjection(
-        checkpoints,
-        performanceSummary.items,
-        enabledHoldingIds,
-        {
-          todayDateKey,
-          horizonYears: futureHorizonYears,
-        },
+      buildAssetColorMap(
+        performanceSummary.items.map((item) => item.holding),
+        simulatedProjection.assetSeries.map((s) => ({
+          id: s.holdingId,
+          category: s.category,
+        })),
       ),
-    [
-      checkpoints,
-      enabledHoldingIds,
-      futureHorizonYears,
-      performanceSummary.items,
-      todayDateKey,
-    ],
+    [performanceSummary.items, simulatedProjection.assetSeries],
   );
 
   const pastStackedProjection = useMemo(
@@ -614,14 +653,14 @@ export function VariableWorkspaceView({
 
   const futureTimeBounds = useMemo(() => {
     const firstTs =
-      continuousProjection.timeline[0]?.timestampMs ??
-      continuousProjection.todayTimestampMs;
+      simulatedProjection.timeline[0]?.timestampMs ??
+      simulatedProjection.todayTimestampMs;
     const lastTs =
-      continuousProjection.timeline[continuousProjection.timeline.length - 1]
-        ?.timestampMs ?? continuousProjection.todayTimestampMs;
+      simulatedProjection.timeline[simulatedProjection.timeline.length - 1]
+        ?.timestampMs ?? simulatedProjection.todayTimestampMs;
     const spanMs = Math.max(1, lastTs - firstTs);
     return { firstTs, lastTs, spanMs };
-  }, [continuousProjection]);
+  }, [simulatedProjection]);
 
   const futureZoomPresets = useMemo<readonly ZoomPresetOption[]>(() => {
     const { firstTs, spanMs } = futureTimeBounds;
@@ -629,10 +668,10 @@ export function VariableWorkspaceView({
       Math.max(0, Math.min(100, ((ts - firstTs) / spanMs) * 100));
 
     const yearMs = 365.25 * 24 * 60 * 60 * 1000;
-    const todayTs = continuousProjection.todayTimestampMs;
+    const todayTs = simulatedProjection.todayTimestampMs;
     const list: ZoomPresetOption[] = [];
 
-    if (continuousProjection.pastCheckpointsCount > 0) {
+    if (simulatedProjection.pastCheckpointsCount > 0) {
       const pastSpanMs = Math.max(7 * 24 * 60 * 60 * 1000, todayTs - firstTs);
       const endPastFocus = toPct(
         todayTs + Math.max(pastSpanMs * 0.18, 14 * 24 * 60 * 60 * 1000),
@@ -646,59 +685,57 @@ export function VariableWorkspaceView({
     }
 
     const startFromToday = toPct(todayTs);
-    list.push(
-      {
+    const startBase =
+      simulatedProjection.pastCheckpointsCount > 0 ? 0 : startFromToday;
+
+    if (effectiveHorizonYears > 5) {
+      list.push({
         id: '5y',
         label: '+5a',
-        window: {
-          start:
-            continuousProjection.pastCheckpointsCount > 0 ? 0 : startFromToday,
-          end: toPct(todayTs + 5 * yearMs),
-        },
-      },
-      {
+        window: { start: startBase, end: toPct(todayTs + 5 * yearMs) },
+      });
+    }
+    if (effectiveHorizonYears > 15) {
+      list.push({
         id: '15y',
         label: '+15a',
-        window: {
-          start:
-            continuousProjection.pastCheckpointsCount > 0 ? 0 : startFromToday,
-          end: toPct(todayTs + 15 * yearMs),
-        },
-      },
-      {
-        id: 'all',
-        label: `Todo (${futureHorizonYears}a)`,
-        mobileLabel: '50a',
-        window: FULL_ZOOM,
-      },
-    );
+        window: { start: startBase, end: toPct(todayTs + 15 * yearMs) },
+      });
+    }
+
+    list.push({
+      id: 'all',
+      label: `Todo (${effectiveHorizonYears}a)`,
+      mobileLabel: `${effectiveHorizonYears}a`,
+      window: FULL_ZOOM,
+    });
 
     return list;
   }, [
-    continuousProjection.pastCheckpointsCount,
-    continuousProjection.todayTimestampMs,
-    futureHorizonYears,
+    effectiveHorizonYears,
     futureTimeBounds,
+    simulatedProjection.pastCheckpointsCount,
+    simulatedProjection.todayTimestampMs,
   ]);
 
   const timelineMetaByTs = useMemo(() => {
     const map = new Map<
       number,
-      (typeof continuousProjection.timeline)[number]
+      (typeof simulatedProjection.timeline)[number]
     >();
-    for (const pt of continuousProjection.timeline) {
+    for (const pt of simulatedProjection.timeline) {
       map.set(pt.timestampMs, pt);
     }
     return map;
-  }, [continuousProjection.timeline]);
+  }, [simulatedProjection.timeline]);
 
-  // Datos recortados e interpolados exactamente a la ventana de zoom visible (elimina overflow SVG y bugs de área)
+  // Datos recortados exactamente a la ventana de zoom visible (elimina desbordamiento SVG)
   const visibleFutureWindow = useMemo(() => {
     const { firstTs, spanMs } = futureTimeBounds;
     const winStartTs = firstTs + (futureZoom.start / 100) * spanMs;
     const winEndTs = firstTs + (futureZoom.end / 100) * spanMs;
 
-    const allTimestamps = continuousProjection.timeline.map(
+    const allTimestamps = simulatedProjection.timeline.map(
       (pt) => pt.timestampMs,
     );
     const timestamps = buildSlicedTimestamps(
@@ -707,7 +744,7 @@ export function VariableWorkspaceView({
       winEndTs,
     );
 
-    const series = continuousProjection.assetSeries.map((curve) => {
+    const series = simulatedProjection.assetSeries.map((curve) => {
       const color = curve.isHistoricalClosed
         ? '#64748b'
         : (holdingColors.get(curve.holdingId) ??
@@ -728,7 +765,6 @@ export function VariableWorkspaceView({
       };
     });
 
-    // Total exactamente igual a la suma de las bandas visibles en cada timestamp
     const totalValues = timestamps.map((_, idx) =>
       roundTo2(series.reduce((sum, s) => sum + (s.values[idx] ?? 0), 0)),
     );
@@ -737,6 +773,29 @@ export function VariableWorkspaceView({
       (ts, idx) => [ts, totalValues[idx]] as [number, number],
     );
 
+    // Tramos rojos de déficit visibles en la ventana actual
+    const deficitRanges: Array<[{ xAxis: number }, { xAxis: number }]> = [];
+    const monthPadMs = 16 * 24 * 60 * 60 * 1000;
+    let openStart: number | null = null;
+    let lastDefTs: number | null = null;
+
+    for (const pt of simulatedProjection.timeline) {
+      if (pt.timestampMs < winStartTs || pt.timestampMs > winEndTs) continue;
+      if (pt.hasDeficit) {
+        if (openStart === null) {
+          openStart = Math.max(winStartTs, pt.timestampMs - monthPadMs);
+        }
+        lastDefTs = Math.min(winEndTs, pt.timestampMs + monthPadMs);
+      } else if (openStart !== null && lastDefTs !== null) {
+        deficitRanges.push([{ xAxis: openStart }, { xAxis: lastDefTs }]);
+        openStart = null;
+        lastDefTs = null;
+      }
+    }
+    if (openStart !== null && lastDefTs !== null) {
+      deficitRanges.push([{ xAxis: openStart }, { xAxis: lastDefTs }]);
+    }
+
     return {
       winStartTs: timestamps[0] ?? winStartTs,
       winEndTs: timestamps[timestamps.length - 1] ?? winEndTs,
@@ -744,10 +803,10 @@ export function VariableWorkspaceView({
       series,
       totalValues,
       totalPoints,
+      deficitRanges,
     };
-  }, [continuousProjection, futureTimeBounds, futureZoom, holdingColors]);
+  }, [futureTimeBounds, futureZoom, holdingColors, simulatedProjection]);
 
-  // Ventana recortada para el modo Histórico Mercado (1990–2026)
   const visiblePastWindow = useMemo(() => {
     const allYears: number[] = [];
     for (let y = yearRange.startYear; y <= yearRange.endYear; y += 1) {
@@ -851,7 +910,7 @@ export function VariableWorkspaceView({
     yearRange.startYear,
   ]);
 
-  // Datos estructurados del punto inspeccionado (con % sobre el total de activos seleccionados en cada año)
+  // Datos estructurados del punto inspeccionado (con % sobre activos seleccionados + aviso rojo de déficit)
   const inspectedPoint = useMemo<InspectedPointData | null>(() => {
     if (inspectedAxisValue === null) return null;
 
@@ -895,20 +954,27 @@ export function VariableWorkspaceView({
           };
         });
 
+      const deficitWarning =
+        meta?.hasDeficit && meta.deficitLabels && meta.deficitLabels.length > 0
+          ? `Saldo insuficiente (mostrado a 0 €): ${meta.deficitLabels.join(' · ')}`
+          : undefined;
+
       return {
         title: formatTimestampShortEs(ts, showDay),
-        badge: meta?.isToday
-          ? { label: 'Hoy', tone: 'today' }
-          : meta?.isCheckpoint
-            ? { label: 'Checkpoint', tone: 'checkpoint' }
-            : undefined,
+        badge: meta?.hasDeficit
+          ? { label: 'Déficit', tone: 'deficit' }
+          : meta?.isToday
+            ? { label: 'Hoy', tone: 'today' }
+            : meta?.isCheckpoint
+              ? { label: 'Checkpoint', tone: 'checkpoint' }
+              : undefined,
         note: meta?.note,
+        deficitWarning,
         totalText: formatEur(totalVal, privacyMode),
         rows,
       };
     }
 
-    // Modo Histórico Mercado
     let idx = -1;
     if (typeof inspectedAxisValue === 'number') {
       idx = Math.round(inspectedAxisValue);
@@ -983,7 +1049,6 @@ export function VariableWorkspaceView({
     visiblePastWindow,
   ]);
 
-  // Opciones de ECharts limpias: sin tooltip encima de la gráfica, sin overflow SVG y sin bugs de emphasis
   const chartOption = useMemo<EChartsOption>((): EChartsOption => {
     const textSecondary = isDark ? '#94a3b8' : '#475569';
     const gridLine = isDark
@@ -1014,8 +1079,14 @@ export function VariableWorkspaceView({
     };
 
     if (chartMode === 'future') {
-      const { winStartTs, winEndTs, series, totalValues, totalPoints } =
-        visibleFutureWindow;
+      const {
+        winStartTs,
+        winEndTs,
+        series,
+        totalValues,
+        totalPoints,
+        deficitRanges,
+      } = visibleFutureWindow;
 
       let visibleMaxEur = 0;
       if (isAccumulated) {
@@ -1032,11 +1103,11 @@ export function VariableWorkspaceView({
       const dynamicYMax = niceAxisMax(visibleMaxEur);
 
       const todayVisible =
-        continuousProjection.todayTimestampMs >= winStartTs - 1000 &&
-        continuousProjection.todayTimestampMs <= winEndTs + 1000;
+        simulatedProjection.todayTimestampMs >= winStartTs - 1000 &&
+        simulatedProjection.todayTimestampMs <= winEndTs + 1000;
       const todayRatio =
         winEndTs > winStartTs
-          ? (continuousProjection.todayTimestampMs - winStartTs) /
+          ? (simulatedProjection.todayTimestampMs - winStartTs) /
             (winEndTs - winStartTs)
           : 0;
 
@@ -1064,9 +1135,20 @@ export function VariableWorkspaceView({
               fontSize: 10,
               fontWeight: 700,
             },
-            data: [{ xAxis: continuousProjection.todayTimestampMs }],
+            data: [{ xAxis: simulatedProjection.todayTimestampMs }],
           }
         : undefined;
+
+      const deficitMarkArea =
+        deficitRanges.length > 0
+          ? {
+              silent: true,
+              itemStyle: {
+                color: 'rgba(239, 68, 68, 0.16)',
+              },
+              data: deficitRanges,
+            }
+          : undefined;
 
       if (isAccumulated) {
         const stackedSeries = series.map((s) => ({
@@ -1089,19 +1171,27 @@ export function VariableWorkspaceView({
 
         const totalData = totalPoints.map(([ts, val]) => {
           const meta = timelineMetaByTs.get(ts);
+          const isDeficit = Boolean(meta?.hasDeficit);
           const isCp = Boolean(meta?.isCheckpoint);
           const isToday = Boolean(meta?.isToday);
+
           return {
             value: [ts, val] as [number, number],
-            symbol: isCp ? 'circle' : 'none',
-            symbolSize: isToday ? 8 : 5,
-            itemStyle: isToday
+            symbol: isDeficit || isCp ? 'circle' : 'none',
+            symbolSize: isDeficit ? 8 : isToday ? 8 : 5,
+            itemStyle: isDeficit
               ? {
-                  color: todayAccentColor,
-                  borderColor: totalLineColor,
-                  borderWidth: 2,
+                  color: '#ef4444',
+                  borderColor: '#ffffff',
+                  borderWidth: 1.5,
                 }
-              : { color: totalLineColor },
+              : isToday
+                ? {
+                    color: todayAccentColor,
+                    borderColor: totalLineColor,
+                    borderWidth: 2,
+                  }
+                : { color: totalLineColor },
           };
         });
 
@@ -1123,6 +1213,7 @@ export function VariableWorkspaceView({
           itemStyle: { color: totalLineColor },
           emphasis: { disabled: true },
           ...(todayMarkLine ? { markLine: todayMarkLine } : {}),
+          ...(deficitMarkArea ? { markArea: deficitMarkArea } : {}),
           data: totalData,
         };
 
@@ -1178,6 +1269,7 @@ export function VariableWorkspaceView({
         itemStyle: { color: s.color },
         emphasis: { disabled: true },
         ...(idx === 0 && todayMarkLine ? { markLine: todayMarkLine } : {}),
+        ...(idx === 0 && deficitMarkArea ? { markArea: deficitMarkArea } : {}),
         data: s.points,
       }));
 
@@ -1357,26 +1449,27 @@ export function VariableWorkspaceView({
     return option;
   }, [
     chartMode,
-    continuousProjection.todayTimestampMs,
     isAccumulated,
     isDark,
     isDesktop,
     privacyMode,
+    simulatedProjection.todayTimestampMs,
     timelineMetaByTs,
     visibleFutureWindow,
     visiblePastWindow,
   ]);
 
-  const chartRenderKey = `${chartMode}-${isAccumulated ? 'stack' : 'line'}-${[
-    ...enabledHoldingIds,
-  ]
-    .sort()
-    .join(',')}`;
+  const chartRenderKey = `${chartMode}-${isAccumulated ? 'stack' : 'line'}-${effectiveHorizonYears}-${
+    isSalaryCashEnabled ? 'cash' : 'nocash'
+  }-${[...enabledHoldingIds].sort().join(',')}`;
 
-  const hasEnabledAssets = enabledHoldingIds.size > 0;
+  const hasEnabledAssets =
+    enabledHoldingIds.size > 0 ||
+    isSalaryCashEnabled ||
+    simulatedProjection.assetSeries.length > 0;
   const activeFinalTotalEur =
     chartMode === 'future'
-      ? continuousProjection.finalTotalEur
+      ? simulatedProjection.finalTotalEur
       : pastStackedProjection.finalTotalEur;
 
   const {
@@ -1424,64 +1517,21 @@ export function VariableWorkspaceView({
           ? 'border-rose-500/35 bg-rose-500/12 text-rose-700 dark:text-rose-300'
           : 'border-slate-200 bg-slate-100 text-slate-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300';
 
-  const reservedParametersPanel = (
-    <aside
-      aria-label="Panel de datos y parámetros (zona reservada)"
-      className="rounded-2xl border border-dashed border-slate-300 bg-white/80 p-4 shadow-sm sm:p-4 dark:border-slate-700/90 dark:bg-slate-900/55"
-    >
-      <div className="flex items-start gap-3">
-        <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-indigo-500/30 bg-indigo-500/10 text-indigo-600 dark:text-indigo-300">
-          <SlidersHorizontal className="h-4 w-4" />
-        </div>
-        <div className="min-w-0">
-          <span className="inline-flex rounded-full bg-indigo-500/15 px-2 py-0.5 text-[10px] font-semibold text-indigo-600 dark:text-indigo-300">
-            Zona reservada · Simulador
-          </span>
-          <h3 className="mt-1.5 text-sm font-semibold text-slate-900 dark:text-white">
-            Simulador de Aportaciones y Horizonte
-          </h3>
-          <p className="mt-1 text-xs leading-relaxed text-slate-500 dark:text-slate-400">
-            Aquí irán tus controles de horizonte dinámico (actualmente{' '}
-            <strong>{futureHorizonYears} años</strong>), aportaciones
-            periódicas, retiradas y escenarios personalizados.
-          </p>
-        </div>
-      </div>
+  const firstDeficit = simulatedProjection.deficits[0];
 
-      <div className="mt-3.5 grid grid-cols-2 gap-2.5 border-t border-slate-200/80 pt-3.5 dark:border-slate-800">
-        <div className="rounded-xl border border-slate-200/80 bg-slate-50/80 p-3 dark:border-slate-800 dark:bg-slate-950/50">
-          <p className="text-[10px] font-medium tracking-wider text-slate-500 uppercase dark:text-slate-400">
-            CAGR Ponderado
-          </p>
-          <p className="tabular-nums-pro mt-1 text-base font-bold text-slate-900 dark:text-white">
-            {formatSignedPct(activeSelectionWeightedCagr)}
-          </p>
-          <p className="text-[10px] text-slate-400 dark:text-slate-500">
-            Media inicial ({enabledHoldingIds.size} activos)
-          </p>
-        </div>
-
-        <div className="rounded-xl border border-violet-500/25 bg-violet-500/5 p-3">
-          <p className="text-[10px] font-medium tracking-wider text-violet-600 uppercase dark:text-violet-300">
-            Proyección {futureStartYear + futureHorizonYears}
-          </p>
-          <p className="tabular-nums-pro mt-1 truncate text-base font-bold text-violet-700 dark:text-violet-200">
-            {formatCompactEur(continuousProjection.finalTotalEur, privacyMode)}
-          </p>
-          <p className="tabular-nums-pro text-[10px] text-slate-400 dark:text-slate-500">
-            {continuousProjection.effectiveFutureCagrPct !== null
-              ? `Comp. ${formatSignedPct(continuousProjection.effectiveFutureCagrPct, 1)}/año`
-              : applyInflation
-                ? 'En € reales de hoy'
-                : 'En € nominales'}
-          </p>
-        </div>
-      </div>
-    </aside>
-  );
-
-  const checkpointsPanel = (
-    <CheckpointsManagerPanel privacyMode={privacyMode} onNotify={onNotify} />
+  const leftStackPanels = (
+    <div className="space-y-4">
+      <CheckpointsManagerPanel privacyMode={privacyMode} onNotify={onNotify} />
+      <CashflowPanel privacyMode={privacyMode} />
+      <OperationsTimelinePanel
+        privacyMode={privacyMode}
+        effectiveHorizonYears={effectiveHorizonYears}
+        minRequiredHorizonYears={simulatedProjection.minRequiredHorizonYears}
+        resolvedOperations={simulatedProjection.resolvedOperations}
+        saleMetricsByOpId={simulatedProjection.saleMetricsByOpId}
+        onNotify={onNotify}
+      />
+    </div>
   );
 
   return (
@@ -1489,40 +1539,44 @@ export function VariableWorkspaceView({
       aria-label="Espacio de trabajo del Gráfico Variable"
       className="space-y-3 sm:space-y-4"
     >
-      {/* Cabecera de sección */}
+      {/* Cabecera de sección + accesos rápidos en móvil */}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
           <h2 className="text-sm font-semibold tracking-tight text-slate-900 sm:text-lg dark:text-white">
-            Gráfico Variable · Checkpoints, Futuro y Pasado (EUR)
+            Gráfico Variable · Simulador Completo (EUR)
           </h2>
           <p className="hidden text-xs text-slate-500 sm:block dark:text-slate-400">
-            Sigue tu evolución real hasta Hoy mediante checkpoints y proyecta{' '}
-            {futureHorizonYears} años al futuro con zoom libre
+            Evolución real con checkpoints hasta Hoy, sueldo y gastos,
+            operaciones futuras y proyección a {effectiveHorizonYears} años
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={handleScrollToCheckpoints}
-          className="inline-flex items-center gap-1.5 rounded-xl border border-cyan-500/35 bg-cyan-500/10 px-2.5 py-1 text-[11px] font-semibold text-cyan-700 transition-colors hover:bg-cyan-500/20 lg:hidden dark:text-cyan-300"
-        >
-          <BookmarkCheck className="h-3.5 w-3.5" />
-          <span>Checkpoints ({checkpoints.length})</span>
-        </button>
+        <div className="flex flex-wrap items-center gap-1.5 lg:hidden">
+          <button
+            type="button"
+            onClick={() => scrollToElement('variable-checkpoints-panel')}
+            className="inline-flex items-center gap-1 rounded-xl border border-cyan-500/35 bg-cyan-500/10 px-2.5 py-1 text-[11px] font-semibold text-cyan-700 dark:text-cyan-300"
+          >
+            <BookmarkCheck className="h-3 w-3" />
+            <span>Checkpoints ({checkpoints.length})</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => scrollToElement('variable-operations-panel')}
+            className="inline-flex items-center gap-1 rounded-xl border border-indigo-500/35 bg-indigo-500/10 px-2.5 py-1 text-[11px] font-semibold text-indigo-700 dark:text-indigo-300"
+          >
+            <CalendarClock className="h-3 w-3" />
+            <span>Operaciones ({simulationPlan.operations.length})</span>
+          </button>
+        </div>
       </div>
 
-      {/* Layout 3 zonas */}
+      {/* Layout 3 zonas:
+          - PC (lg+): Izquierda (4 cols) = Checkpoints -> Sueldo y Gastos -> Operaciones | Derecha (8 cols) = Gráfica sticky + Controles + Slider + Lista
+          - Móvil (<lg): Gráfica sticky -> Controles -> Slider -> Lista -> Checkpoints -> Sueldo y Gastos -> Operaciones */}
       <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-12">
         {/* Columna izquierda en PC */}
-        <div
-          style={{
-            top: 'calc(var(--sticky-header-height, 0px) + 0.5rem)',
-          }}
-          className="hidden space-y-4 lg:sticky lg:col-span-4 lg:block"
-        >
-          {reservedParametersPanel}
-          {checkpointsPanel}
-        </div>
+        <div className="hidden lg:col-span-4 lg:block">{leftStackPanels}</div>
 
         {/* Columna derecha en PC / Flujo principal en móvil */}
         <div className="space-y-3 sm:space-y-4 lg:col-span-8">
@@ -1555,11 +1609,13 @@ export function VariableWorkspaceView({
                     }`}
                   >
                     <TrendingUp className="h-3 w-3 shrink-0 sm:h-3.5 sm:w-3.5" />
-                    <span className="sm:hidden">Futuro</span>
+                    <span className="sm:hidden">
+                      Futuro ({effectiveHorizonYears}a)
+                    </span>
                     <span className="hidden sm:inline">
-                      {continuousProjection.pastCheckpointsCount > 0
-                        ? `Evolución + ${futureHorizonYears}a`
-                        : `Futuro (${futureHorizonYears}a)`}
+                      {simulatedProjection.pastCheckpointsCount > 0
+                        ? `Evolución + ${effectiveHorizonYears}a`
+                        : `Futuro (${effectiveHorizonYears}a)`}
                     </span>
                   </button>
 
@@ -1587,14 +1643,14 @@ export function VariableWorkspaceView({
                       {chartMode === 'future'
                         ? addYearsToDateKey(
                             todayDateKey,
-                            futureHorizonYears,
+                            effectiveHorizonYears,
                           ).slice(0, 4)
                         : yearRange.endYear}
                       : {formatCompactEur(activeFinalTotalEur, privacyMode)}
                     </span>
                   )}
 
-                  {/* Botón Candado: alterna entre desplazar con el dedo (abierto) o recorrer puntos (cerrado) */}
+                  {/* Botón Candado */}
                   <button
                     type="button"
                     onClick={() => setIsPanLocked((prev) => !prev)}
@@ -1615,7 +1671,7 @@ export function VariableWorkspaceView({
                     ) : (
                       <Unlock className="h-3.5 w-3.5 shrink-0" />
                     )}
-                    <span className="hidden md:inline text-[10px]">
+                    <span className="hidden text-[10px] md:inline">
                       {isPanLocked ? 'Puntos' : 'Mover'}
                     </span>
                   </button>
@@ -1631,8 +1687,8 @@ export function VariableWorkspaceView({
               <p className="mb-1.5 hidden text-[11px] text-slate-500 sm:block dark:text-slate-400">
                 {chartMode === 'future'
                   ? isAccumulated
-                    ? `${continuousProjection.pastCheckpointsCount > 0 ? `${continuousProjection.pastCheckpointsCount} checkpoints pasados → ` : ''}Hoy → ${futureStartYear + futureHorizonYears} (ordenado de menor a mayor rentabilidad + Total)`
-                    : `Evolución individual en EUR (${continuousProjection.pastCheckpointsCount > 0 ? 'checkpoints → ' : ''}Hoy → ${futureStartYear + futureHorizonYears})`
+                    ? `${simulatedProjection.pastCheckpointsCount > 0 ? `${simulatedProjection.pastCheckpointsCount} checkpoints → ` : ''}Hoy → ${futureStartYear + effectiveHorizonYears} · ${simulationPlan.operations.length} operaciones`
+                    : `Evolución individual en EUR (${simulatedProjection.pastCheckpointsCount > 0 ? 'checkpoints → ' : ''}Hoy → ${futureStartYear + effectiveHorizonYears})`
                   : isAccumulated
                     ? `Simulación acumulada en EUR sobre tu capital actual (${yearRange.startYear}–${yearRange.endYear})`
                     : `Comparativa histórica Base 100 (${yearRange.startYear}–${yearRange.endYear})`}
@@ -1642,15 +1698,32 @@ export function VariableWorkspaceView({
                   : ''}
               </p>
 
-              {state.holdings.length === 0 ? (
+              {/* Aviso rojo si alguna operación deja algún activo o cuenta en saldo negativo */}
+              {chartMode === 'future' &&
+                simulatedProjection.hasAnyDeficit &&
+                firstDeficit && (
+                  <div className="mb-1.5 flex items-center gap-1.5 rounded-lg border border-rose-500/45 bg-rose-500/12 px-2.5 py-1 text-[10px] font-semibold text-rose-700 sm:text-[11px] dark:text-rose-300">
+                    <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-rose-500" />
+                    <span className="truncate">
+                      Saldo negativo detectado en{' '}
+                      <strong>{firstDeficit.assetName}</strong> (
+                      {firstDeficit.date.slice(0, 7)}, faltan{' '}
+                      {formatEur(firstDeficit.shortfallEur, privacyMode)}) —
+                      mostrado a 0 € y marcado en rojo.
+                    </span>
+                  </div>
+                )}
+
+              {state.holdings.length === 0 &&
+              simulationPlan.operations.length === 0 ? (
                 <div
                   style={{ height: chartHeight }}
                   className="flex flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-slate-200 bg-slate-50/60 px-4 text-center dark:border-slate-800 dark:bg-slate-950/40"
                 >
                   <Sparkles className="h-5 w-5 text-indigo-400 sm:h-6 sm:w-6" />
                   <p className="text-xs font-semibold text-slate-700 dark:text-slate-200">
-                    Añade activos a tu cartera para proyectar su evolución en
-                    EUR
+                    Añade activos o planifica operaciones futuras para ver tu
+                    evolución en EUR
                   </p>
                   {onOpenAddAsset && (
                     <button
@@ -1707,12 +1780,12 @@ export function VariableWorkspaceView({
                 </>
               )}
 
-              {/* INSPECTOR EXTERNO: siempre FUERA del gráfico, con valor + % sobre el total seleccionado */}
+              {/* INSPECTOR EXTERNO (con valor + % sobre activos seleccionados + alerta de déficit) */}
               {inspectedPoint && (
                 <div
                   role="status"
                   aria-live="polite"
-                  className="absolute right-0 left-0 top-full z-30 mt-1.5 rounded-xl border border-indigo-500/35 bg-white/98 p-2.5 shadow-xl backdrop-blur-md sm:p-3 dark:border-slate-700 dark:bg-slate-900/98"
+                  className="absolute top-full right-0 left-0 z-30 mt-1.5 rounded-xl border border-indigo-500/35 bg-white/98 p-2.5 shadow-xl backdrop-blur-md sm:p-3 dark:border-slate-700 dark:bg-slate-900/98"
                 >
                   <div className="flex items-center justify-between gap-2 border-b border-slate-100 pb-1.5 dark:border-slate-800">
                     <div className="flex min-w-0 flex-wrap items-center gap-1.5">
@@ -1722,9 +1795,11 @@ export function VariableWorkspaceView({
                       {inspectedPoint.badge && (
                         <span
                           className={`rounded-full px-1.5 py-0 text-[9px] font-bold ${
-                            inspectedPoint.badge.tone === 'today'
-                              ? 'bg-indigo-500/15 text-indigo-600 dark:text-indigo-300'
-                              : 'bg-cyan-500/15 text-cyan-700 dark:text-cyan-300'
+                            inspectedPoint.badge.tone === 'deficit'
+                              ? 'bg-rose-500/20 text-rose-600 dark:text-rose-300'
+                              : inspectedPoint.badge.tone === 'today'
+                                ? 'bg-indigo-500/15 text-indigo-600 dark:text-indigo-300'
+                                : 'bg-cyan-500/15 text-cyan-700 dark:text-cyan-300'
                           }`}
                         >
                           {inspectedPoint.badge.label}
@@ -1753,6 +1828,13 @@ export function VariableWorkspaceView({
                       </button>
                     </div>
                   </div>
+
+                  {inspectedPoint.deficitWarning && (
+                    <div className="mt-1.5 flex items-center gap-1.5 rounded-lg bg-rose-500/12 px-2 py-1 text-[10px] font-semibold text-rose-700 dark:text-rose-300">
+                      <AlertTriangle className="h-3 w-3 shrink-0 text-rose-500" />
+                      <span>{inspectedPoint.deficitWarning}</span>
+                    </div>
+                  )}
 
                   <div className="mt-1.5 grid max-h-32 grid-cols-1 gap-x-4 gap-y-1 overflow-y-auto sm:grid-cols-2 lg:grid-cols-3">
                     {inspectedPoint.rows.map((row) => (
@@ -2028,15 +2110,64 @@ export function VariableWorkspaceView({
                     </label>
                   );
                 })}
+
+                {/* Fila de la bolsa de Efectivo del sueldo (0% · desactivada por defecto) */}
+                {(simulatedProjection.monthlyInvertibleTodayEur > 0 ||
+                  simulationPlan.operations.length > 0) && (
+                  <label
+                    className={`flex cursor-pointer items-center justify-between gap-2.5 px-3 py-2.5 transition-all select-none sm:gap-3 sm:px-4 sm:py-3 ${
+                      isSalaryCashEnabled
+                        ? 'bg-white hover:bg-slate-50/90 dark:bg-transparent dark:hover:bg-slate-800/40'
+                        : 'bg-slate-50/50 opacity-55 hover:opacity-80 dark:bg-slate-950/35'
+                    }`}
+                  >
+                    <div className="flex min-w-0 items-start gap-2 sm:gap-2.5">
+                      <input
+                        type="checkbox"
+                        checked={isSalaryCashEnabled}
+                        onChange={handleToggleSalaryCash}
+                        aria-label={`Mostrar ${SALARY_CASH_NAME} en los gráficos`}
+                        className="mt-1 h-4 w-4 shrink-0 rounded border-slate-300 accent-indigo-600"
+                      />
+                      <span className="mt-1.5 h-2.5 w-2.5 shrink-0 rounded-full bg-slate-500" />
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <p className="truncate text-xs font-semibold text-slate-900 sm:text-sm dark:text-white">
+                            {SALARY_CASH_NAME}
+                          </p>
+                          <span className="inline-flex items-center gap-0.5 rounded bg-slate-200/80 px-1.5 py-0.5 text-[9px] font-semibold text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+                            <Wallet className="h-2.5 w-2.5" />
+                            Sueldo
+                          </span>
+                        </div>
+                        <p className="mt-0.5 truncate text-[11px] text-slate-500 dark:text-slate-400">
+                          Bolsa de efectivo del sueldo no desviado ni invertido
+                          ({formatEur(simulatedProjection.monthlyInvertibleTodayEur, privacyMode)}
+                          /mes invertible)
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="shrink-0 text-right">
+                      <div className="tabular-nums-pro text-sm font-bold text-slate-600 sm:text-base dark:text-slate-300">
+                        {applyInflation
+                          ? formatSignedPct(
+                              ((1 / (1 + inflationRatePct / 100)) - 1) * 100,
+                            )
+                          : '0,00%'}
+                      </div>
+                      <p className="text-[10px] text-slate-500 dark:text-slate-400">
+                        sin remuneración
+                      </p>
+                    </div>
+                  </label>
+                )}
               </div>
             )}
           </div>
 
-          {/* En móvil (<lg): Checkpoints y Simulador debajo de la lista */}
-          <div className="space-y-4 lg:hidden">
-            {checkpointsPanel}
-            {reservedParametersPanel}
-          </div>
+          {/* En móvil (<lg): Checkpoints -> Sueldo y Gastos -> Operaciones debajo de la lista */}
+          <div className="lg:hidden">{leftStackPanels}</div>
         </div>
       </div>
     </section>

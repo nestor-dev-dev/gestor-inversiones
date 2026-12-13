@@ -1,5 +1,6 @@
 import type { PortfolioHolding } from './asset';
 import type { PortfolioCheckpoint } from './checkpoint';
+import type { SimulationPlan } from './simulation';
 
 export type RebalanceMode = 'by_holding' | 'by_category';
 
@@ -40,6 +41,8 @@ export interface PortfolioState {
   readonly holdings: readonly PortfolioHolding[];
   /** Instantáneas diarias históricas del patrimonio (pasado -> hoy) */
   readonly checkpoints?: readonly PortfolioCheckpoint[];
+  /** Plan de simulación futura: horizonte, sueldo/gastos y operaciones */
+  readonly simulationPlan?: SimulationPlan;
   readonly rebalanceConfig: RebalanceConfig;
   readonly emergencyFundConfig: EmergencyFundConfig;
   readonly platformLimitsConfig: PlatformLimitsConfig;
