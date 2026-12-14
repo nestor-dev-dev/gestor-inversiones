@@ -7,6 +7,7 @@ export interface ZoomPresetOption {
   readonly label: string;
   readonly mobileLabel?: string;
   readonly title?: string;
+  readonly disabled?: boolean;
   readonly window: ChartZoomWindow;
 }
 
@@ -49,8 +50,8 @@ function clampWindow(
   }
 
   return {
-    start: Math.round(s * 1000) / 1000,
-    end: Math.round(e * 1000) / 1000,
+    start: Math.round(s * 10000) / 10000,
+    end: Math.round(e * 10000) / 10000,
   };
 }
 
@@ -175,28 +176,32 @@ export function TimelineZoomSlider({
             <div className="flex items-center gap-0.5 sm:gap-1">
               {presets.map((preset) => {
                 const isActive =
-                  activePresetId !== undefined && activePresetId !== null
+                  !preset.disabled &&
+                  (activePresetId !== undefined && activePresetId !== null
                     ? activePresetId === preset.id
                     : Math.abs(window.start - preset.window.start) < 0.25 &&
-                      Math.abs(window.end - preset.window.end) < 0.25;
+                      Math.abs(window.end - preset.window.end) < 0.25);
                 return (
                   <button
                     key={preset.id}
                     type="button"
+                    disabled={preset.disabled}
                     title={preset.title}
                     onClick={() => {
-                      const clamped = clampWindow(
-                        preset.window.start,
-                        preset.window.end,
-                        minSpan,
-                      );
+                      if (preset.disabled) return;
                       if (onSelectPreset) {
-                        onSelectPreset({ ...preset, window: clamped });
+                        onSelectPreset(preset);
                       } else {
-                        onChange(clamped);
+                        onChange(
+                          clampWindow(
+                            preset.window.start,
+                            preset.window.end,
+                            minSpan,
+                          ),
+                        );
                       }
                     }}
-                    className={`rounded-md px-1.5 py-0.5 text-[10px] font-semibold whitespace-nowrap transition-colors ${
+                    className={`rounded-md px-1.5 py-0.5 text-[10px] font-semibold whitespace-nowrap transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
                       isActive
                         ? 'bg-indigo-600 text-white'
                         : 'border border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800/80 dark:text-slate-300 dark:hover:bg-slate-700'
@@ -285,7 +290,7 @@ export function TimelineZoomSlider({
             type="range"
             min={0}
             max={100}
-            step={0.05}
+            step={0.01}
             value={window.start}
             aria-label="Inicio del zoom temporal"
             onChange={(e) => handleStartInput(Number(e.target.value))}
@@ -298,7 +303,7 @@ export function TimelineZoomSlider({
             type="range"
             min={0}
             max={100}
-            step={0.05}
+            step={0.01}
             value={window.end}
             aria-label="Fin del zoom temporal"
             onChange={(e) => handleEndInput(Number(e.target.value))}

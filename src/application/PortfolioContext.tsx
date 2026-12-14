@@ -10,7 +10,7 @@ import {
   type ReactNode,
 } from 'react';
 import {
-  createDemoPortfolioState,
+  createDemoPortfolioWithCheckpoints,
   createEmptyPortfolioState,
 } from '../data/seedPortfolio';
 import {
@@ -56,7 +56,6 @@ import {
   getLocalTodayDateKey,
   mergeConsecutiveCheckpoints,
   updateCheckpoint as updateCheckpointDomain,
-  upsertDailyCheckpoint,
   type CheckpointStalenessStatus,
 } from '../domain/services/checkpointService';
 import {
@@ -190,152 +189,6 @@ function slugifyExportName(name: string): string {
     .replace(/[^a-z0-9]+/g, '-')
     .replace(/^-+|-+$/g, '')
     .slice(0, 32);
-}
-
-function offsetDateKeyFromToday(daysAgo: number): string {
-  const d = new Date();
-  d.setDate(d.getDate() - daysAgo);
-  return getLocalTodayDateKey(d);
-}
-
-/**
- * Genera 12 checkpoints realistas a lo largo de 24 meses previos a la fase fuerte de inversión.
- */
-function buildDemoCheckpoints(
-  holdings: readonly PortfolioHolding[],
-): PortfolioCheckpoint[] {
-  const cashOnly = holdings.filter(
-    (h) => CATEGORY_METADATA[h.category].group === 'cash',
-  );
-  const investments = holdings.filter(
-    (h) => CATEGORY_METADATA[h.category].group === 'investment',
-  );
-
-  const stages: ReadonlyArray<{
-    readonly daysAgo: number;
-    readonly invCoverage: number;
-    readonly cashFactor: number;
-    readonly invFactor: number;
-    readonly note: string;
-  }> = [
-    {
-      daysAgo: 720,
-      invCoverage: 0,
-      cashFactor: 0.45,
-      invFactor: 0,
-      note: 'Inicio colchón de emergencia',
-    },
-    {
-      daysAgo: 630,
-      invCoverage: 0.2,
-      cashFactor: 0.72,
-      invFactor: 0.14,
-      note: 'Primeras pruebas manuales',
-    },
-    {
-      daysAgo: 540,
-      invCoverage: 0.4,
-      cashFactor: 0.85,
-      invFactor: 0.25,
-      note: 'Alta en fondos indexados + oro testimonial',
-    },
-    {
-      daysAgo: 450,
-      invCoverage: 0.65,
-      cashFactor: 0.9,
-      invFactor: 0.38,
-      note: 'Aportación manual trimestral',
-    },
-    {
-      daysAgo: 365,
-      invCoverage: 0.85,
-      cashFactor: 0.95,
-      invFactor: 0.5,
-      note: 'Cartera base casi completa',
-    },
-    {
-      daysAgo: 275,
-      invCoverage: 1,
-      cashFactor: 0.92,
-      invFactor: 0.63,
-      note: 'Refuerzo manual 80/18/2',
-    },
-    {
-      daysAgo: 210,
-      invCoverage: 1,
-      cashFactor: 0.96,
-      invFactor: 0.59,
-      note: 'Corrección temporal de mercado',
-    },
-    {
-      daysAgo: 150,
-      invCoverage: 1,
-      cashFactor: 0.88,
-      invFactor: 0.74,
-      note: 'Compra manual aprovechando caída',
-    },
-    {
-      daysAgo: 90,
-      invCoverage: 1,
-      cashFactor: 0.95,
-      invFactor: 0.84,
-      note: 'Aporte puntual pre-nómina fija',
-    },
-    {
-      daysAgo: 5,
-      invCoverage: 1,
-      cashFactor: 0.98,
-      invFactor: 0.96,
-      note: 'Ajuste de liquidez',
-    },
-    {
-      daysAgo: 2,
-      invCoverage: 1,
-      cashFactor: 0.99,
-      invFactor: 0.985,
-      note: 'Rebalanceo sin ventas',
-    },
-    {
-      daysAgo: 0,
-      invCoverage: 1,
-      cashFactor: 1,
-      invFactor: 1,
-      note: 'Inicio Etapa 1 (Actual)',
-    },
-  ];
-
-  let list: PortfolioCheckpoint[] = [];
-  for (const stage of stages) {
-    const invCount =
-      stage.invCoverage <= 0
-        ? 0
-        : Math.max(1, Math.ceil(investments.length * stage.invCoverage));
-
-    const scaledCash = cashOnly.map((h) => ({
-      ...h,
-      amountEur: Math.max(
-        0,
-        Math.round(h.amountEur * stage.cashFactor * 100) / 100,
-      ),
-    }));
-
-    const scaledInv = investments.slice(0, invCount).map((h, idx) => {
-      const wave = stage.daysAgo === 0 ? 1 : 1 + ((idx % 3) - 1) * 0.04;
-      return {
-        ...h,
-        amountEur: Math.max(
-          0,
-          Math.round(h.amountEur * stage.invFactor * wave * 100) / 100,
-        ),
-      };
-    });
-
-    list = upsertDailyCheckpoint(list, [...scaledCash, ...scaledInv], {
-      dateKey: offsetDateKeyFromToday(stage.daysAgo),
-      note: stage.note,
-    });
-  }
-  return list;
 }
 
 interface AssetFallbackSpec {
@@ -678,7 +531,6 @@ export function PortfolioProvider({
     savedRepository.load(),
   );
 
-  // Refs para evitar sobrescrituras al montar, cambiar de perfil, importar o cargar demo
   const lastSyncedStateRef = useRef<PortfolioState>(state);
   const skipNextAutoSaveRef = useRef(false);
 
@@ -992,10 +844,6 @@ export function PortfolioProvider({
     dispatch({ type: 'SET_THEME', payload: theme });
   }, []);
 
-  // =========================================================================
-  // GESTIÓN DE CARTERAS GUARDADAS EN LOCAL (con autoguardado y duplicado)
-  // =========================================================================
-
   const saveCurrentPortfolioLocally = useCallback(
     (input: {
       readonly name: string;
@@ -1117,7 +965,6 @@ export function PortfolioProvider({
         source.name,
         savedStore.profiles.map((p) => p.name),
       );
-      // Los duplicados nacen con autoguardado desactivado para experimentar con seguridad
       const copy: SavedLocalPortfolio = {
         id: generateSavedPortfolioId(),
         name: copyName,
@@ -1147,10 +994,6 @@ export function PortfolioProvider({
     }));
   }, []);
 
-  // =========================================================================
-  // EXPORTACIÓN / IMPORTACIÓN / DEMO / RESET
-  // =========================================================================
-
   const exportPortfolioJson = useCallback(() => {
     const content = serializePortfolioToJson({ ...state, simulationPlan });
     const slug = activeSavedPortfolio
@@ -1179,7 +1022,6 @@ export function PortfolioProvider({
     (jsonText: string): BackupParseResult => {
       const result = parsePortfolioFromJson(jsonText);
       if (result.ok) {
-        // Desvincula cualquier perfil guardado activo para no sobrescribirlo al importar otro JSON
         skipNextAutoSaveRef.current = true;
         setSavedStore((prev) => ({ ...prev, activeProfileId: null }));
         dispatch({ type: 'REPLACE_STATE', payload: result.state });
@@ -1190,14 +1032,15 @@ export function PortfolioProvider({
   );
 
   const loadDemoPortfolio = useCallback(() => {
-    const demo = createDemoPortfolioState();
+    const { state: demo, checkpoints: demoCheckpoints } =
+      createDemoPortfolioWithCheckpoints();
     skipNextAutoSaveRef.current = true;
     setSavedStore((prev) => ({ ...prev, activeProfileId: null }));
     dispatch({
       type: 'REPLACE_STATE',
       payload: {
         ...demo,
-        checkpoints: buildDemoCheckpoints(demo.holdings),
+        checkpoints: demoCheckpoints,
         simulationPlan: buildMasterStrategyPlan(demo.holdings),
         uiPreferences: state.uiPreferences,
       },

@@ -5,10 +5,12 @@ import {
   BookmarkCheck,
   Calendar,
   Check,
+  ChevronDown,
   GitMerge,
   Pencil,
   Plus,
   RefreshCw,
+  Search,
   Trash2,
   X,
 } from 'lucide-react';
@@ -52,6 +54,9 @@ interface EditorState {
   readonly rows: readonly EditableSnapshotRow[];
 }
 
+const INITIAL_VISIBLE_CHECKPOINTS = 25;
+const LOAD_MORE_STEP = 50;
+
 function formatDateEs(dateKey: string): string {
   const [y, m, d] = dateKey.split('-').map(Number);
   if (!y || !m || !d) return dateKey;
@@ -76,6 +81,14 @@ function parseAmountText(raw: string): number {
   return Number.isFinite(parsed) && parsed >= 0
     ? Math.round((parsed + Number.EPSILON) * 100) / 100
     : 0;
+}
+
+function normalizeQuery(text: string): string {
+  return text
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .trim();
 }
 
 const SOURCE_BADGES: Record<
@@ -115,6 +128,8 @@ export function CheckpointsManagerPanel({
   const [editor, setEditor] = useState<EditorState | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
   const [selectedIds, setSelectedIds] = useState<readonly string[]>([]);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [visibleLimit, setVisibleLimit] = useState(INITIAL_VISIBLE_CHECKPOINTS);
 
   const sortedAsc = useMemo(
     () => sortCheckpointsChronologically(checkpoints),
@@ -148,8 +163,34 @@ export function CheckpointsManagerPanel({
 
   const sortedDesc = useMemo(() => [...sortedAsc].reverse(), [sortedAsc]);
 
+  const filteredDesc = useMemo(() => {
+    const q = normalizeQuery(searchQuery);
+    if (!q) return sortedDesc;
+    return sortedDesc.filter((cp) => {
+      const haystack = normalizeQuery(
+        `${cp.date} ${formatDateEs(cp.date)} ${cp.note ?? ''}`,
+      );
+      return haystack.includes(q);
+    });
+  }, [searchQuery, sortedDesc]);
+
+  const visibleCheckpoints = useMemo(
+    () => filteredDesc.slice(0, visibleLimit),
+    [filteredDesc, visibleLimit],
+  );
+
+  const remainingHiddenCount = Math.max(
+    0,
+    filteredDesc.length - visibleCheckpoints.length,
+  );
+
+  // Solo sugiere fusionar ráfagas cortas reales (<= 14 días y <= 10 checkpoints),
+  // evitando falsos positivos en históricos periódicos semanales/bisemanales de varios años.
   const nearbyGroups = useMemo(
-    () => findNearbyMergeCandidates(sortedAsc, 7),
+    () =>
+      findNearbyMergeCandidates(sortedAsc, 7).filter(
+        (group) => group.spanDays <= 14 && group.checkpointIds.length <= 10,
+      ),
     [sortedAsc],
   );
 
@@ -569,7 +610,7 @@ export function CheckpointsManagerPanel({
         </div>
       )}
 
-      {/* Sugerencia automática de fusión cuando hay varios checkpoints muy seguidos (<= 7 días) */}
+      {/* Sugerencia automática de fusión para ráfagas cortas de cambios */}
       {nearbyGroups.length > 0 && validSelectedIds.length < 2 && (
         <div className="mt-3 space-y-1.5">
           {nearbyGroups.map((group) => (
@@ -629,15 +670,49 @@ export function CheckpointsManagerPanel({
         </div>
       )}
 
-      {/* Listado de checkpoints */}
+      {/* Buscador rápido cuando hay muchos checkpoints */}
+      {sortedDesc.length > INITIAL_VISIBLE_CHECKPOINTS && (
+        <div className="relative mt-3">
+          <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+          <input
+            type="text"
+            value={searchQuery}
+            onChange={(e) => {
+              setSearchQuery(e.target.value);
+              setVisibleLimit(INITIAL_VISIBLE_CHECKPOINTS);
+            }}
+            placeholder="Filtrar por año, fecha o nota (ej. 2023, dic, DCA)..."
+            className="w-full rounded-lg border border-slate-200 bg-slate-50/80 py-1.5 pr-7 pl-8 text-[11px] text-slate-900 placeholder:text-slate-400 focus:border-indigo-500 focus:bg-white focus:outline-none dark:border-slate-800 dark:bg-slate-950/60 dark:text-slate-100"
+          />
+          {searchQuery && (
+            <button
+              type="button"
+              onClick={() => {
+                setSearchQuery('');
+                setVisibleLimit(INITIAL_VISIBLE_CHECKPOINTS);
+              }}
+              aria-label="Limpiar filtro de checkpoints"
+              className="absolute top-1/2 right-2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
+            >
+              <X className="h-3 w-3" />
+            </button>
+          )}
+        </div>
+      )}
+
+      {/* Listado paginado de checkpoints */}
       {sortedDesc.length === 0 ? (
         <div className="mt-3 rounded-xl border border-dashed border-slate-300 bg-slate-50/60 p-4 text-center text-xs text-slate-500 dark:border-slate-800 dark:bg-slate-950/40 dark:text-slate-400">
           Todavía no hay checkpoints guardados. Se creará uno automáticamente
           cada día que modifiques tu cartera, o puedes añadir fechas arriba.
         </div>
+      ) : filteredDesc.length === 0 ? (
+        <div className="mt-3 rounded-xl border border-dashed border-slate-300 bg-slate-50/60 p-4 text-center text-xs text-slate-500 dark:border-slate-800 dark:bg-slate-950/40 dark:text-slate-400">
+          No hay checkpoints que coincidan con "{searchQuery}".
+        </div>
       ) : (
         <div className="mt-3 max-h-72 divide-y divide-slate-100 overflow-y-auto rounded-xl border border-slate-200/80 dark:divide-slate-800/70 dark:border-slate-800">
-          {sortedDesc.map((cp) => {
+          {visibleCheckpoints.map((cp) => {
             const isToday = cp.date === todayKey;
             const isLatest = latestCheckpoint?.id === cp.id;
             const checked = validSelectedIds.includes(cp.id);
@@ -739,6 +814,19 @@ export function CheckpointsManagerPanel({
               </div>
             );
           })}
+
+          {remainingHiddenCount > 0 && (
+            <button
+              type="button"
+              onClick={() => setVisibleLimit((prev) => prev + LOAD_MORE_STEP)}
+              className="flex w-full items-center justify-center gap-1.5 bg-slate-50/90 px-3 py-2 text-[11px] font-semibold text-indigo-600 transition-colors hover:bg-indigo-500/10 dark:bg-slate-950/60 dark:text-indigo-300 dark:hover:bg-indigo-500/15"
+            >
+              <ChevronDown className="h-3.5 w-3.5" />
+              <span>
+                Mostrar más ({remainingHiddenCount} anteriores)
+              </span>
+            </button>
+          )}
         </div>
       )}
     </section>

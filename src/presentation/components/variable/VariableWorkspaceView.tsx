@@ -195,25 +195,55 @@ function niceAxisMax(rawMax: number): number | undefined {
   return roundTo2(step * magnitude);
 }
 
+/** Búsqueda binaria O(log n) con interpolación lineal para ~420+ checkpoints sin lag */
 function sampleTimeSeriesAt(
   points: readonly (readonly [number, number])[],
   targetTs: number,
 ): number {
-  if (points.length === 0) return 0;
+  const n = points.length;
+  if (n === 0) return 0;
   if (targetTs <= points[0][0]) return points[0][1];
-  if (targetTs >= points[points.length - 1][0]) {
-    return points[points.length - 1][1];
-  }
+  if (targetTs >= points[n - 1][0]) return points[n - 1][1];
 
-  for (let i = 1; i < points.length; i += 1) {
-    const [t0, v0] = points[i - 1];
-    const [t1, v1] = points[i];
-    if (targetTs >= t0 && targetTs <= t1) {
-      const ratio = t1 > t0 ? (targetTs - t0) / (t1 - t0) : 0;
-      return roundTo2(v0 + (v1 - v0) * ratio);
+  let lo = 0;
+  let hi = n - 1;
+  while (lo + 1 < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (points[mid][0] <= targetTs) {
+      lo = mid;
+    } else {
+      hi = mid;
     }
   }
-  return 0;
+
+  const [t0, v0] = points[lo];
+  const [t1, v1] = points[hi];
+  const ratio = t1 > t0 ? (targetTs - t0) / (t1 - t0) : 0;
+  return roundTo2(v0 + (v1 - v0) * ratio);
+}
+
+/** Encuentra el índice del timestamp más cercano en O(log n) */
+function findNearestTimestampIndex(
+  timestamps: readonly number[],
+  targetTs: number,
+): number {
+  const n = timestamps.length;
+  if (n <= 1) return 0;
+  if (targetTs <= timestamps[0]) return 0;
+  if (targetTs >= timestamps[n - 1]) return n - 1;
+
+  let lo = 0;
+  let hi = n - 1;
+  while (lo + 1 < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (timestamps[mid] <= targetTs) {
+      lo = mid;
+    } else {
+      hi = mid;
+    }
+  }
+
+  return targetTs - timestamps[lo] <= timestamps[hi] - targetTs ? lo : hi;
 }
 
 function buildSlicedTimestamps(
@@ -528,6 +558,7 @@ export function VariableWorkspaceView({
   );
 
   const handleSelectFuturePreset = useCallback((preset: ZoomPresetOption) => {
+    if (preset.disabled) return;
     if (VALID_FUTURE_ZOOM_PRESETS.has(preset.id as FutureZoomPresetId)) {
       const nextId = preset.id as FutureZoomPresetId;
       setSavedFuturePresetId(nextId);
@@ -829,30 +860,20 @@ export function VariableWorkspaceView({
 
     const yearMs = 365.25 * 24 * 60 * 60 * 1000;
     const todayTs = simulatedProjection.todayTimestampMs;
-    const hasPast = simulatedProjection.pastCheckpointsCount > 0;
+    const hasPast =
+      simulatedProjection.pastCheckpointsCount > 0 && todayTs > firstTs;
     const list: ZoomPresetOption[] = [];
 
-    const pastWindowEnd = hasPast
-      ? Math.max(
-          0.25,
-          toPct(
-            todayTs +
-              Math.max(
-                (todayTs - firstTs) * 0.12,
-                10 * 24 * 60 * 60 * 1000,
-              ),
-          ),
-        )
-      : Math.max(0.25, toPct(todayTs + 0.5 * yearMs));
-
+    // Botón "Pasado": corta ESTRICTAMENTE en Hoy (0 días posteriores a Hoy)
     list.push({
       id: 'past-today',
       label: 'Pasado',
       mobileLabel: 'Pasado',
+      disabled: !hasPast,
       title: hasPast
-        ? 'Ver evolución real desde tus checkpoints hasta Hoy'
-        : 'Enfocar en Hoy (mostrará tu pasado al añadir checkpoints)',
-      window: { start: 0, end: pastWindowEnd },
+        ? 'Ver evolución real desde tu primer checkpoint exactamente hasta Hoy'
+        : 'Se activará al añadir al menos un checkpoint anterior a Hoy',
+      window: { start: 0, end: hasPast ? toPct(todayTs) : 0.05 },
     });
 
     const startBase = hasPast ? 0 : toPct(todayTs);
@@ -891,8 +912,12 @@ export function VariableWorkspaceView({
   ]);
 
   const resolvedSavedFuturePreset = useMemo(() => {
+    const matched = futureZoomPresets.find(
+      (p) => p.id === savedFuturePresetId && !p.disabled,
+    );
+    if (matched) return matched;
     return (
-      futureZoomPresets.find((p) => p.id === savedFuturePresetId) ??
+      futureZoomPresets.find((p) => p.id === '5y' && !p.disabled) ??
       futureZoomPresets.find((p) => p.id === 'all') ??
       null
     );
@@ -921,8 +946,16 @@ export function VariableWorkspaceView({
 
   const visibleFutureWindow = useMemo(() => {
     const { firstTs, spanMs } = futureTimeBounds;
-    const winStartTs = firstTs + (futureZoom.start / 100) * spanMs;
-    const winEndTs = firstTs + (futureZoom.end / 100) * spanMs;
+    const isStrictPastView =
+      activeFuturePresetId === 'past-today' &&
+      simulatedProjection.pastCheckpointsCount > 0;
+
+    const winStartTs = isStrictPastView
+      ? firstTs
+      : firstTs + (futureZoom.start / 100) * spanMs;
+    const winEndTs = isStrictPastView
+      ? simulatedProjection.todayTimestampMs
+      : firstTs + (futureZoom.end / 100) * spanMs;
 
     const allTimestamps = simulatedProjection.timeline.map(
       (pt) => pt.timestampMs,
@@ -994,7 +1027,13 @@ export function VariableWorkspaceView({
       totalPoints,
       deficitRanges,
     };
-  }, [futureTimeBounds, futureZoom, holdingColors, simulatedProjection]);
+  }, [
+    activeFuturePresetId,
+    futureTimeBounds,
+    futureZoom,
+    holdingColors,
+    simulatedProjection,
+  ]);
 
   const visiblePastWindow = useMemo(() => {
     const allYears: number[] = [];
@@ -1070,7 +1109,7 @@ export function VariableWorkspaceView({
       const visibleDays =
         (visibleFutureWindow.winEndTs - visibleFutureWindow.winStartTs) /
         (24 * 60 * 60 * 1000);
-      const showDay = visibleDays < 1100;
+      const showDay = visibleDays < 2000;
       return {
         zoomStartLabel: formatTimestampShortEs(
           visibleFutureWindow.winStartTs,
@@ -1113,22 +1152,17 @@ export function VariableWorkspaceView({
         return null;
       }
 
-      let bestIdx = 0;
-      let bestDiff = Math.abs(visibleFutureWindow.timestamps[0] - targetTs);
-      for (let i = 1; i < visibleFutureWindow.timestamps.length; i += 1) {
-        const diff = Math.abs(visibleFutureWindow.timestamps[i] - targetTs);
-        if (diff < bestDiff) {
-          bestDiff = diff;
-          bestIdx = i;
-        }
-      }
+      const bestIdx = findNearestTimestampIndex(
+        visibleFutureWindow.timestamps,
+        targetTs,
+      );
 
       const ts = visibleFutureWindow.timestamps[bestIdx];
       const meta = timelineMetaByTs.get(ts);
       const visibleDays =
         (visibleFutureWindow.winEndTs - visibleFutureWindow.winStartTs) /
         (24 * 60 * 60 * 1000);
-      const showDay = Boolean(meta && !meta.isFuture) || visibleDays < 1100;
+      const showDay = Boolean(meta && !meta.isFuture) || visibleDays < 2000;
       const totalVal = visibleFutureWindow.totalValues[bestIdx] ?? 0;
 
       const rows: InspectorAssetSlice[] = [...visibleFutureWindow.series]
@@ -1475,6 +1509,17 @@ export function VariableWorkspaceView({
             }
           : undefined;
 
+      // Cuando hay muchos checkpoints visibles (>28), ocultamos los círculos individuales
+      // para que la curva salga afilada y limpia como una gráfica de trading profesional.
+      let visibleCheckpointsCount = 0;
+      for (const [ts] of totalPoints) {
+        if (timelineMetaByTs.get(ts)?.isCheckpoint) {
+          visibleCheckpointsCount += 1;
+        }
+      }
+      const showCheckpointDots = visibleCheckpointsCount <= 28;
+      const isDenseCurve = totalPoints.length > 100;
+
       if (isAccumulated) {
         const stackedSeries = series.map((s) => ({
           name: truncateName(s.name, isDesktop ? 24 : 18),
@@ -1484,7 +1529,7 @@ export function VariableWorkspaceView({
           smooth: false,
           showSymbol: false,
           clip: true,
-          lineStyle: { width: 1.5, color: s.color },
+          lineStyle: { width: isDenseCurve ? 1.2 : 1.5, color: s.color },
           itemStyle: { color: s.color },
           areaStyle: {
             color: s.color,
@@ -1499,11 +1544,12 @@ export function VariableWorkspaceView({
           const isDeficit = Boolean(meta?.hasDeficit);
           const isCp = Boolean(meta?.isCheckpoint);
           const isToday = Boolean(meta?.isToday);
+          const showDot = isDeficit || isToday || (showCheckpointDots && isCp);
 
           return {
             value: [ts, val] as [number, number],
-            symbol: isDeficit || isCp || isToday ? 'circle' : 'none',
-            symbolSize: isDeficit ? 8 : isToday ? 8 : 5,
+            symbol: showDot ? 'circle' : 'none',
+            symbolSize: isDeficit ? 8 : isToday ? 7 : 5,
             itemStyle: isDeficit
               ? {
                   color: '#ef4444',
@@ -1528,12 +1574,12 @@ export function VariableWorkspaceView({
           clip: true,
           z: 20,
           lineStyle: {
-            width: 3,
+            width: isDenseCurve ? 2 : 3,
             color: totalLineColor,
-            shadowBlur: 8,
+            shadowBlur: isDenseCurve ? 4 : 8,
             shadowColor: isDark
-              ? 'rgba(255, 255, 255, 0.3)'
-              : 'rgba(15, 23, 42, 0.18)',
+              ? 'rgba(255, 255, 255, 0.25)'
+              : 'rgba(15, 23, 42, 0.16)',
           },
           itemStyle: { color: totalLineColor },
           emphasis: { disabled: true },
@@ -1590,7 +1636,7 @@ export function VariableWorkspaceView({
         smooth: false,
         showSymbol: false,
         clip: true,
-        lineStyle: { width: 2.2, color: s.color },
+        lineStyle: { width: isDenseCurve ? 1.8 : 2.2, color: s.color },
         itemStyle: { color: s.color },
         emphasis: { disabled: true },
         ...(idx === 0 && combinedMarkLine ? { markLine: combinedMarkLine } : {}),

@@ -1,4 +1,4 @@
-import type { PortfolioHolding } from '../domain/models/asset';
+import type { PortfolioCheckpoint } from '../domain/models/checkpoint';
 import {
   DEFAULT_EMERGENCY_FUND_CONFIG,
   DEFAULT_PLATFORM_LIMITS_CONFIG,
@@ -6,6 +6,7 @@ import {
   PORTFOLIO_SCHEMA_VERSION,
   type PortfolioState,
 } from '../domain/models/portfolio';
+import { buildDemoPortfolioDataset } from './demoHistoryGenerator';
 
 export function createEmptyPortfolioState(): PortfolioState {
   return {
@@ -24,176 +25,39 @@ export function createEmptyPortfolioState(): PortfolioState {
 }
 
 /**
- * Plantilla de ejemplo inspirada en la hoja de distribución y el manual de estrategia,
- * útil para probar todos los gráficos, KPIs y el rebalanceo sin ventas en 1 clic.
+ * Crea la cartera demo junto con sus ~420 checkpoints históricos de 5 años
+ * garantizando que los saldos de Hoy coinciden al céntimo con el último checkpoint.
  */
-export function createDemoPortfolioState(): PortfolioState {
+export function createDemoPortfolioWithCheckpoints(): {
+  readonly state: PortfolioState;
+  readonly checkpoints: readonly PortfolioCheckpoint[];
+} {
   const now = new Date().toISOString();
+  const dataset = buildDemoPortfolioDataset();
 
-  const demoHoldings: PortfolioHolding[] = [
-    {
-      id: 'demo-lg-acwi-imi',
-      category: 'equity_funds',
-      name: 'L&G MSCI ACWI IMI Equity Index Fund Class I EUR UnHedged Acc',
-      productName: 'MSCI ACWI IMI (Mundo Completo + Small Caps)',
-      provider: 'Legal & General (L&G)',
-      catalogProductId: 'eq-msci-acwi-imi',
-      catalogVariantId: 'lg-acwi-imi',
-      isCustom: false,
-      amountEur: 190.17,
-      isin: 'IE0003P15332',
-      ter: 0.16,
-      taxTreatment: 'traspasable',
-      platform: 'MyInvestor',
-      platformRegion: 'es',
-      notes: 'Motor global de largo plazo.',
-      updatedAt: now,
-    },
-    {
-      id: 'demo-myinvestor-nasdaq',
-      category: 'equity_funds',
-      name: 'MyInvestor Nasdaq 100, FI',
-      productName: 'Nasdaq 100 (Tecnología EE.UU.)',
-      provider: 'MyInvestor',
-      catalogProductId: 'eq-nasdaq-100',
-      catalogVariantId: 'myinvestor-nasdaq-100',
-      isCustom: false,
-      amountEur: 125.58,
-      isin: 'ES0165265002',
-      ter: 0.41,
-      taxTreatment: 'traspasable',
-      platform: 'MyInvestor',
-      platformRegion: 'es',
-      notes: 'Acelerador tecnológico (horquilla objetivo 15%-25%).',
-      updatedAt: now,
-    },
-    {
-      id: 'demo-vanguard-st-bond',
-      category: 'fixed_income_funds',
-      name: 'Vanguard Global Short-Term Bond Index Fund EUR Hedged Acc',
-      productName: 'Renta Fija Global Corto Plazo (EUR Hedged)',
-      provider: 'Vanguard',
-      catalogProductId: 'rf-global-short-term',
-      catalogVariantId: 'vanguard-global-st-bond',
-      isCustom: false,
-      amountEur: 10,
-      isin: 'IE00BH65QP47',
-      ter: 0.15,
-      taxTreatment: 'traspasable',
-      platform: 'MyInvestor',
-      platformRegion: 'es',
-      notes: 'Posición base del escudo de renta fija.',
-      updatedAt: now,
-    },
-    {
-      id: 'demo-ishares-gold',
-      category: 'gold',
-      name: 'iShares Physical Gold ETC',
-      productName: 'Oro Físico (ETC Respaldado 100% en Lingotes)',
-      provider: 'iShares (BlackRock)',
-      catalogProductId: 'gold-physical-etc',
-      catalogVariantId: 'ishares-gold-etc',
-      isCustom: false,
-      amountEur: 10,
-      isin: 'IE00B4ND3602',
-      ticker: 'PPFB',
-      ter: 0.12,
-      taxTreatment: 'no_traspasable',
-      platform: 'Trade Republic',
-      platformRegion: 'es',
-      notes: 'Posición testimonial de aprendizaje en Plan de Inversión.',
-      updatedAt: now,
-    },
-    {
-      id: 'demo-btc-revolutx',
-      category: 'crypto',
-      name: 'Bitcoin (BTC)',
-      productName: 'Bitcoin (BTC)',
-      provider: 'Revolut X (Maker / Manual)',
-      catalogProductId: 'crypto-btc',
-      catalogVariantId: 'btc-revolut-x',
-      isCustom: false,
-      amountEur: 130.44,
-      ticker: 'BTC',
-      ter: 0,
-      taxTreatment: 'no_traspasable',
-      platform: 'Revolut X',
-      platformRegion: 'eu_foreign',
-      notes: 'Posición asimétrica.',
-      updatedAt: now,
-    },
-    {
-      id: 'demo-tr-remunerada',
-      category: 'remunerated_account',
-      name: 'Cuenta Remunerada Trade Republic',
-      productName: 'Cuenta Remunerada Trade Republic',
-      provider: 'Trade Republic (IBAN ES)',
-      catalogProductId: 'rem-trade-republic',
-      catalogVariantId: 'tr-remunerada-es',
-      isCustom: false,
-      amountEur: 10.01,
-      ter: 0,
-      expectedAnnualReturnPct: 2.5,
-      taxTreatment: 'retencion_origen',
-      platform: 'Trade Republic',
-      platformRegion: 'es',
-      notes: 'Colchón remunerado con retención automática.',
-      updatedAt: now,
-    },
-    {
-      id: 'demo-imagin',
-      category: 'non_remunerated_account',
-      name: 'Cuenta Corriente Imagin',
-      productName: 'Imagin (CaixaBank)',
-      provider: 'Imagin',
-      catalogProductId: 'cash-imagin',
-      catalogVariantId: 'imagin-corriente',
-      isCustom: false,
-      amountEur: 42.65,
-      ter: 0,
-      taxTreatment: 'exento_o_na',
-      platform: 'Imagin',
-      platformRegion: 'es',
-      updatedAt: now,
-    },
-    {
-      id: 'demo-revolut-cash',
-      category: 'non_remunerated_account',
-      name: 'Cuenta Corriente Revolut',
-      productName: 'Revolut (Cuenta Corriente)',
-      provider: 'Revolut',
-      catalogProductId: 'cash-revolut',
-      catalogVariantId: 'revolut-corriente',
-      isCustom: false,
-      amountEur: 18.51,
-      ter: 0,
-      taxTreatment: 'exento_o_na',
-      platform: 'Revolut',
-      platformRegion: 'es',
-      updatedAt: now,
-    },
-  ];
-
-  return {
+  const state: PortfolioState = {
     schemaVersion: PORTFOLIO_SCHEMA_VERSION,
-    holdings: demoHoldings,
+    holdings: dataset.holdings,
     rebalanceConfig: {
       mode: 'by_holding',
       excludeCashFromTargets: true,
-      targets: [
-        { targetId: 'demo-lg-acwi-imi', targetPercent: 80 },
-        {
-          targetId: 'demo-myinvestor-nasdaq',
-          targetPercent: 18,
-          minBandPercent: 15,
-          maxBandPercent: 25,
-        },
-        { targetId: 'demo-btc-revolutx', targetPercent: 2 },
-      ],
+      targets: dataset.rebalanceTargets,
     },
     emergencyFundConfig: { ...DEFAULT_EMERGENCY_FUND_CONFIG },
     platformLimitsConfig: { ...DEFAULT_PLATFORM_LIMITS_CONFIG },
     uiPreferences: { ...DEFAULT_UI_PREFERENCES },
     lastUpdatedAt: now,
   };
+
+  return {
+    state,
+    checkpoints: dataset.checkpoints,
+  };
+}
+
+/**
+ * Plantilla de ejemplo (estado base sin checkpoints embebidos, útil para tests y backups).
+ */
+export function createDemoPortfolioState(): PortfolioState {
+  return createDemoPortfolioWithCheckpoints().state;
 }
