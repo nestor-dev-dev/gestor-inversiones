@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useMemo, useRef, useState } from 'react';
 import type { ECElementEvent, EChartsOption } from 'echarts';
 import {
   AlertOctagon,
@@ -67,6 +67,10 @@ export function PlatformsAndSafetyView({
   } = usePortfolio();
 
   const [showLimitsConfig, setShowLimitsConfig] = useState(false);
+  const legendSelectedRef = useRef<Readonly<Record<string, boolean>>>({
+    Inversión: true,
+    Efectivo: true,
+  });
 
   const isDark = state.uiPreferences.theme === 'dark';
   const privacyMode = state.uiPreferences.privacyMode;
@@ -77,9 +81,32 @@ export function PlatformsAndSafetyView({
     return CATEGORY_METADATA[highlight.category].group;
   }, [highlight]);
 
+  const handleLegendSelectChanged = useCallback(
+    (selected: Readonly<Record<string, boolean>>) => {
+      legendSelectedRef.current = selected;
+      const invVisible = selected['Inversión'] ?? true;
+      const cashVisible = selected['Efectivo'] ?? true;
+
+      if (
+        (!invVisible && activeGroup === 'investment') ||
+        (!cashVisible && activeGroup === 'cash')
+      ) {
+        onHighlightChange?.(null);
+      }
+    },
+    [activeGroup, onHighlightChange],
+  );
+
   const handleChartElementClick = useCallback(
     (params: ECElementEvent) => {
       if (!onHighlightChange) return;
+
+      // Si el usuario ya desactivó una serie en la leyenda (ej. solo ve Efectivo),
+      // pulsar las barras únicamente muestra el detalle sin forzar un redibujado ni reactivar nada.
+      const invVisible = legendSelectedRef.current['Inversión'] ?? true;
+      const cashVisible = legendSelectedRef.current['Efectivo'] ?? true;
+      if (!invVisible || !cashVisible) return;
+
       const clickedGroup: LiquidityGroup | null =
         params.seriesName === 'Efectivo'
           ? 'cash'
@@ -390,6 +417,7 @@ export function PlatformsAndSafetyView({
               height={chartHeight}
               onElementClick={handleChartElementClick}
               onBlankClick={handleChartBlankClick}
+              onLegendSelectChanged={handleLegendSelectChanged}
             />
           </div>
 

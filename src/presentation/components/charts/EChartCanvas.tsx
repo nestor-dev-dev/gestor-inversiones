@@ -15,6 +15,10 @@ interface EChartCanvasProps {
   readonly height?: number | string;
   readonly onElementClick?: (params: ECElementEvent) => void;
   readonly onBlankClick?: () => void;
+  /** Notifica cuando el usuario activa o desactiva series desde la leyenda nativa de ECharts */
+  readonly onLegendSelectChanged?: (
+    selected: Readonly<Record<string, boolean>>,
+  ) => void;
   /** Activa zoom y pan universales (Ctrl+rueda, Ctrl +/-/0, pinch 2 dedos, arrastre) */
   readonly enableZoomControls?: boolean;
   /** Si es true (candado cerrado), 1 dedo/arrastre recorre puntos en vez de desplazar el gráfico */
@@ -60,6 +64,56 @@ function getSeriesCount(option: EChartsOption): number {
   const s = option.series;
   if (Array.isArray(s)) return s.length;
   return s ? 1 : 0;
+}
+
+function getSeriesNames(option: EChartsOption): Set<string> {
+  const names = new Set<string>();
+  const raw = option.series;
+  const list = Array.isArray(raw) ? raw : raw ? [raw] : [];
+  for (const s of list) {
+    if (s && typeof s === 'object' && typeof s.name === 'string' && s.name) {
+      names.add(s.name);
+    }
+  }
+  return names;
+}
+
+/**
+ * Conserva las series ocultadas manualmente en la leyenda nativa de ECharts
+ * al volver a ejecutar `setOption(..., { notMerge: true })`.
+ */
+function applyPreservedLegendSelection(
+  option: EChartsOption,
+  saved: Readonly<Record<string, boolean>>,
+): EChartsOption {
+  const savedKeys = Object.keys(saved);
+  if (
+    savedKeys.length === 0 ||
+    !option.legend ||
+    Array.isArray(option.legend) ||
+    option.legend.selected
+  ) {
+    return option;
+  }
+
+  const validNames = getSeriesNames(option);
+  const filtered: Record<string, boolean> = {};
+  let hasAny = false;
+  for (const key of savedKeys) {
+    if (validNames.has(key)) {
+      filtered[key] = saved[key];
+      hasAny = true;
+    }
+  }
+  if (!hasAny) return option;
+
+  return {
+    ...option,
+    legend: {
+      ...option.legend,
+      selected: filtered,
+    },
+  };
 }
 
 function clampZoomWindow(
@@ -145,6 +199,7 @@ export function EChartCanvas({
   height = 320,
   onElementClick,
   onBlankClick,
+  onLegendSelectChanged,
   enableZoomControls = false,
   isPanLocked = false,
   zoomWindow,
@@ -157,9 +212,11 @@ export function EChartCanvas({
   const containerRef = useRef<HTMLDivElement | null>(null);
   const chartInstanceRef = useRef<ECharts | null>(null);
   const seriesCountRef = useRef<number>(getSeriesCount(option));
+  const legendSelectedRef = useRef<Record<string, boolean>>({});
 
   const clickHandlerRef = useRef(onElementClick);
   const blankClickHandlerRef = useRef(onBlankClick);
+  const legendSelectHandlerRef = useRef(onLegendSelectChanged);
   const zoomChangeHandlerRef = useRef(onZoomChange);
   const axisPointHandlerRef = useRef(onAxisPointChange);
   const axisPointPinHandlerRef = useRef(onAxisPointPin);
@@ -179,6 +236,10 @@ export function EChartCanvas({
   useEffect(() => {
     blankClickHandlerRef.current = onBlankClick;
   }, [onBlankClick]);
+
+  useEffect(() => {
+    legendSelectHandlerRef.current = onLegendSelectChanged;
+  }, [onLegendSelectChanged]);
 
   useEffect(() => {
     zoomChangeHandlerRef.current = onZoomChange;
@@ -268,6 +329,15 @@ export function EChartCanvas({
     };
     chart.on('click', handleClick);
 
+    const handleLegendSelectChanged = (rawEvent: unknown) => {
+      const ev = rawEvent as { selected?: Record<string, boolean> };
+      if (!ev?.selected || typeof ev.selected !== 'object') return;
+      const nextSelected = { ...ev.selected };
+      legendSelectedRef.current = nextSelected;
+      legendSelectHandlerRef.current?.(nextSelected);
+    };
+    chart.on('legendselectchanged', handleLegendSelectChanged);
+
     const handleAxisPointer = (rawEvent: unknown) => {
       const ev = rawEvent as {
         axesInfo?: ReadonlyArray<{ value?: number | string }>;
@@ -323,8 +393,6 @@ export function EChartCanvas({
         container.closest('[data-chart-inspector="true"]'),
       );
 
-      // Si el usuario scrollea dentro del inspector de punto, solo ocultamos tooltips
-      // de los donuts internos sin alterar la gráfica principal detrás.
       if (isInspectorScroll && !chartIsInsideInspector) {
         return;
       }
@@ -360,6 +428,7 @@ export function EChartCanvas({
       });
       window.removeEventListener('blur', handleWindowBlur);
       chart.off('click', handleClick);
+      chart.off('legendselectchanged', handleLegendSelectChanged);
       chart.off('updateAxisPointer', handleAxisPointer);
       chart.off('globalout', handleGlobalOut);
       zr.off('click', handleZrClick);
@@ -372,7 +441,11 @@ export function EChartCanvas({
     seriesCountRef.current = getSeriesCount(option);
     const chart = chartInstanceRef.current;
     if (!chart) return;
-    chart.setOption(option, { notMerge: true, lazyUpdate: true });
+    const effectiveOption = applyPreservedLegendSelection(
+      option,
+      legendSelectedRef.current,
+    );
+    chart.setOption(effectiveOption, { notMerge: true, lazyUpdate: true });
   }, [option]);
 
   useEffect(() => {
