@@ -111,6 +111,37 @@ const OPERATION_LINE_COLORS: Record<OperationKind, string> = {
 
 const FULL_ZOOM: ChartZoomWindow = { start: 0, end: 100 };
 
+const STORAGE_FUTURE_ZOOM_PRESET_KEY = 'patrimonio_pro_future_zoom_preset_v1';
+type FutureZoomPresetId = 'past-today' | '5y' | '15y' | 'all';
+const VALID_FUTURE_ZOOM_PRESETS = new Set<FutureZoomPresetId>([
+  'past-today',
+  '5y',
+  '15y',
+  'all',
+]);
+
+function readSavedFutureZoomPreset(): FutureZoomPresetId {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return '5y';
+    const raw = window.localStorage.getItem(STORAGE_FUTURE_ZOOM_PRESET_KEY);
+    if (raw && VALID_FUTURE_ZOOM_PRESETS.has(raw as FutureZoomPresetId)) {
+      return raw as FutureZoomPresetId;
+    }
+    return '5y';
+  } catch {
+    return '5y';
+  }
+}
+
+function writeSavedFutureZoomPreset(presetId: FutureZoomPresetId): void {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return;
+    window.localStorage.setItem(STORAGE_FUTURE_ZOOM_PRESET_KEY, presetId);
+  } catch {
+    // Silencioso si localStorage está bloqueado
+  }
+}
+
 function roundTo2(value: number): number {
   return Math.round((value + Number.EPSILON) * 100) / 100;
 }
@@ -305,7 +336,11 @@ export function VariableWorkspaceView({
   const [accumulateFuture, setAccumulateFuture] = useState(true);
   const [accumulatePast, setAccumulatePast] = useState(false);
 
-  const [futureZoom, setFutureZoom] = useState<ChartZoomWindow>(FULL_ZOOM);
+  // Preset guardado en localStorage (por defecto +5a). El zoom manual nunca sobrescribe este valor.
+  const [savedFuturePresetId, setSavedFuturePresetId] =
+    useState<FutureZoomPresetId>(() => readSavedFutureZoomPreset());
+  const [manualFutureZoom, setManualFutureZoom] =
+    useState<ChartZoomWindow | null>(null);
   const [pastZoom, setPastZoom] = useState<ChartZoomWindow>(FULL_ZOOM);
 
   const [isPanLocked, setIsPanLocked] = useState(false);
@@ -359,7 +394,6 @@ export function VariableWorkspaceView({
   const privacyMode = state.uiPreferences.privacyMode;
   const isAccumulated =
     chartMode === 'future' ? accumulateFuture : accumulatePast;
-  const activeZoom = chartMode === 'future' ? futureZoom : pastZoom;
   const activeAxisValue = pinnedAxisValue ?? hoveredAxisValue;
 
   const activeTaxConfig = simulationPlan.taxConfig ?? DEFAULT_TAX_CONFIG;
@@ -448,7 +482,7 @@ export function VariableWorkspaceView({
   const handleActiveZoomChange = useCallback(
     (next: ChartZoomWindow) => {
       if (chartMode === 'future') {
-        setFutureZoom(next);
+        setManualFutureZoom(next);
       } else {
         setPastZoom(next);
       }
@@ -457,6 +491,17 @@ export function VariableWorkspaceView({
     },
     [chartMode],
   );
+
+  const handleSelectFuturePreset = useCallback((preset: ZoomPresetOption) => {
+    if (VALID_FUTURE_ZOOM_PRESETS.has(preset.id as FutureZoomPresetId)) {
+      const nextId = preset.id as FutureZoomPresetId;
+      setSavedFuturePresetId(nextId);
+      writeSavedFutureZoomPreset(nextId);
+    }
+    setManualFutureZoom(null);
+    setPinnedAxisValue(null);
+    setHoveredAxisValue(null);
+  }, []);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -750,29 +795,42 @@ export function VariableWorkspaceView({
 
     const yearMs = 365.25 * 24 * 60 * 60 * 1000;
     const todayTs = simulatedProjection.todayTimestampMs;
+    const hasPast = simulatedProjection.pastCheckpointsCount > 0;
     const list: ZoomPresetOption[] = [];
 
-    if (simulatedProjection.pastCheckpointsCount > 0) {
-      const pastSpanMs = Math.max(7 * 24 * 60 * 60 * 1000, todayTs - firstTs);
-      const endPastFocus = toPct(
-        todayTs + Math.max(pastSpanMs * 0.18, 14 * 24 * 60 * 60 * 1000),
-      );
-      list.push({
-        id: 'past-today',
-        label: 'Pasado y Hoy',
-        mobileLabel: 'Pasado',
-        window: { start: 0, end: Math.max(0.25, endPastFocus) },
-      });
-    }
+    // Botón inicial "Pasado" siempre visible:
+    // - Con checkpoints pasados: desde el primer checkpoint hasta Hoy (con pequeño margen derecho)
+    // - Sin checkpoints pasados: enfoca en Hoy (+6 meses) para quedar listo en cuanto añadas histórico
+    const pastWindowEnd = hasPast
+      ? Math.max(
+          0.25,
+          toPct(
+            todayTs +
+              Math.max(
+                (todayTs - firstTs) * 0.12,
+                10 * 24 * 60 * 60 * 1000,
+              ),
+          ),
+        )
+      : Math.max(0.25, toPct(todayTs + 0.5 * yearMs));
 
-    const startFromToday = toPct(todayTs);
-    const startBase =
-      simulatedProjection.pastCheckpointsCount > 0 ? 0 : startFromToday;
+    list.push({
+      id: 'past-today',
+      label: 'Pasado',
+      mobileLabel: 'Pasado',
+      title: hasPast
+        ? 'Ver evolución real desde tus checkpoints hasta Hoy'
+        : 'Enfocar en Hoy (mostrará tu pasado al añadir checkpoints)',
+      window: { start: 0, end: pastWindowEnd },
+    });
+
+    const startBase = hasPast ? 0 : toPct(todayTs);
 
     if (effectiveHorizonYears > 5) {
       list.push({
         id: '5y',
         label: '+5a',
+        title: 'Ver próximos 5 años',
         window: { start: startBase, end: toPct(todayTs + 5 * yearMs) },
       });
     }
@@ -780,6 +838,7 @@ export function VariableWorkspaceView({
       list.push({
         id: '15y',
         label: '+15a',
+        title: 'Ver próximos 15 años',
         window: { start: startBase, end: toPct(todayTs + 15 * yearMs) },
       });
     }
@@ -788,6 +847,7 @@ export function VariableWorkspaceView({
       id: 'all',
       label: `Todo (${effectiveHorizonYears}a)`,
       mobileLabel: `${effectiveHorizonYears}a`,
+      title: `Ver horizonte completo (${effectiveHorizonYears} años)`,
       window: FULL_ZOOM,
     });
 
@@ -798,6 +858,24 @@ export function VariableWorkspaceView({
     simulatedProjection.pastCheckpointsCount,
     simulatedProjection.todayTimestampMs,
   ]);
+
+  const resolvedSavedFuturePreset = useMemo(() => {
+    return (
+      futureZoomPresets.find((p) => p.id === savedFuturePresetId) ??
+      futureZoomPresets.find((p) => p.id === 'all') ??
+      null
+    );
+  }, [futureZoomPresets, savedFuturePresetId]);
+
+  const futureZoom = useMemo<ChartZoomWindow>(() => {
+    if (manualFutureZoom !== null) return manualFutureZoom;
+    return resolvedSavedFuturePreset?.window ?? FULL_ZOOM;
+  }, [manualFutureZoom, resolvedSavedFuturePreset]);
+
+  const activeFuturePresetId =
+    manualFutureZoom === null ? (resolvedSavedFuturePreset?.id ?? null) : null;
+
+  const activeZoom = chartMode === 'future' ? futureZoom : pastZoom;
 
   const timelineMetaByTs = useMemo(() => {
     const map = new Map<
@@ -2131,8 +2209,16 @@ export function VariableWorkspaceView({
                     startLabel={zoomStartLabel}
                     endLabel={zoomEndLabel}
                     presets={chartMode === 'future' ? futureZoomPresets : []}
+                    activePresetId={
+                      chartMode === 'future' ? activeFuturePresetId : undefined
+                    }
                     isDesktop={isDesktop}
                     onChange={handleActiveZoomChange}
+                    onSelectPreset={
+                      chartMode === 'future'
+                        ? handleSelectFuturePreset
+                        : undefined
+                    }
                   />
                 </>
               )}

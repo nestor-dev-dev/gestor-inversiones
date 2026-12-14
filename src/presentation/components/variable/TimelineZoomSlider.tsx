@@ -6,6 +6,7 @@ export interface ZoomPresetOption {
   readonly id: string;
   readonly label: string;
   readonly mobileLabel?: string;
+  readonly title?: string;
   readonly window: ChartZoomWindow;
 }
 
@@ -15,8 +16,10 @@ interface TimelineZoomSliderProps {
   readonly startLabel: string;
   readonly endLabel: string;
   readonly presets?: readonly ZoomPresetOption[];
+  readonly activePresetId?: string | null;
   readonly isDesktop: boolean;
   readonly onChange: (next: ChartZoomWindow) => void;
+  readonly onSelectPreset?: (preset: ZoomPresetOption) => void;
 }
 
 function clampWindow(
@@ -57,8 +60,10 @@ export function TimelineZoomSlider({
   startLabel,
   endLabel,
   presets = [],
+  activePresetId,
   isDesktop,
   onChange,
+  onSelectPreset,
 }: TimelineZoomSliderProps) {
   const trackRef = useRef<HTMLDivElement | null>(null);
   const dragStateRef = useRef<{
@@ -151,7 +156,7 @@ export function TimelineZoomSlider({
 
   return (
     <div className="mt-1.5 space-y-1 border-t border-slate-100 pt-1.5 sm:mt-2 sm:space-y-1.5 sm:pt-2 dark:border-slate-800/80">
-      {/* Cabecera compacta de zoom + atajos + botones con ancho FIJO (sin saltos al clicar +) */}
+      {/* Cabecera compacta de zoom + botones rápidos + controles con ancho FIJO */}
       <div className="flex flex-wrap items-center justify-between gap-1 sm:gap-1.5">
         <div className="flex min-w-0 items-center gap-1 text-[10px] text-slate-500 sm:gap-1.5 sm:text-[11px] dark:text-slate-400">
           <MoveHorizontal className="h-3 w-3 shrink-0 text-indigo-500" />
@@ -170,21 +175,27 @@ export function TimelineZoomSlider({
             <div className="flex items-center gap-0.5 sm:gap-1">
               {presets.map((preset) => {
                 const isActive =
-                  Math.abs(window.start - preset.window.start) < 0.25 &&
-                  Math.abs(window.end - preset.window.end) < 0.25;
+                  activePresetId !== undefined && activePresetId !== null
+                    ? activePresetId === preset.id
+                    : Math.abs(window.start - preset.window.start) < 0.25 &&
+                      Math.abs(window.end - preset.window.end) < 0.25;
                 return (
                   <button
                     key={preset.id}
                     type="button"
-                    onClick={() =>
-                      onChange(
-                        clampWindow(
-                          preset.window.start,
-                          preset.window.end,
-                          minSpan,
-                        ),
-                      )
-                    }
+                    title={preset.title}
+                    onClick={() => {
+                      const clamped = clampWindow(
+                        preset.window.start,
+                        preset.window.end,
+                        minSpan,
+                      );
+                      if (onSelectPreset) {
+                        onSelectPreset({ ...preset, window: clamped });
+                      } else {
+                        onChange(clamped);
+                      }
+                    }}
                     className={`rounded-md px-1.5 py-0.5 text-[10px] font-semibold whitespace-nowrap transition-colors ${
                       isActive
                         ? 'bg-indigo-600 text-white'
