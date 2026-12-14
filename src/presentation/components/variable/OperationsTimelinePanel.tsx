@@ -13,17 +13,24 @@ import {
   Pencil,
   PieChart,
   Plus,
+  Search,
   ShoppingBag,
+  Sparkles,
   Trash2,
   TrendingDown,
   TrendingUp,
   X,
 } from 'lucide-react';
 import { usePortfolio } from '../../../application/PortfolioContext';
+import { findCatalogProductById } from '../../../data/catalog';
 import {
   ASSET_CATEGORIES,
   CATEGORY_METADATA,
+  TAX_TREATMENT_LABELS,
   type AssetCategoryId,
+  type CatalogProduct,
+  type CatalogProviderVariant,
+  type TaxTreatment,
 } from '../../../domain/models/asset';
 import {
   DEFAULT_CHAIN_OFFSET_YEARS,
@@ -68,7 +75,12 @@ import {
   formatCompactEur,
   formatEur,
   formatPercent,
+  formatTer,
 } from '../../utils/formatters';
+import { CatalogAssetPickerModal } from './CatalogAssetPickerModal';
+
+const CATALOG_SELECTION_KEY = '__catalog_asset__';
+const CUSTOM_SELECTION_KEY = '__custom_asset__';
 
 interface OperationsTimelinePanelProps {
   readonly privacyMode: boolean;
@@ -84,9 +96,23 @@ interface OperationsTimelinePanelProps {
   ) => void;
 }
 
+interface DraftCatalogSelection {
+  readonly assetId: string;
+  readonly assetName: string;
+  readonly category: AssetCategoryId;
+  readonly catalogProductId: string;
+  readonly catalogVariantId?: string;
+  readonly provider?: string;
+  readonly isin?: string;
+  readonly ticker?: string;
+  readonly ter?: number;
+  readonly taxTreatment: TaxTreatment;
+}
+
 interface DraftLine {
   readonly id: string;
   readonly selectionKey: string;
+  readonly catalogSelection?: DraftCatalogSelection;
   readonly customName: string;
   readonly customCategory: AssetCategoryId;
   readonly customReturnText: string;
@@ -125,6 +151,13 @@ interface OperationEditorState {
   readonly cashAccount: DraftCashAccount;
   readonly expenseAmountText: string;
   readonly notes: string;
+}
+
+interface CatalogPickerTarget {
+  readonly lineId: string;
+  readonly initialCategory: AssetCategoryId;
+  readonly previousSelectionKey: string;
+  readonly removeLineOnCancel: boolean;
 }
 
 const KIND_META: Record<
@@ -257,12 +290,14 @@ export function OperationsTimelinePanel({
   );
 
   const [editor, setEditor] = useState<OperationEditorState | null>(null);
+  const [catalogPicker, setCatalogPicker] =
+    useState<CatalogPickerTarget | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
   const [expandedOpId, setExpandedOpId] = useState<string | null>(null);
   const detailRowRefs = useRef<Record<string, HTMLDivElement | null>>({});
 
   useEffect(() => {
-    if (!editor) return;
+    if (!editor || catalogPicker !== null) return;
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setEditor(null);
@@ -271,7 +306,7 @@ export function OperationsTimelinePanel({
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [editor]);
+  }, [catalogPicker, editor]);
 
   const investmentHoldings = useMemo(
     () =>
@@ -290,6 +325,31 @@ export function OperationsTimelinePanel({
       ),
     [state.holdings],
   );
+
+  // Activos futuros ya definidos en otras operaciones (que aún no están en cartera)
+  const plannedSimAssets = useMemo<readonly OperationAssetLine[]>(() => {
+    const portfolioIds = new Set(state.holdings.map((h) => h.id));
+    const map = new Map<string, OperationAssetLine>();
+
+    for (const op of operations) {
+      const candidates: OperationAssetLine[] = [
+        ...op.lines,
+        ...(op.sourceAsset ? [op.sourceAsset] : []),
+      ];
+      for (const line of candidates) {
+        if (
+          line.assetId === SALARY_CASH_ID ||
+          portfolioIds.has(line.assetId) ||
+          map.has(line.assetId)
+        ) {
+          continue;
+        }
+        map.set(line.assetId, line);
+      }
+    }
+
+    return [...map.values()];
+  }, [operations, state.holdings]);
 
   const ganttItems = useMemo(
     () =>
@@ -325,7 +385,7 @@ export function OperationsTimelinePanel({
     const firstInv = investmentHoldings[0] ?? state.holdings[0];
     return {
       id: createId('line'),
-      selectionKey: firstInv ? firstInv.id : '__new_asset__',
+      selectionKey: firstInv ? firstInv.id : CUSTOM_SELECTION_KEY,
       customName: '',
       customCategory: 'equity_funds',
       customReturnText: '',
@@ -333,7 +393,6 @@ export function OperationsTimelinePanel({
     };
   };
 
-  /** Calcula la fecha exacta resultante cuando en creación se elige "Última operación" */
   const resolveLastOperationAnchorDate = (): string => {
     if (operations.length === 0) return todayKey;
     const lastOp = operations[operations.length - 1];
@@ -363,6 +422,7 @@ export function OperationsTimelinePanel({
       Math.round(cashflowTotals.monthlyExpensesEur) || 1500;
 
     setFormError(null);
+    setCatalogPicker(null);
     setEditor({
       mode: 'create',
       name: '',
@@ -402,10 +462,58 @@ export function OperationsTimelinePanel({
       const existsInPortfolio =
         l.assetId === SALARY_CASH_ID ||
         state.holdings.some((h) => h.id === l.assetId);
+
+      if (existsInPortfolio) {
+        return {
+          id: l.id,
+          selectionKey: l.assetId,
+          customName: '',
+          customCategory: l.category,
+          customReturnText:
+            l.customAnnualReturnPct !== undefined
+              ? String(l.customAnnualReturnPct)
+              : '',
+          amountText: String(l.amountEur),
+        };
+      }
+
+      if (l.catalogProductId) {
+        const product = findCatalogProductById(l.catalogProductId);
+        const matchedVariant = product?.variants.find(
+          (v) =>
+            v.officialName === l.assetName ||
+            l.assetId.endsWith(`-${v.id}`),
+        );
+
+        return {
+          id: l.id,
+          selectionKey: CATALOG_SELECTION_KEY,
+          catalogSelection: {
+            assetId: l.assetId,
+            assetName: l.assetName,
+            category: l.category,
+            catalogProductId: l.catalogProductId,
+            catalogVariantId: matchedVariant?.id,
+            provider: matchedVariant?.provider,
+            isin: matchedVariant?.isin,
+            ticker: matchedVariant?.ticker,
+            ter: l.ter ?? matchedVariant?.ter,
+            taxTreatment:
+              l.taxTreatment ??
+              matchedVariant?.taxTreatment ??
+              CATEGORY_METADATA[l.category].defaultTaxTreatment,
+          },
+          customName: '',
+          customCategory: l.category,
+          customReturnText: '',
+          amountText: String(l.amountEur),
+        };
+      }
+
       return {
         id: l.id,
-        selectionKey: existsInPortfolio ? l.assetId : '__new_asset__',
-        customName: existsInPortfolio ? '' : l.assetName,
+        selectionKey: CUSTOM_SELECTION_KEY,
+        customName: l.assetName,
         customCategory: l.category,
         customReturnText:
           l.customAnnualReturnPct !== undefined
@@ -447,7 +555,8 @@ export function OperationsTimelinePanel({
     const srcExists =
       op.sourceAsset &&
       (op.sourceAsset.assetId === SALARY_CASH_ID ||
-        state.holdings.some((h) => h.id === op.sourceAsset?.assetId));
+        state.holdings.some((h) => h.id === op.sourceAsset?.assetId) ||
+        plannedSimAssets.some((a) => a.assetId === op.sourceAsset?.assetId));
 
     const inferredTaxOverride: OperationTaxOverride =
       op.taxOverride ??
@@ -468,8 +577,6 @@ export function OperationsTimelinePanel({
           1500),
     );
 
-    // Al editar, SIEMPRE se abre con fecha exacta (nunca "Dentro de X años");
-    // únicamente conserva "Próxima operación (∞)" si el fin estaba marcado así.
     const exactStartDate =
       op.start.mode === 'exact' && op.start.exactDate
         ? op.start.exactDate
@@ -482,6 +589,7 @@ export function OperationsTimelinePanel({
         : (resolved?.endDate ?? addMonthsToDateKey(exactStartDate, 120));
 
     setFormError(null);
+    setCatalogPicker(null);
     setEditor({
       mode: 'edit',
       operationId: op.id,
@@ -508,7 +616,7 @@ export function OperationsTimelinePanel({
       sourceSelectionKey: op.sourceAsset
         ? srcExists
           ? op.sourceAsset.assetId
-          : '__new_asset__'
+          : CUSTOM_SELECTION_KEY
         : state.holdings[0]?.id ?? SALARY_CASH_ID,
       sourceCustomName:
         op.sourceAsset && !srcExists ? op.sourceAsset.assetName : '',
@@ -519,7 +627,6 @@ export function OperationsTimelinePanel({
     });
   };
 
-  // Fechas exactas calculadas en vivo dentro del editor
   const previewStartDate = useMemo(() => {
     if (!editor) return todayKey;
     if (editor.startMode === 'exact') {
@@ -539,7 +646,7 @@ export function OperationsTimelinePanel({
 
   const previewEndDate = useMemo(() => {
     if (!editor || editor.frequency === 'once') return null;
-    if (editor.endMode === 'next_operation') return null; // ∞
+    if (editor.endMode === 'next_operation') return null;
     if (editor.endMode === 'exact') {
       return isValidDateKey(editor.endExactDate)
         ? editor.endExactDate
@@ -552,7 +659,6 @@ export function OperationsTimelinePanel({
     return addMonthsToDateKey(todayKey, Math.round(yrs * 12));
   }, [editor, previewStartDate, todayKey]);
 
-  // En PC centra dentro del scroll izquierdo; en móvil descuenta header + gráfico sticky
   const handleSelectGanttBlock = (opId: string) => {
     setExpandedOpId(opId);
     const targetRow = detailRowRefs.current[opId];
@@ -615,6 +721,25 @@ export function OperationsTimelinePanel({
     });
   };
 
+  const handleLineSelectionChange = (line: DraftLine, nextKey: string) => {
+    if (nextKey === CATALOG_SELECTION_KEY) {
+      handleLineUpdate(line.id, { selectionKey: CATALOG_SELECTION_KEY });
+      setCatalogPicker({
+        lineId: line.id,
+        initialCategory:
+          line.catalogSelection?.category ?? line.customCategory ?? 'equity_funds',
+        previousSelectionKey: line.selectionKey,
+        removeLineOnCancel: false,
+      });
+      return;
+    }
+
+    handleLineUpdate(line.id, {
+      selectionKey: nextKey,
+      ...(nextKey !== CATALOG_SELECTION_KEY ? { catalogSelection: undefined } : {}),
+    });
+  };
+
   const handleAddLine = () => {
     setEditor((prev) => {
       if (!prev) return null;
@@ -625,12 +750,142 @@ export function OperationsTimelinePanel({
     });
   };
 
+  const handleAddCatalogLine = () => {
+    const newLine: DraftLine = {
+      id: createId('line'),
+      selectionKey: CATALOG_SELECTION_KEY,
+      customName: '',
+      customCategory: 'equity_funds',
+      customReturnText: '',
+      amountText: '100',
+    };
+    setEditor((prev) => {
+      if (!prev) return null;
+      return {
+        ...prev,
+        lines: [...prev.lines, newLine],
+      };
+    });
+    setCatalogPicker({
+      lineId: newLine.id,
+      initialCategory: 'equity_funds',
+      previousSelectionKey: CUSTOM_SELECTION_KEY,
+      removeLineOnCancel: true,
+    });
+  };
+
+  const handleAddCustomLine = () => {
+    const newLine: DraftLine = {
+      id: createId('line'),
+      selectionKey: CUSTOM_SELECTION_KEY,
+      customName: '',
+      customCategory: 'equity_funds',
+      customReturnText: '',
+      amountText: '100',
+    };
+    setEditor((prev) => {
+      if (!prev) return null;
+      return {
+        ...prev,
+        lines: [...prev.lines, newLine],
+      };
+    });
+  };
+
   const handleRemoveLine = (lineId: string) => {
     setEditor((prev) => {
       if (!prev || prev.lines.length <= 1) return prev;
       return {
         ...prev,
         lines: prev.lines.filter((l) => l.id !== lineId),
+      };
+    });
+  };
+
+  const handleCatalogVariantPicked = (
+    product: CatalogProduct,
+    variant: CatalogProviderVariant,
+  ) => {
+    if (!catalogPicker) return;
+    const targetLineId = catalogPicker.lineId;
+
+    // Si ese producto + gestora exacto ya existe en tu cartera, lo enlazamos directamente sin duplicar
+    const matchingHolding = state.holdings.find(
+      (h) =>
+        h.catalogProductId === product.id &&
+        (h.catalogVariantId === variant.id ||
+          h.name.toLowerCase() === variant.officialName.toLowerCase()),
+    );
+
+    if (matchingHolding) {
+      handleLineUpdate(targetLineId, {
+        selectionKey: matchingHolding.id,
+        catalogSelection: undefined,
+      });
+      setCatalogPicker(null);
+      return;
+    }
+
+    handleLineUpdate(targetLineId, {
+      selectionKey: CATALOG_SELECTION_KEY,
+      catalogSelection: {
+        assetId: `sim-cat-${product.id}-${variant.id}`,
+        assetName: variant.officialName,
+        category: product.category,
+        catalogProductId: product.id,
+        catalogVariantId: variant.id,
+        provider: variant.provider,
+        isin: variant.isin,
+        ticker: variant.ticker,
+        ter: variant.ter,
+        taxTreatment: variant.taxTreatment,
+      },
+    });
+    setCatalogPicker(null);
+  };
+
+  const handleCatalogSwitchToCustom = (
+    targetCategory: AssetCategoryId,
+    prefillProductName = '',
+  ) => {
+    if (!catalogPicker) return;
+    handleLineUpdate(catalogPicker.lineId, {
+      selectionKey: CUSTOM_SELECTION_KEY,
+      catalogSelection: undefined,
+      customCategory: targetCategory,
+      customName: prefillProductName,
+    });
+    setCatalogPicker(null);
+  };
+
+  const handleCatalogPickerCancel = () => {
+    if (!catalogPicker) return;
+    const target = catalogPicker;
+    setCatalogPicker(null);
+
+    setEditor((prev) => {
+      if (!prev) return null;
+      const targetLine = prev.lines.find((l) => l.id === target.lineId);
+      if (!targetLine || targetLine.catalogSelection) return prev;
+
+      if (target.removeLineOnCancel && prev.lines.length > 1) {
+        return {
+          ...prev,
+          lines: prev.lines.filter((l) => l.id !== target.lineId),
+        };
+      }
+
+      const fallbackKey =
+        target.previousSelectionKey &&
+        target.previousSelectionKey !== CATALOG_SELECTION_KEY
+          ? target.previousSelectionKey
+          : (state.holdings[0]?.id ?? CUSTOM_SELECTION_KEY);
+
+      return {
+        ...prev,
+        lines: prev.lines.map((l) =>
+          l.id === target.lineId ? { ...l, selectionKey: fallbackKey } : l,
+        ),
       };
     });
   };
@@ -664,6 +919,34 @@ export function OperationsTimelinePanel({
           ? { customAnnualReturnPct: existing.expectedAnnualReturnPct }
           : {}),
         ...(typeof existing.ter === 'number' ? { ter: existing.ter } : {}),
+      };
+    }
+
+    const existingPlanned = plannedSimAssets.find(
+      (a) => a.assetId === draft.selectionKey,
+    );
+    if (existingPlanned) {
+      return {
+        ...existingPlanned,
+        id: draft.id,
+        amountEur,
+      };
+    }
+
+    if (
+      draft.selectionKey === CATALOG_SELECTION_KEY &&
+      draft.catalogSelection
+    ) {
+      const c = draft.catalogSelection;
+      return {
+        id: draft.id,
+        assetId: c.assetId,
+        assetName: c.assetName,
+        category: c.category,
+        catalogProductId: c.catalogProductId,
+        taxTreatment: c.taxTreatment,
+        amountEur,
+        ...(c.ter !== undefined ? { ter: c.ter } : {}),
       };
     }
 
@@ -733,6 +1016,9 @@ export function OperationsTimelinePanel({
     const srcHolding = state.holdings.find(
       (h) => h.id === editor.sourceSelectionKey,
     );
+    const srcPlanned = plannedSimAssets.find(
+      (a) => a.assetId === editor.sourceSelectionKey,
+    );
     const sourceAsset =
       editor.kind === 'transfer'
         ? editor.sourceSelectionKey === SALARY_CASH_ID
@@ -745,12 +1031,17 @@ export function OperationsTimelinePanel({
                 category: srcHolding.category,
                 taxTreatment: srcHolding.taxTreatment,
               }
-            : {
-                category: editor.sourceCustomCategory,
-                taxTreatment:
-                  CATEGORY_METADATA[editor.sourceCustomCategory]
-                    .defaultTaxTreatment,
-              }
+            : srcPlanned
+              ? {
+                  category: srcPlanned.category,
+                  taxTreatment: srcPlanned.taxTreatment,
+                }
+              : {
+                  category: editor.sourceCustomCategory,
+                  taxTreatment:
+                    CATEGORY_METADATA[editor.sourceCustomCategory]
+                      .defaultTaxTreatment,
+                }
         : undefined;
 
     const targetAssets =
@@ -762,6 +1053,24 @@ export function OperationsTimelinePanel({
         : editor.lines.map((l) => {
             const h = state.holdings.find((x) => x.id === l.selectionKey);
             if (h) return { category: h.category, taxTreatment: h.taxTreatment };
+            const planned = plannedSimAssets.find(
+              (a) => a.assetId === l.selectionKey,
+            );
+            if (planned) {
+              return {
+                category: planned.category,
+                taxTreatment: planned.taxTreatment,
+              };
+            }
+            if (
+              l.selectionKey === CATALOG_SELECTION_KEY &&
+              l.catalogSelection
+            ) {
+              return {
+                category: l.catalogSelection.category,
+                taxTreatment: l.catalogSelection.taxTreatment,
+              };
+            }
             return {
               category: l.customCategory,
               taxTreatment:
@@ -775,7 +1084,13 @@ export function OperationsTimelinePanel({
       sourceAsset,
       targetAssets,
     });
-  }, [activeTaxDef, editor, investmentHoldings, state.holdings]);
+  }, [
+    activeTaxDef,
+    editor,
+    investmentHoldings,
+    plannedSimAssets,
+    state.holdings,
+  ]);
 
   const editorEffectivePaysTax = useMemo(() => {
     if (!editor) return false;
@@ -793,7 +1108,6 @@ export function OperationsTimelinePanel({
       return;
     }
 
-    // Congela SIEMPRE la fecha exacta de inicio al guardar (para que con los años te acerques a ella)
     const startSpec: OperationDateSpec = {
       mode: 'exact',
       exactDate: previewStartDate,
@@ -820,6 +1134,19 @@ export function OperationsTimelinePanel({
 
     const isProportionalSell =
       editor.kind === 'sell' && editor.sellAllocationMode === 'proportional';
+
+    if (editor.kind !== 'expense' && !isProportionalSell) {
+      const hasIncompleteCatalogLine = editor.lines.some(
+        (l) =>
+          l.selectionKey === CATALOG_SELECTION_KEY && !l.catalogSelection,
+      );
+      if (hasIncompleteCatalogLine) {
+        setFormError(
+          'Elige un activo del catálogo o cambia la línea a Activo personalizado.',
+        );
+        return;
+      }
+    }
 
     const domainLines =
       editor.kind === 'expense' || isProportionalSell
@@ -999,7 +1326,7 @@ export function OperationsTimelinePanel({
                 : 'Editar operación futura'
             }
             onClick={(e) => {
-              if (e.target === e.currentTarget) {
+              if (e.target === e.currentTarget && catalogPicker === null) {
                 setEditor(null);
                 setFormError(null);
               }
@@ -1118,7 +1445,7 @@ export function OperationsTimelinePanel({
                   />
                 </div>
 
-                {/* 4. Fechas: al crear permite "Dentro de X años" y congela fecha exacta; al editar solo muestra fecha exacta o ∞ */}
+                {/* 4. Fechas */}
                 <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                   {/* Inicio */}
                   <div className="space-y-1.5 rounded-xl border border-slate-200/80 bg-slate-50/70 p-2.5 dark:border-slate-800 dark:bg-slate-950/60">
@@ -1350,11 +1677,26 @@ export function OperationsTimelinePanel({
                       className="w-full rounded-md border border-slate-300 bg-white px-2 py-1.5 text-xs text-slate-900 focus:border-indigo-500 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-white"
                     >
                       <option value={SALARY_CASH_ID}>{SALARY_CASH_NAME}</option>
-                      {state.holdings.map((h) => (
-                        <option key={h.id} value={h.id}>
-                          {h.name} ({CATEGORY_METADATA[h.category].shortLabel})
-                        </option>
-                      ))}
+                      {state.holdings.length > 0 && (
+                        <optgroup label="En tu cartera">
+                          {state.holdings.map((h) => (
+                            <option key={h.id} value={h.id}>
+                              {h.name} (
+                              {CATEGORY_METADATA[h.category].shortLabel})
+                            </option>
+                          ))}
+                        </optgroup>
+                      )}
+                      {plannedSimAssets.length > 0 && (
+                        <optgroup label="Planificados en otras operaciones">
+                          {plannedSimAssets.map((a) => (
+                            <option key={a.assetId} value={a.assetId}>
+                              {a.assetName} (
+                              {CATEGORY_METADATA[a.category].shortLabel})
+                            </option>
+                          ))}
+                        </optgroup>
+                      )}
                     </select>
                   </div>
                 )}
@@ -1541,7 +1883,7 @@ export function OperationsTimelinePanel({
                   </div>
                 )}
 
-                {/* 8. Importe */}
+                {/* 8. Importe / Activos (Cartera + Catálogo completo + Personalizado) */}
                 {editor.kind === 'expense' ? (
                   <div className="space-y-1">
                     <label
@@ -1651,26 +1993,47 @@ export function OperationsTimelinePanel({
                               value={line.selectionKey}
                               aria-label="Seleccionar activo"
                               onChange={(e) =>
-                                handleLineUpdate(line.id, {
-                                  selectionKey: e.target.value,
-                                })
+                                handleLineSelectionChange(line, e.target.value)
                               }
                               className="min-w-0 flex-1 rounded-md border border-slate-300 bg-white px-2 py-1 text-xs text-slate-900 focus:border-indigo-500 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-white"
                             >
-                              {state.holdings.map((h) => (
-                                <option key={h.id} value={h.id}>
-                                  {h.name} (
-                                  {CATEGORY_METADATA[h.category].shortLabel})
-                                </option>
-                              ))}
+                              {state.holdings.length > 0 && (
+                                <optgroup label="En tu cartera">
+                                  {state.holdings.map((h) => (
+                                    <option key={h.id} value={h.id}>
+                                      {h.name} (
+                                      {CATEGORY_METADATA[h.category].shortLabel}
+                                      )
+                                    </option>
+                                  ))}
+                                </optgroup>
+                              )}
+                              {plannedSimAssets.length > 0 && (
+                                <optgroup label="Planificados en otras operaciones">
+                                  {plannedSimAssets.map((a) => (
+                                    <option key={a.assetId} value={a.assetId}>
+                                      {a.assetName} (
+                                      {CATEGORY_METADATA[a.category].shortLabel}
+                                      )
+                                    </option>
+                                  ))}
+                                </optgroup>
+                              )}
                               {editor.kind === 'transfer' && (
                                 <option value={SALARY_CASH_ID}>
                                   {SALARY_CASH_NAME}
                                 </option>
                               )}
-                              <option value="__new_asset__">
-                                + Nuevo activo / categoría...
-                              </option>
+                              <optgroup label="Añadir nuevo activo">
+                                <option value={CATALOG_SELECTION_KEY}>
+                                  {line.catalogSelection
+                                    ? `📚 ${line.catalogSelection.assetName}`
+                                    : '🔍 Elegir del catálogo (Fondos, ETFs, Oro, Acciones...)'}
+                                </option>
+                                <option value={CUSTOM_SELECTION_KEY}>
+                                  ✨ Activo personalizado (manual)
+                                </option>
+                              </optgroup>
                             </select>
 
                             <div className="relative w-24 shrink-0">
@@ -1703,7 +2066,100 @@ export function OperationsTimelinePanel({
                             )}
                           </div>
 
-                          {line.selectionKey === '__new_asset__' && (
+                          {/* Tarjeta del activo elegido desde el catálogo oficial */}
+                          {line.selectionKey === CATALOG_SELECTION_KEY && (
+                            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-indigo-500/30 bg-indigo-500/8 px-2.5 py-1.5">
+                              {line.catalogSelection ? (
+                                <>
+                                  <div className="min-w-0 space-y-0.5">
+                                    <div className="flex flex-wrap items-center gap-1.5">
+                                      <span
+                                        className="h-2 w-2 shrink-0 rounded-full"
+                                        style={{
+                                          backgroundColor:
+                                            CATEGORY_METADATA[
+                                              line.catalogSelection.category
+                                            ].color,
+                                        }}
+                                      />
+                                      <span className="truncate text-[11px] font-semibold text-slate-900 dark:text-white">
+                                        {line.catalogSelection.assetName}
+                                      </span>
+                                    </div>
+                                    <div className="flex flex-wrap items-center gap-1.5 text-[10px] text-slate-500 dark:text-slate-400">
+                                      <span>
+                                        {
+                                          CATEGORY_METADATA[
+                                            line.catalogSelection.category
+                                          ].shortLabel
+                                        }
+                                      </span>
+                                      {line.catalogSelection.provider && (
+                                        <span>
+                                          · {line.catalogSelection.provider}
+                                        </span>
+                                      )}
+                                      {line.catalogSelection.ter !==
+                                        undefined && (
+                                        <span className="tabular-nums-pro">
+                                          · TER{' '}
+                                          {formatTer(line.catalogSelection.ter)}
+                                        </span>
+                                      )}
+                                      <span>
+                                        ·{' '}
+                                        {
+                                          TAX_TREATMENT_LABELS[
+                                            line.catalogSelection.taxTreatment
+                                          ]
+                                        }
+                                      </span>
+                                    </div>
+                                  </div>
+
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setCatalogPicker({
+                                        lineId: line.id,
+                                        initialCategory:
+                                          line.catalogSelection?.category ??
+                                          'equity_funds',
+                                        previousSelectionKey:
+                                          CATALOG_SELECTION_KEY,
+                                        removeLineOnCancel: false,
+                                      })
+                                    }
+                                    className="inline-flex shrink-0 items-center gap-1 rounded-md border border-indigo-500/40 bg-white px-2 py-1 text-[10px] font-semibold text-indigo-600 hover:bg-indigo-50 dark:bg-slate-900 dark:text-indigo-300 dark:hover:bg-slate-800"
+                                  >
+                                    <Search className="h-3 w-3" />
+                                    <span>Cambiar</span>
+                                  </button>
+                                </>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setCatalogPicker({
+                                      lineId: line.id,
+                                      initialCategory: 'equity_funds',
+                                      previousSelectionKey:
+                                        state.holdings[0]?.id ??
+                                        CUSTOM_SELECTION_KEY,
+                                      removeLineOnCancel: false,
+                                    })
+                                  }
+                                  className="inline-flex w-full items-center justify-center gap-1.5 py-0.5 text-[11px] font-semibold text-indigo-600 hover:text-indigo-500 dark:text-indigo-300"
+                                >
+                                  <Search className="h-3.5 w-3.5" />
+                                  <span>Abrir catálogo de activos...</span>
+                                </button>
+                              )}
+                            </div>
+                          )}
+
+                          {/* Campos manuales actuales para Activo personalizado */}
+                          {line.selectionKey === CUSTOM_SELECTION_KEY && (
                             <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-3">
                               <input
                                 type="text"
@@ -1755,14 +2211,35 @@ export function OperationsTimelinePanel({
                       ))}
                     </div>
 
-                    <button
-                      type="button"
-                      onClick={handleAddLine}
-                      className="inline-flex items-center gap-1 text-xs font-semibold text-indigo-600 hover:text-indigo-500 dark:text-indigo-300"
-                    >
-                      <Plus className="h-3.5 w-3.5" />
-                      <span>Añadir otro activo a esta operación</span>
-                    </button>
+                    {/* Botones rápidos para añadir otra línea: Cartera · Del catálogo · Personalizado */}
+                    <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                      <button
+                        type="button"
+                        onClick={handleAddLine}
+                        className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] font-semibold text-slate-700 transition-colors hover:border-indigo-400 hover:text-indigo-600 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:text-indigo-300"
+                      >
+                        <Plus className="h-3 w-3" />
+                        <span>De cartera</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={handleAddCatalogLine}
+                        className="inline-flex items-center gap-1 rounded-lg border border-indigo-500/40 bg-indigo-500/10 px-2 py-1 text-[11px] font-semibold text-indigo-700 transition-colors hover:bg-indigo-500/20 dark:text-indigo-300"
+                      >
+                        <Search className="h-3 w-3" />
+                        <span>Elegir del catálogo</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={handleAddCustomLine}
+                        className="inline-flex items-center gap-1 rounded-lg border border-fuchsia-500/40 bg-fuchsia-500/10 px-2 py-1 text-[11px] font-semibold text-fuchsia-700 transition-colors hover:bg-fuchsia-500/20 dark:text-fuchsia-300"
+                      >
+                        <Sparkles className="h-3 w-3" />
+                        <span>Personalizado</span>
+                      </button>
+                    </div>
 
                     {isEditorPeriodicBuy && (
                       <p
@@ -2466,6 +2943,15 @@ export function OperationsTimelinePanel({
       )}
 
       {editorModal}
+
+      {/* Selector oficial de catálogo (reutilizando exactamente la interfaz del botón "+ Añadir") */}
+      <CatalogAssetPickerModal
+        isOpen={catalogPicker !== null}
+        initialCategory={catalogPicker?.initialCategory ?? 'equity_funds'}
+        onClose={handleCatalogPickerCancel}
+        onSelectVariant={handleCatalogVariantPicked}
+        onCreateCustom={handleCatalogSwitchToCustom}
+      />
     </section>
   );
 }
