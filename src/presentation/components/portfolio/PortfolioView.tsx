@@ -270,7 +270,7 @@ export function PortfolioView({
           dimmed ? 'opacity-25' : 'opacity-100'
         }`}
       >
-        {/* Cabecera de la categoría (marco completo coloreado, sin puntito) */}
+        {/* Cabecera de la categoría */}
         <div
           style={{
             borderBottomColor: `${cat.color}33`,
@@ -542,12 +542,25 @@ export function PortfolioView({
         <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-slate-300 bg-white/70 p-10 text-center dark:border-slate-800 dark:bg-slate-900/50">
           <FolderOpen className="h-8 w-8 text-slate-400" />
           <p className="mt-2.5 text-sm font-semibold text-slate-900 dark:text-white">
-            No se encontraron activos con ese filtro
+            {state.holdings.length === 0
+              ? 'Tu cartera aún está vacía'
+              : 'No se encontraron activos con ese filtro'}
           </p>
           <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-            Prueba a limpiar la búsqueda o añade una nueva posición en tu
-            cartera.
+            {state.holdings.length === 0
+              ? 'Añade tu primera posición para ver aquí únicamente tus categorías con saldo.'
+              : 'Prueba a limpiar la búsqueda o añade una nueva posición en tu cartera.'}
           </p>
+          {state.holdings.length === 0 && (
+            <button
+              type="button"
+              onClick={() => onOpenAddAsset(selectedCategory ?? undefined)}
+              className="mt-4 inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3.5 py-2 text-xs font-semibold text-white shadow-sm transition-colors hover:bg-indigo-500"
+            >
+              <Plus className="h-4 w-4" />
+              <span>Añadir primer activo</span>
+            </button>
+          )}
         </div>
       ) : (
         <div className="space-y-6">
@@ -591,7 +604,7 @@ export function PortfolioView({
             </div>
           )}
 
-          {/* SECCIÓN 2: INVERSIONES (de núcleo largo plazo a satélite) */}
+          {/* SECCIÓN 2: INVERSIONES */}
           {investmentCategories.length > 0 && (
             <div className="space-y-3">
               <div

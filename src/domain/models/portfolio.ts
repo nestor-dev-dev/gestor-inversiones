@@ -67,5 +67,5 @@ export const DEFAULT_PLATFORM_LIMITS_CONFIG: PlatformLimitsConfig = {
 export const DEFAULT_UI_PREFERENCES: UiPreferences = {
   theme: 'dark',
   privacyMode: false,
-  hideEmptyCategories: false,
+  hideEmptyCategories: true,
 };

@@ -106,6 +106,8 @@ describe('Persistencia localStorage y Backup JSON/CSV', () => {
     const repo = new LocalStoragePortfolioRepository(memory, 'test_key');
 
     let state = createDemoPortfolioState();
+    expect(state.uiPreferences.hideEmptyCategories).toBe(true);
+
     state = portfolioReducer(state, { type: 'TOGGLE_HIDE_EMPTY_CATEGORIES' });
     state = portfolioReducer(state, {
       type: 'ADD_HOLDING',
@@ -128,7 +130,7 @@ describe('Persistencia localStorage y Backup JSON/CSV', () => {
     expect(loaded).not.toBeNull();
     expect(loaded?.holdings).toHaveLength(state.holdings.length);
     expect(loaded?.uiPreferences.theme).toBe('dark');
-    expect(loaded?.uiPreferences.hideEmptyCategories).toBe(true);
+    expect(loaded?.uiPreferences.hideEmptyCategories).toBe(false);
 
     const savedCustom = loaded?.holdings.find(
       (h) => h.id === 'custom-real-estate',
@@ -298,14 +300,14 @@ describe('portfolioReducer', () => {
     let state = createEmptyPortfolioState();
     expect(state.uiPreferences.theme).toBe('dark');
     expect(state.uiPreferences.privacyMode).toBe(false);
-    expect(state.uiPreferences.hideEmptyCategories).toBe(false);
+    expect(state.uiPreferences.hideEmptyCategories).toBe(true);
 
     state = portfolioReducer(state, { type: 'TOGGLE_PRIVACY_MODE' });
     state = portfolioReducer(state, { type: 'TOGGLE_HIDE_EMPTY_CATEGORIES' });
     state = portfolioReducer(state, { type: 'TOGGLE_THEME' });
 
     expect(state.uiPreferences.privacyMode).toBe(true);
-    expect(state.uiPreferences.hideEmptyCategories).toBe(true);
+    expect(state.uiPreferences.hideEmptyCategories).toBe(false);
     expect(state.uiPreferences.theme).toBe('light');
   });
 });
