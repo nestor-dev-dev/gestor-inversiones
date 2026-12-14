@@ -247,17 +247,26 @@ export function PlatformsAndSafetyView({
           type="button"
           data-highlight-keep="true"
           onClick={() => setShowLimitsConfig((prev) => !prev)}
-          className={`inline-flex w-fit items-center gap-1.5 rounded-xl border px-3.5 py-2 text-xs font-medium transition-colors ${
+          className={`inline-flex w-fit shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-xl border px-3.5 py-2 text-xs font-medium transition-colors ${
             showLimitsConfig
               ? 'border-indigo-500/50 bg-indigo-500/10 text-indigo-600 dark:text-indigo-300'
               : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800'
           }`}
         >
-          <SlidersHorizontal className="h-3.5 w-3.5" />
-          <span>
-            {showLimitsConfig
-              ? 'Ocultar umbrales'
-              : 'Configurar alertas (FGD / 721)'}
+          <SlidersHorizontal className="h-3.5 w-3.5 shrink-0" />
+          <span className="inline-grid text-center">
+            <span
+              className={`col-start-1 row-start-1 ${showLimitsConfig ? 'visible' : 'invisible'}`}
+              aria-hidden={!showLimitsConfig}
+            >
+              Ocultar umbrales
+            </span>
+            <span
+              className={`col-start-1 row-start-1 ${showLimitsConfig ? 'invisible' : 'visible'}`}
+              aria-hidden={showLimitsConfig}
+            >
+              Configurar alertas
+            </span>
           </span>
         </button>
       </div>
