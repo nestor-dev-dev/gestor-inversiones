@@ -36,6 +36,13 @@ interface ToastMessage {
   readonly tone: 'success' | 'error' | 'info';
 }
 
+function scrollPageToTop(): void {
+  if (typeof window === 'undefined') return;
+  window.scrollTo({ top: 0, left: 0, behavior: 'auto' });
+  document.documentElement.scrollTop = 0;
+  document.body.scrollTop = 0;
+}
+
 export default function App() {
   const { state, addHolding, updateHolding, loadDemoPortfolio } = usePortfolio();
 
@@ -77,6 +84,11 @@ export default function App() {
     return () => window.clearTimeout(timer);
   }, [toast]);
 
+  // Cada sección arranca siempre arriba del todo
+  useEffect(() => {
+    scrollPageToTop();
+  }, [activeSection]);
+
   // Mide dinámicamente la cabecera fija para anclar la gráfica móvil y de PC justo debajo
   useEffect(() => {
     const el = stickyHeaderRef.current;
@@ -98,13 +110,13 @@ export default function App() {
     return () => window.removeEventListener('resize', updateHeight);
   }, [activeSection]);
 
-  // Clic fuera de los elementos interactivos -> restaura todo a claro
+  // Al tocar/picar fuera (tanto en clic como al iniciar scroll en móvil) -> limpia el resaltado activo
   useEffect(() => {
     if (!isHighlightInteractive || hudHighlight === null || isAssetModalOpen) {
       return;
     }
 
-    const handleDocumentClick = (event: MouseEvent) => {
+    const handleOutsidePointerDown = (event: PointerEvent) => {
       const target = event.target as HTMLElement | null;
       if (!target) return;
 
@@ -112,27 +124,22 @@ export default function App() {
         return;
       }
 
-      if (
-        activeSection !== 'overview' &&
-        target.closest(
-          'button, input, select, textarea, label, a, [role="button"]',
-        )
-      ) {
-        return;
-      }
-
       setHudHighlight(null);
     };
 
-    document.addEventListener('click', handleDocumentClick);
-    return () => document.removeEventListener('click', handleDocumentClick);
-  }, [activeSection, hudHighlight, isAssetModalOpen, isHighlightInteractive]);
+    document.addEventListener('pointerdown', handleOutsidePointerDown, true);
+    return () =>
+      document.removeEventListener(
+        'pointerdown',
+        handleOutsidePointerDown,
+        true,
+      );
+  }, [hudHighlight, isAssetModalOpen, isHighlightInteractive]);
 
   const handleSelectSection = useCallback((section: HudSection) => {
+    setHudHighlight(null);
     setActiveSection(section);
-    if (section === 'rebalance' || section === 'variable') {
-      setHudHighlight(null);
-    }
+    scrollPageToTop();
   }, []);
 
   const handleOpenAddAsset = useCallback(
@@ -195,6 +202,7 @@ export default function App() {
     }
     setHudHighlight(null);
     setActiveSection('portfolio');
+    scrollPageToTop();
   }, [hudHighlight]);
 
   const formattedLastUpdate = new Date(state.lastUpdatedAt).toLocaleString(

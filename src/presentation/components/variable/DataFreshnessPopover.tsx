@@ -52,7 +52,7 @@ export function DataFreshnessPopover({
   useEffect(() => {
     if (!open) return;
 
-    const handleOutside = (event: MouseEvent) => {
+    const handleOutside = (event: PointerEvent) => {
       if (
         containerRef.current &&
         !containerRef.current.contains(event.target as Node)
@@ -61,14 +61,25 @@ export function DataFreshnessPopover({
       }
     };
 
+    const handleScroll = (event: Event) => {
+      const target = event.target as Node | null;
+      if (target && containerRef.current?.contains(target)) return;
+      setOpen(false);
+    };
+
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') setOpen(false);
     };
 
-    document.addEventListener('mousedown', handleOutside);
+    document.addEventListener('pointerdown', handleOutside, true);
+    window.addEventListener('scroll', handleScroll, {
+      capture: true,
+      passive: true,
+    });
     document.addEventListener('keydown', handleKeyDown);
     return () => {
-      document.removeEventListener('mousedown', handleOutside);
+      document.removeEventListener('pointerdown', handleOutside, true);
+      window.removeEventListener('scroll', handleScroll, { capture: true });
       document.removeEventListener('keydown', handleKeyDown);
     };
   }, [open]);

@@ -56,6 +56,12 @@ function isTypingInField(el: Element | null): boolean {
   return false;
 }
 
+function getSeriesCount(option: EChartsOption): number {
+  const s = option.series;
+  if (Array.isArray(s)) return s.length;
+  return s ? 1 : 0;
+}
+
 function clampZoomWindow(
   rawStart: number,
   rawEnd: number,
@@ -150,6 +156,7 @@ export function EChartCanvas({
 }: EChartCanvasProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const chartInstanceRef = useRef<ECharts | null>(null);
+  const seriesCountRef = useRef<number>(getSeriesCount(option));
 
   const clickHandlerRef = useRef(onElementClick);
   const blankClickHandlerRef = useRef(onBlankClick);
@@ -197,7 +204,7 @@ export function EChartCanvas({
     minZoomSpanRef.current = minZoomSpan;
   }, [minZoomSpan]);
 
-  const hideAxisPointer = (notifyNull: boolean) => {
+  const dismissChartVisuals = (notifyNull: boolean) => {
     const chart = chartInstanceRef.current;
     if (chart) {
       try {
@@ -206,6 +213,14 @@ export function EChartCanvas({
           type: 'updateAxisPointer',
           currTrigger: 'leave',
         });
+        const count = seriesCountRef.current;
+        if (count > 0) {
+          for (let i = 0; i < count; i += 1) {
+            chart.dispatchAction({ type: 'downplay', seriesIndex: i });
+          }
+        } else {
+          chart.dispatchAction({ type: 'downplay' });
+        }
       } catch {
         // Silencioso
       }
@@ -284,6 +299,50 @@ export function EChartCanvas({
     };
     zr.on('click', handleZrClick);
 
+    // Limpieza universal en TODOS los gráficos: al picar fuera o al scrollear se ocultan
+    // tooltips, axisPointers y estados de resaltado para evitar artefactos flotantes.
+    const handleOutsidePointerDown = (event: PointerEvent) => {
+      const target = event.target as Node | null;
+      if (target && container.contains(target)) return;
+      if (
+        enableZoomRef.current &&
+        target instanceof Element &&
+        target.closest('[data-chart-inspector="true"]')
+      ) {
+        return;
+      }
+      dismissChartVisuals(true);
+    };
+
+    const handleGlobalScroll = (event: Event) => {
+      const target = event.target;
+      const isInspectorScroll =
+        target instanceof Element &&
+        Boolean(target.closest('[data-chart-inspector="true"]'));
+      const chartIsInsideInspector = Boolean(
+        container.closest('[data-chart-inspector="true"]'),
+      );
+
+      // Si el usuario scrollea dentro del inspector de punto, solo ocultamos tooltips
+      // de los donuts internos sin alterar la gráfica principal detrás.
+      if (isInspectorScroll && !chartIsInsideInspector) {
+        return;
+      }
+
+      dismissChartVisuals(!enableZoomRef.current);
+    };
+
+    const handleWindowBlur = () => {
+      dismissChartVisuals(true);
+    };
+
+    document.addEventListener('pointerdown', handleOutsidePointerDown, true);
+    window.addEventListener('scroll', handleGlobalScroll, {
+      capture: true,
+      passive: true,
+    });
+    window.addEventListener('blur', handleWindowBlur);
+
     const observer = new ResizeObserver(() => {
       chart.resize();
     });
@@ -291,6 +350,15 @@ export function EChartCanvas({
 
     return () => {
       observer.disconnect();
+      document.removeEventListener(
+        'pointerdown',
+        handleOutsidePointerDown,
+        true,
+      );
+      window.removeEventListener('scroll', handleGlobalScroll, {
+        capture: true,
+      });
+      window.removeEventListener('blur', handleWindowBlur);
       chart.off('click', handleClick);
       chart.off('updateAxisPointer', handleAxisPointer);
       chart.off('globalout', handleGlobalOut);
@@ -301,6 +369,7 @@ export function EChartCanvas({
   }, []);
 
   useEffect(() => {
+    seriesCountRef.current = getSeriesCount(option);
     const chart = chartInstanceRef.current;
     if (!chart) return;
     chart.setOption(option, { notMerge: true, lazyUpdate: true });
@@ -317,7 +386,7 @@ export function EChartCanvas({
 
   useEffect(() => {
     if (clearPointerToken > 0) {
-      hideAxisPointer(false);
+      dismissChartVisuals(false);
       lastReportedAxisValRef.current = null;
     }
   }, [clearPointerToken]);
@@ -354,7 +423,7 @@ export function EChartCanvas({
             : 1.28
           : Math.exp(Math.max(-120, Math.min(120, delta)) * 0.008);
 
-      hideAxisPointer(true);
+      dismissChartVisuals(true);
       const next = scaleZoomAroundAnchor(
         zoomRef.current,
         factor,
@@ -390,7 +459,7 @@ export function EChartCanvas({
         if (isZoomIn) {
           event.preventDefault();
           event.stopPropagation();
-          hideAxisPointer(true);
+          dismissChartVisuals(true);
           emitZoomChange(
             scaleZoomAroundAnchor(
               zoomRef.current,
@@ -405,7 +474,7 @@ export function EChartCanvas({
         if (isZoomOut) {
           event.preventDefault();
           event.stopPropagation();
-          hideAxisPointer(true);
+          dismissChartVisuals(true);
           emitZoomChange(
             scaleZoomAroundAnchor(
               zoomRef.current,
@@ -420,7 +489,7 @@ export function EChartCanvas({
         if (isZoomReset) {
           event.preventDefault();
           event.stopPropagation();
-          hideAxisPointer(true);
+          dismissChartVisuals(true);
           emitZoomChange({ start: 0, end: 100 });
           return;
         }
@@ -475,7 +544,7 @@ export function EChartCanvas({
 
       mouseDrag.moved = true;
       lastMouseDraggedRef.current = true;
-      hideAxisPointer(true);
+      dismissChartVisuals(true);
       const span = mouseDrag.initialWindow.end - mouseDrag.initialWindow.start;
       const deltaPct = -(dx / rect.width) * span;
       emitZoomChange(
@@ -491,7 +560,6 @@ export function EChartCanvas({
       mouseDrag = null;
     };
 
-    // Clic limpio en PC (sin haber arrastrado) -> fija el punto en el inspector para interactuar con los donuts
     const handleContainerClick = (event: MouseEvent) => {
       if (Date.now() - lastTouchTimeRef.current < 600) return;
       if (lastMouseDraggedRef.current) {
@@ -530,7 +598,7 @@ export function EChartCanvas({
         event.stopPropagation();
         singleTouch = null;
         suppressInspectUntil = Date.now() + 450;
-        hideAxisPointer(true);
+        dismissChartVisuals(true);
 
         const t1 = event.touches[0];
         const t2 = event.touches[1];
@@ -550,7 +618,7 @@ export function EChartCanvas({
         pinchState = null;
         if (Date.now() < suppressInspectUntil) {
           event.stopPropagation();
-          hideAxisPointer(true);
+          dismissChartVisuals(true);
           return;
         }
 
@@ -587,7 +655,7 @@ export function EChartCanvas({
         event.preventDefault();
         event.stopPropagation();
         suppressInspectUntil = Date.now() + 450;
-        hideAxisPointer(true);
+        dismissChartVisuals(true);
 
         if (!pinchState) {
           const t1 = event.touches[0];
@@ -634,7 +702,7 @@ export function EChartCanvas({
       if (event.touches.length === 1) {
         if (Date.now() < suppressInspectUntil) {
           event.stopPropagation();
-          hideAxisPointer(true);
+          dismissChartVisuals(true);
           return;
         }
 
@@ -653,7 +721,7 @@ export function EChartCanvas({
           event.stopPropagation();
 
           if (singleTouch.mode === 'pan') {
-            hideAxisPointer(true);
+            dismissChartVisuals(true);
             const span =
               singleTouch.initialWindow.end - singleTouch.initialWindow.start;
             const deltaPct = -(dx / rect.width) * span;
@@ -680,7 +748,7 @@ export function EChartCanvas({
       if (pinchState !== null) {
         event.stopPropagation();
         suppressInspectUntil = Date.now() + 400;
-        hideAxisPointer(true);
+        dismissChartVisuals(true);
       } else if (
         singleTouch &&
         singleTouch.mode === 'pan' &&
@@ -766,7 +834,7 @@ export function EChartCanvas({
       tabIndex={enableZoomControls ? 0 : undefined}
       style={{ height }}
       data-highlight-keep="true"
-      className={`w-full select-none focus:outline-none ${cursorClass} ${className}`}
+      className={`relative isolate w-full select-none focus:outline-none ${cursorClass} ${className}`}
     />
   );
 }

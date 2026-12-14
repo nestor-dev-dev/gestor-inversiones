@@ -103,14 +103,40 @@ export function TopNavbar({
   const isPrivate = state.uiPreferences.privacyMode;
 
   useEffect(() => {
-    const handleOutsideClick = (event: MouseEvent) => {
+    if (!menuOpen) return;
+
+    const handleOutsidePointerDown = (event: PointerEvent) => {
       if (menuRef.current && !menuRef.current.contains(event.target as Node)) {
         setMenuOpen(false);
       }
     };
-    document.addEventListener('mousedown', handleOutsideClick);
-    return () => document.removeEventListener('mousedown', handleOutsideClick);
-  }, []);
+
+    const handleScroll = (event: Event) => {
+      const target = event.target as Node | null;
+      if (target && menuRef.current?.contains(target)) return;
+      setMenuOpen(false);
+    };
+
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setMenuOpen(false);
+    };
+
+    document.addEventListener('pointerdown', handleOutsidePointerDown, true);
+    window.addEventListener('scroll', handleScroll, {
+      capture: true,
+      passive: true,
+    });
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener(
+        'pointerdown',
+        handleOutsidePointerDown,
+        true,
+      );
+      window.removeEventListener('scroll', handleScroll, { capture: true });
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [menuOpen]);
 
   const handleOpenLocalModal = (tab: LocalPortfoliosModalTab) => {
     setMenuOpen(false);

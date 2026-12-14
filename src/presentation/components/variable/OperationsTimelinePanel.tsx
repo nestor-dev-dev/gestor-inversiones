@@ -295,6 +295,7 @@ export function OperationsTimelinePanel({
   const [formError, setFormError] = useState<string | null>(null);
   const [expandedOpId, setExpandedOpId] = useState<string | null>(null);
   const detailRowRefs = useRef<Record<string, HTMLDivElement | null>>({});
+  const ignoreScrollUntilRef = useRef<number>(0);
 
   useEffect(() => {
     if (!editor || catalogPicker !== null) return;
@@ -307,6 +308,38 @@ export function OperationsTimelinePanel({
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [catalogPicker, editor]);
+
+  // Limpia el resaltado de bloque/fila Gantt al tocar fuera o al scrollear manualmente
+  useEffect(() => {
+    if (expandedOpId === null) return;
+
+    const handleOutsidePointerDown = (event: PointerEvent) => {
+      const target = event.target as Element | null;
+      if (target?.closest('[data-op-highlight-keep="true"]')) {
+        return;
+      }
+      setExpandedOpId(null);
+    };
+
+    const handleScroll = () => {
+      if (Date.now() < ignoreScrollUntilRef.current) return;
+      setExpandedOpId(null);
+    };
+
+    document.addEventListener('pointerdown', handleOutsidePointerDown, true);
+    window.addEventListener('scroll', handleScroll, {
+      capture: true,
+      passive: true,
+    });
+    return () => {
+      document.removeEventListener(
+        'pointerdown',
+        handleOutsidePointerDown,
+        true,
+      );
+      window.removeEventListener('scroll', handleScroll, { capture: true });
+    };
+  }, [expandedOpId]);
 
   const investmentHoldings = useMemo(
     () =>
@@ -660,6 +693,7 @@ export function OperationsTimelinePanel({
   }, [editor, previewStartDate, todayKey]);
 
   const handleSelectGanttBlock = (opId: string) => {
+    ignoreScrollUntilRef.current = Date.now() + 700;
     setExpandedOpId(opId);
     const targetRow = detailRowRefs.current[opId];
     if (!targetRow) return;
@@ -809,7 +843,6 @@ export function OperationsTimelinePanel({
     if (!catalogPicker) return;
     const targetLineId = catalogPicker.lineId;
 
-    // Si ese producto + gestora exacto ya existe en tu cartera, lo enlazamos directamente sin duplicar
     const matchingHolding = state.holdings.find(
       (h) =>
         h.catalogProductId === product.id &&
@@ -2601,6 +2634,7 @@ export function OperationsTimelinePanel({
                       <button
                         key={op.id}
                         type="button"
+                        data-op-highlight-keep="true"
                         onClick={() => handleSelectGanttBlock(op.id)}
                         style={{
                           top: `${topPx}px`,
@@ -2725,6 +2759,7 @@ export function OperationsTimelinePanel({
               return (
                 <div
                   key={`row-${op.id}`}
+                  data-op-highlight-keep="true"
                   ref={(el) => {
                     detailRowRefs.current[op.id] = el;
                   }}
@@ -2944,7 +2979,7 @@ export function OperationsTimelinePanel({
 
       {editorModal}
 
-      {/* Selector oficial de catálogo (reutilizando exactamente la interfaz del botón "+ Añadir") */}
+      {/* Selector oficial de catálogo */}
       <CatalogAssetPickerModal
         isOpen={catalogPicker !== null}
         initialCategory={catalogPicker?.initialCategory ?? 'equity_funds'}

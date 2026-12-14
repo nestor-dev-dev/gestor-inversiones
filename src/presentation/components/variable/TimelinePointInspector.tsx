@@ -60,8 +60,6 @@ export function TimelinePointInspector({
   const wrapperRef = useRef<HTMLDivElement | null>(null);
   const [containerMaxHeightPx, setContainerMaxHeightPx] = useState<number>(420);
 
-  // Calcula de forma universal el alto máximo real visible hasta el borde inferior del viewport
-  // (y del contenedor scrollable en PC), para que NUNCA se corte el final del último bloque.
   useEffect(() => {
     const updateMaxHeight = () => {
       const el = wrapperRef.current;
@@ -131,7 +129,6 @@ export function TimelinePointInspector({
     };
   }, [isDesktop, data.title, data.rows.length]);
 
-  // 1. Agregación por categoría (para la rueda "Distribución por Categoría")
   const categoryBreakdown = useMemo(() => {
     const totals = new Map<AssetCategoryId, number>();
     for (const row of data.rows) {
@@ -154,7 +151,6 @@ export function TimelinePointInspector({
       .sort((a, b) => b.amountEur - a.amountEur);
   }, [data.rows]);
 
-  // 2. Agregación Inversión vs. Efectivo (para la segunda rueda)
   const investVsCash = useMemo(() => {
     let investedEur = 0;
     let cashEur = 0;
@@ -176,7 +172,6 @@ export function TimelinePointInspector({
     };
   }, [data.rows]);
 
-  // Opciones ECharts para el Donut 1: Distribución por Categoría
   const categoryDonutOption = useMemo<EChartsOption>(() => {
     const textPrimary = isDark ? '#f8fafc' : '#0f172a';
     const textSecondary = isDark ? '#94a3b8' : '#475569';
@@ -245,7 +240,6 @@ export function TimelinePointInspector({
     };
   }, [categoryBreakdown, investVsCash.total, isDark, privacyMode]);
 
-  // Opciones ECharts para el Donut 2: Inversión vs. Efectivo
   const investVsCashDonutOption = useMemo<EChartsOption>(() => {
     const textPrimary = isDark ? '#f8fafc' : '#0f172a';
     const textSecondary = isDark ? '#94a3b8' : '#475569';
@@ -342,10 +336,11 @@ export function TimelinePointInspector({
       ref={wrapperRef}
       role="status"
       aria-live="polite"
+      data-chart-inspector="true"
       style={{ maxHeight: `${containerMaxHeightPx}px` }}
       className="absolute top-full right-0 left-0 z-30 mt-1.5 flex flex-col overflow-hidden rounded-2xl border border-indigo-500/40 bg-white/98 shadow-2xl backdrop-blur-md dark:border-slate-700 dark:bg-slate-900/98"
     >
-      {/* Cabecera fija: la X SIEMPRE anclada arriba a la derecha, nunca junto a los euros */}
+      {/* Cabecera fija: la X SIEMPRE anclada arriba a la derecha */}
       <div className="flex shrink-0 items-start justify-between gap-2 border-b border-slate-100 bg-slate-50/70 px-3 py-2 dark:border-slate-800 dark:bg-slate-950/60">
         <div className="flex min-w-0 flex-1 flex-wrap items-center justify-between gap-x-3 gap-y-1">
           <div className="flex min-w-0 flex-wrap items-center gap-1.5">
@@ -401,7 +396,7 @@ export function TimelinePointInspector({
         </button>
       </div>
 
-      {/* Cuerpo deslizable: ocupa exactamente el alto disponible dentro del contenedor */}
+      {/* Cuerpo deslizable */}
       <div className="min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain touch-pan-y p-3 pb-6">
         {data.deficitWarning && (
           <div className="flex items-center gap-1.5 rounded-lg bg-rose-500/12 px-2.5 py-1.5 text-[10px] font-semibold text-rose-700 dark:text-rose-300">
@@ -410,7 +405,7 @@ export function TimelinePointInspector({
           </div>
         )}
 
-        {/* Desglose por activo con % sobre el total seleccionado */}
+        {/* Desglose por activo */}
         <div className="grid grid-cols-1 gap-x-4 gap-y-1 sm:grid-cols-2 lg:grid-cols-3">
           {data.rows.map((row) => (
             <div
@@ -444,7 +439,6 @@ export function TimelinePointInspector({
         {/* Ambas ruedas (Donut 1: Distribución por Categoría · Donut 2: Inversión vs. Efectivo) */}
         {hasPositiveTotal && (
           <div className="grid grid-cols-1 gap-3 border-t border-slate-100 pt-3 md:grid-cols-2 dark:border-slate-800">
-            {/* Rueda 1: Distribución por Categoría */}
             <div className="rounded-xl border border-slate-200/80 bg-slate-50/70 p-2.5 dark:border-slate-800 dark:bg-slate-950/60">
               <div className="mb-1 flex items-center justify-between">
                 <h4 className="text-[11px] font-semibold text-slate-900 dark:text-white">
@@ -476,7 +470,6 @@ export function TimelinePointInspector({
               </div>
             </div>
 
-            {/* Rueda 2: Inversión vs. Efectivo */}
             <div className="rounded-xl border border-slate-200/80 bg-slate-50/70 p-2.5 dark:border-slate-800 dark:bg-slate-950/60">
               <div className="mb-1 flex items-center justify-between">
                 <h4 className="text-[11px] font-semibold text-slate-900 dark:text-white">
@@ -490,7 +483,6 @@ export function TimelinePointInspector({
               <EChartCanvas option={investVsCashDonutOption} height={145} />
 
               <div className="mt-1.5 grid grid-cols-2 gap-1.5">
-                {/* Tarjeta Inversión */}
                 <div
                   className={`rounded-lg border px-2 py-1.5 transition-opacity ${
                     isInvestmentEnabled
@@ -523,7 +515,6 @@ export function TimelinePointInspector({
                   )}
                 </div>
 
-                {/* Tarjeta Efectivo (oscuro + "Desactivado" cuando está en Solo inversiones) */}
                 <div
                   className={`rounded-lg border px-2 py-1.5 transition-opacity ${
                     isCashEnabled

@@ -433,12 +433,24 @@ export function VariableWorkspaceView({
     [onNotify, setTaxConfig],
   );
 
+  // Cierra el inspector del punto al picar fuera, al scrollear fuera del inspector o con Escape
   useEffect(() => {
     if (activeAxisValue === null) return;
 
     const handleOutsidePointerDown = (event: PointerEvent) => {
       const target = event.target as Node | null;
       if (target && chartCardRef.current?.contains(target)) {
+        return;
+      }
+      dismissInspector();
+    };
+
+    const handleOutsideScroll = (event: Event) => {
+      const target = event.target;
+      if (
+        target instanceof Element &&
+        target.closest('[data-chart-inspector="true"]')
+      ) {
         return;
       }
       dismissInspector();
@@ -451,6 +463,10 @@ export function VariableWorkspaceView({
     };
 
     document.addEventListener('pointerdown', handleOutsidePointerDown, true);
+    window.addEventListener('scroll', handleOutsideScroll, {
+      capture: true,
+      passive: true,
+    });
     window.addEventListener('keydown', handleKeyDown);
     return () => {
       document.removeEventListener(
@@ -458,6 +474,9 @@ export function VariableWorkspaceView({
         handleOutsidePointerDown,
         true,
       );
+      window.removeEventListener('scroll', handleOutsideScroll, {
+        capture: true,
+      });
       window.removeEventListener('keydown', handleKeyDown);
     };
   }, [activeAxisValue, dismissInspector]);
@@ -798,9 +817,6 @@ export function VariableWorkspaceView({
     const hasPast = simulatedProjection.pastCheckpointsCount > 0;
     const list: ZoomPresetOption[] = [];
 
-    // Botón inicial "Pasado" siempre visible:
-    // - Con checkpoints pasados: desde el primer checkpoint hasta Hoy (con pequeño margen derecho)
-    // - Sin checkpoints pasados: enfoca en Hoy (+6 meses) para quedar listo en cuanto añadas histórico
     const pastWindowEnd = hasPast
       ? Math.max(
           0.25,
