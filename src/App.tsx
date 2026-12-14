@@ -16,6 +16,10 @@ import type {
   AssetCategoryId,
   PortfolioHolding,
 } from './domain/models/asset';
+import {
+  loadWorkspaceUiState,
+  patchWorkspaceUiState,
+} from './infrastructure/storage/workspaceUiRepository';
 import { AnalyticsHud } from './presentation/components/charts/AnalyticsHud';
 import {
   KpiBar,
@@ -46,9 +50,13 @@ function scrollPageToTop(): void {
 export default function App() {
   const { state, addHolding, updateHolding, loadDemoPortfolio } = usePortfolio();
 
-  const [activeSection, setActiveSection] = useState<HudSection>('overview');
+  const [activeSection, setActiveSection] = useState<HudSection>(
+    () => loadWorkspaceUiState().activeSection,
+  );
   const [selectedCategory, setSelectedCategory] =
-    useState<AssetCategoryId | null>(null);
+    useState<AssetCategoryId | null>(
+      () => loadWorkspaceUiState().selectedCategory,
+    );
   const [hudHighlight, setHudHighlight] = useState<HudHighlight>(null);
   const [toast, setToast] = useState<ToastMessage | null>(null);
   const [stickyHeaderHeight, setStickyHeaderHeight] = useState(0);
@@ -139,8 +147,17 @@ export default function App() {
   const handleSelectSection = useCallback((section: HudSection) => {
     setHudHighlight(null);
     setActiveSection(section);
+    patchWorkspaceUiState({ activeSection: section });
     scrollPageToTop();
   }, []);
+
+  const handleSelectCategory = useCallback(
+    (category: AssetCategoryId | null) => {
+      setSelectedCategory(category);
+      patchWorkspaceUiState({ selectedCategory: category });
+    },
+    [],
+  );
 
   const handleOpenAddAsset = useCallback(
     (defaultCategory?: AssetCategoryId) => {
@@ -197,11 +214,17 @@ export default function App() {
   };
 
   const handleGoToPortfolioFromHud = useCallback(() => {
-    if (hudHighlight?.type === 'category') {
-      setSelectedCategory(hudHighlight.category);
+    const nextCategory =
+      hudHighlight?.type === 'category' ? hudHighlight.category : null;
+    if (nextCategory) {
+      setSelectedCategory(nextCategory);
     }
     setHudHighlight(null);
     setActiveSection('portfolio');
+    patchWorkspaceUiState({
+      activeSection: 'portfolio',
+      ...(nextCategory ? { selectedCategory: nextCategory } : {}),
+    });
     scrollPageToTop();
   }, [hudHighlight]);
 
@@ -358,7 +381,7 @@ export default function App() {
         {activeSection === 'portfolio' && (
           <PortfolioView
             selectedCategory={selectedCategory}
-            onSelectCategory={setSelectedCategory}
+            onSelectCategory={handleSelectCategory}
             highlight={hudHighlight}
             onOpenAddAsset={handleOpenAddAsset}
             onEditHolding={handleEditHolding}

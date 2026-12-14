@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import { createPortal } from 'react-dom';
 import {
   Check,
@@ -12,6 +12,8 @@ import {
   X,
 } from 'lucide-react';
 import { usePortfolio } from '../../../application/PortfolioContext';
+import type { PortfolioState } from '../../../domain/models/portfolio';
+import type { SimulationPlan } from '../../../domain/models/simulation';
 import type { SavedLocalPortfolio } from '../../../infrastructure/storage/savedPortfoliosRepository';
 import { formatEur } from '../../utils/formatters';
 
@@ -43,6 +45,20 @@ function formatDateTimeEs(iso: string): string {
     year: 'numeric',
     hour: '2-digit',
     minute: '2-digit',
+  });
+}
+
+function serializeComparableData(
+  state: PortfolioState,
+  simulationPlan?: SimulationPlan,
+): string {
+  return JSON.stringify({
+    holdings: state.holdings,
+    checkpoints: state.checkpoints ?? [],
+    simulationPlan: simulationPlan ?? state.simulationPlan ?? null,
+    rebalanceConfig: state.rebalanceConfig,
+    emergencyFundConfig: state.emergencyFundConfig,
+    platformLimitsConfig: state.platformLimitsConfig,
   });
 }
 
@@ -144,6 +160,17 @@ function LocalPortfoliosModalContent({
   const [editName, setEditName] = useState<string>('');
   const [editAutoSave, setEditAutoSave] = useState<boolean>(false);
 
+  const activeHasUnsavedChanges = useMemo(() => {
+    if (!activeSavedPortfolio || activeSavedPortfolio.autoSave) return false;
+    return (
+      serializeComparableData(state, simulationPlan) !==
+      serializeComparableData(
+        activeSavedPortfolio.state,
+        activeSavedPortfolio.state.simulationPlan,
+      )
+    );
+  }, [activeSavedPortfolio, simulationPlan, state]);
+
   const handleCreateLocalSave = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     setSaveError(null);
@@ -165,12 +192,11 @@ function LocalPortfoliosModalContent({
     setActiveTab('list');
   };
 
-  const handleOverwriteActive = () => {
-    if (!activeSavedPortfolio) return;
-    const updated = overwriteSavedPortfolioWithCurrent(activeSavedPortfolio.id);
+  const handleOverwriteProfile = (profileId: string) => {
+    const updated = overwriteSavedPortfolioWithCurrent(profileId);
     if (updated) {
       onNotify(
-        `Cambios actuales guardados en "${updated.name}".`,
+        `Modificaciones actuales guardadas en "${updated.name}".`,
         'success',
       );
       setActiveTab('list');
@@ -320,25 +346,27 @@ function LocalPortfoliosModalContent({
               </p>
             </div>
 
-            {/* Si ya hay un perfil activo sin autoguardado, opción rápida de actualizar ese mismo */}
+            {/* Si ya hay un perfil activo sin autoguardado, botón directo para actualizarlo */}
             {activeSavedPortfolio && !activeSavedPortfolio.autoSave && (
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-cyan-500/35 bg-cyan-500/10 px-3 py-2.5 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-500/35 bg-emerald-500/10 px-3 py-2.5 text-xs">
                 <div className="min-w-0">
-                  <p className="font-semibold text-cyan-800 dark:text-cyan-200">
+                  <p className="font-semibold text-emerald-800 dark:text-emerald-200">
                     Perfil cargado: {activeSavedPortfolio.name}
                   </p>
-                  <p className="text-[11px] text-cyan-700/90 dark:text-cyan-300/90">
-                    Autoguardado desactivado. Puedes actualizar ese perfil o
-                    guardar una copia nueva abajo.
+                  <p className="text-[11px] text-emerald-700/90 dark:text-emerald-300/90">
+                    Autoguardado desactivado. Inyecta tus modificaciones en este
+                    guardado o crea una copia nueva abajo.
                   </p>
                 </div>
                 <button
                   type="button"
-                  onClick={handleOverwriteActive}
-                  className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-cyan-600 px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-cyan-500"
+                  onClick={() =>
+                    handleOverwriteProfile(activeSavedPortfolio.id)
+                  }
+                  className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-emerald-500"
                 >
                   <Save className="h-3.5 w-3.5" />
-                  <span>Actualizar este</span>
+                  <span>Actualizar</span>
                 </button>
               </div>
             )}
@@ -387,7 +415,7 @@ function LocalPortfoliosModalContent({
                 <p className="text-[11px] text-slate-500 dark:text-slate-400">
                   {newAutoSave
                     ? 'Tus próximos cambios se sincronizarán solos en este perfil. Si luego quieres hacer experimentos sin tocarlo, usa Duplicar.'
-                    : 'Se guardará como foto fija: podrás experimentar libremente y volver a esta versión cuando quieras.'}
+                    : 'Se guardará como foto fija: podrás experimentar libremente y pulsar Actualizar si quieres conservar los cambios.'}
                 </p>
               </div>
 
@@ -441,16 +469,16 @@ function LocalPortfoliosModalContent({
             ) : (
               <>
                 <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                  Selecciona cualquier cartera para aplicarla como actual (y
-                  exportarla a JSON/CSV si lo necesitas). Usa{' '}
-                  <strong>Duplicar</strong> para experimentar sin modificar el
-                  original.
+                  Selecciona cualquier cartera para aplicarla como actual. Si la
+                  actual no tiene autoguardado, usa <strong>Actualizar</strong>{' '}
+                  para guardar en ella tus cambios recientes.
                 </p>
 
                 <div className="space-y-2">
                   {savedPortfolios.map((profile) => {
                     const isActive = profile.id === activeSavedPortfolioId;
                     const isEditing = editingId === profile.id;
+                    const showManualUpdate = isActive && !profile.autoSave;
                     const totalEur = computeProfileTotalEur(profile);
                     const holdingsCount = profile.state.holdings.length;
                     const cpsCount = profile.state.checkpoints?.length ?? 0;
@@ -545,6 +573,12 @@ function LocalPortfoliosModalContent({
                                     Autoguardado
                                   </span>
                                 )}
+
+                                {showManualUpdate && activeHasUnsavedChanges && (
+                                  <span className="rounded-full bg-amber-500/20 px-2 py-0 text-[9px] font-bold text-amber-700 dark:text-amber-300">
+                                    Sin guardar
+                                  </span>
+                                )}
                               </div>
 
                               <div className="tabular-nums-pro flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-slate-600 dark:text-slate-300">
@@ -562,9 +596,32 @@ function LocalPortfoliosModalContent({
                             </div>
 
                             <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                              {showManualUpdate && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    handleOverwriteProfile(profile.id)
+                                  }
+                                  title="Guardar tus modificaciones actuales dentro de esta cartera"
+                                  className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-[11px] font-semibold text-white shadow-xs transition-colors ${
+                                    activeHasUnsavedChanges
+                                      ? 'bg-emerald-600 hover:bg-emerald-500'
+                                      : 'bg-emerald-600/85 hover:bg-emerald-500'
+                                  }`}
+                                >
+                                  <Save className="h-3.5 w-3.5" />
+                                  <span>Actualizar</span>
+                                </button>
+                              )}
+
                               <button
                                 type="button"
                                 onClick={() => handleLoad(profile)}
+                                title={
+                                  isActive
+                                    ? 'Descartar cambios no guardados y volver a la última copia guardada'
+                                    : 'Cargar esta cartera como actual'
+                                }
                                 className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-[11px] font-semibold transition-colors ${
                                   isActive
                                     ? 'border border-indigo-500/40 bg-indigo-500/15 text-indigo-700 hover:bg-indigo-500/25 dark:text-indigo-200'

@@ -14,6 +14,7 @@ import {
   createEmptyPortfolioState,
 } from '../../../data/seedPortfolio';
 import { ASSET_CATEGORIES } from '../../../domain/models/asset';
+import { DEFAULT_SIMULATION_PLAN } from '../../../domain/models/simulation';
 import {
   parsePortfolioFromJson,
   serializeHoldingsToCsv,
@@ -28,6 +29,11 @@ import {
   buildDuplicateName,
   clonePortfolioState,
 } from '../savedPortfoliosRepository';
+import {
+  loadWorkspaceUiState,
+  patchVariableWorkspaceUiState,
+  patchWorkspaceUiState,
+} from '../workspaceUiRepository';
 
 function createInMemoryStorage(): KeyValueStorage {
   const store = new Map<string, string>();
@@ -101,7 +107,7 @@ describe('Catálogo maestro de activos (10 categorías + Fondo/ETF + RWA + Brók
 });
 
 describe('Persistencia localStorage y Backup JSON/CSV', () => {
-  it('guarda y recupera el estado completo (incluyendo hideEmptyCategories y rentabilidad estimada)', () => {
+  it('guarda y recupera el estado completo (incluyendo hideEmptyCategories, rentabilidad y operaciones modificadas)', () => {
     const memory = createInMemoryStorage();
     const repo = new LocalStoragePortfolioRepository(memory, 'test_key');
 
@@ -109,6 +115,28 @@ describe('Persistencia localStorage y Backup JSON/CSV', () => {
     expect(state.uiPreferences.hideEmptyCategories).toBe(true);
 
     state = portfolioReducer(state, { type: 'TOGGLE_HIDE_EMPTY_CATEGORIES' });
+    state = portfolioReducer(state, {
+      type: 'SET_SIMULATION_PLAN',
+      payload: {
+        ...DEFAULT_SIMULATION_PLAN,
+        horizonYears: 45,
+        operations: [
+          {
+            id: 'stage-3-edited',
+            name: 'Etapa 3 · Jubilación',
+            frequency: 'monthly',
+            kind: 'sell',
+            start: { mode: 'exact', exactDate: '2056-12-14' },
+            end: { mode: 'next_operation' },
+            adjustForInflation: true,
+            sellAllocationMode: 'proportional',
+            amountBasis: 'net',
+            totalAmountEur: 2200,
+            lines: [],
+          },
+        ],
+      },
+    });
     state = portfolioReducer(state, {
       type: 'ADD_HOLDING',
       payload: {
@@ -131,6 +159,7 @@ describe('Persistencia localStorage y Backup JSON/CSV', () => {
     expect(loaded?.holdings).toHaveLength(state.holdings.length);
     expect(loaded?.uiPreferences.theme).toBe('dark');
     expect(loaded?.uiPreferences.hideEmptyCategories).toBe(false);
+    expect(loaded?.simulationPlan?.operations[0]?.totalAmountEur).toBe(2200);
 
     const savedCustom = loaded?.holdings.find(
       (h) => h.id === 'custom-real-estate',
@@ -183,6 +212,47 @@ describe('Persistencia localStorage y Backup JSON/CSV', () => {
     expect(csv).toContain('8.25');
     expect(csv).toContain('IE0003P15332');
     expect(csv).toContain('MyInvestor');
+  });
+});
+
+describe('Persistencia de vista y controles tras F5 (workspaceUiRepository)', () => {
+  it('conserva la pestaña activa, activos desactivados en Variable, inflación y rango tras recargar', () => {
+    const memory = createInMemoryStorage();
+
+    patchWorkspaceUiState(
+      {
+        activeSection: 'variable',
+        selectedCategory: 'equity_funds',
+        analyticsHiddenCategories: ['crypto'],
+        rebalanceContributionText: '1250',
+      },
+      memory,
+    );
+
+    patchVariableWorkspaceUiState(
+      {
+        enabledOverrides: { 'demo-btc-revolutx': false },
+        applyInflation: true,
+        inflationRatePct: 3,
+        yearRange: { startYear: 1990, endYear: 2026 },
+        futureZoomPresetId: '15y',
+      },
+      memory,
+    );
+
+    const reloaded = loadWorkspaceUiState(memory);
+    expect(reloaded.activeSection).toBe('variable');
+    expect(reloaded.selectedCategory).toBe('equity_funds');
+    expect(reloaded.analyticsHiddenCategories).toEqual(['crypto']);
+    expect(reloaded.rebalanceContributionText).toBe('1250');
+    expect(reloaded.variable.enabledOverrides['demo-btc-revolutx']).toBe(false);
+    expect(reloaded.variable.applyInflation).toBe(true);
+    expect(reloaded.variable.inflationRatePct).toBe(3);
+    expect(reloaded.variable.yearRange).toEqual({
+      startYear: 1990,
+      endYear: 2026,
+    });
+    expect(reloaded.variable.futureZoomPresetId).toBe('15y');
   });
 });
 

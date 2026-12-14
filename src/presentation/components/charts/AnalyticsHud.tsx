@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { BarChart3, LayoutGrid, RotateCcw, X } from 'lucide-react';
 import { usePortfolio } from '../../../application/PortfolioContext';
 import {
@@ -11,13 +11,16 @@ import type {
   CategoryBreakdown,
   InvestmentVsCashSummary,
 } from '../../../domain/models/metrics';
+import {
+  loadWorkspaceUiState,
+  patchWorkspaceUiState,
+  type AnalyticsHudTab,
+} from '../../../infrastructure/storage/workspaceUiRepository';
 import { formatEur, formatPercent, formatTer } from '../../utils/formatters';
 import type { HudHighlight } from '../layout/KpiBar';
 import { CategoryDonutChart } from './CategoryDonutChart';
 import { CategoryVsCashBarChart } from './CategoryVsCashBarChart';
 import { InvestmentVsCashDonutChart } from './InvestmentVsCashDonutChart';
-
-type HudChartTab = 'overview' | 'comparison';
 
 interface AnalyticsHudProps {
   readonly selectedCategory?: AssetCategoryId | null;
@@ -28,7 +31,7 @@ interface AnalyticsHudProps {
 }
 
 const HUD_TABS: ReadonlyArray<{
-  readonly id: HudChartTab;
+  readonly id: AnalyticsHudTab;
   readonly label: string;
   readonly icon: typeof LayoutGrid;
 }> = [
@@ -44,10 +47,22 @@ export function AnalyticsHud({
   onGoToPortfolio,
 }: AnalyticsHudProps) {
   const { summary, state } = usePortfolio();
-  const [activeTab, setActiveTab] = useState<HudChartTab>('overview');
+  const [initialUi] = useState(() => loadWorkspaceUiState());
+
+  const [activeTab, setActiveTab] = useState<AnalyticsHudTab>(
+    initialUi.analyticsHudTab,
+  );
   const [hiddenCategories, setHiddenCategories] = useState<
     readonly AssetCategoryId[]
-  >([]);
+  >(initialUi.analyticsHiddenCategories);
+
+  // Persiste subpestaña y categorías ocultas tras F5
+  useEffect(() => {
+    patchWorkspaceUiState({
+      analyticsHudTab: activeTab,
+      analyticsHiddenCategories: hiddenCategories,
+    });
+  }, [activeTab, hiddenCategories]);
 
   const isDark = state.uiPreferences.theme === 'dark';
   const privacyMode = state.uiPreferences.privacyMode;
@@ -454,7 +469,7 @@ export function AnalyticsHud({
         />
       )}
 
-      {/* En escritorio siempre debajo de las tablas; en móvil solo para Efectivo (Inversión ya salió arriba) */}
+      {/* En escritorio siempre debajo de las tablas; en móvil solo para Efectivo */}
       {drilldownPanel && (
         <div className={isInvestmentDrilldown ? 'hidden lg:block' : 'block'}>
           {drilldownPanel}

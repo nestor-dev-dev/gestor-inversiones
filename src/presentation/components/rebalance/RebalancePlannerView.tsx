@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import type { EChartsOption } from 'echarts';
 import {
   ArrowRight,
@@ -15,6 +15,10 @@ import type {
   RebalanceAllocationItem,
 } from '../../../domain/models/metrics';
 import { calculateRebalancePlan } from '../../../domain/services/rebalanceCalculator';
+import {
+  loadWorkspaceUiState,
+  patchWorkspaceUiState,
+} from '../../../infrastructure/storage/workspaceUiRepository';
 import { formatEur, formatPercent } from '../../utils/formatters';
 import { EChartCanvas } from '../charts/EChartCanvas';
 import { RebalanceTargetEditor } from './RebalanceTargetEditor';
@@ -152,7 +156,16 @@ function buildConvergenceOption(
 
 export function RebalancePlannerView({ onNotify }: RebalancePlannerViewProps) {
   const { state, setRebalanceConfig, updateHoldingAmount } = usePortfolio();
-  const [contributionText, setContributionText] = useState<string>('500');
+  const [contributionText, setContributionText] = useState<string>(
+    () => loadWorkspaceUiState().rebalanceContributionText,
+  );
+
+  // Persiste el importe de aportación escrito tras F5
+  useEffect(() => {
+    patchWorkspaceUiState({
+      rebalanceContributionText: contributionText,
+    });
+  }, [contributionText]);
 
   const isDark = state.uiPreferences.theme === 'dark';
   const privacyMode = state.uiPreferences.privacyMode;
@@ -628,7 +641,7 @@ export function RebalancePlannerView({ onNotify }: RebalancePlannerViewProps) {
                   aplicar la aportación sugerida
                 </p>
 
-                {/* En móvil: bloques apilados de máximo 4 activos para que se lea claro */}
+                {/* En móvil: bloques apilados de máximo 4 activos */}
                 <div className="space-y-3 md:hidden">
                   {mobileChartChunks.map((chunk, idx) => (
                     <div

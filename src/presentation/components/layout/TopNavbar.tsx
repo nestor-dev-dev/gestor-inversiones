@@ -84,6 +84,7 @@ export function TopNavbar({
     totalAlertsCount,
     savedPortfolios,
     activeSavedPortfolio,
+    overwriteSavedPortfolioWithCurrent,
     togglePrivacyMode,
     toggleTheme,
     exportPortfolioJson,
@@ -143,6 +144,18 @@ export function TopNavbar({
     setLocalModalTab(tab);
   };
 
+  const handleQuickOverwriteActive = () => {
+    if (!activeSavedPortfolio) return;
+    const updated = overwriteSavedPortfolioWithCurrent(activeSavedPortfolio.id);
+    setMenuOpen(false);
+    if (updated) {
+      onNotify(
+        `Modificaciones actuales guardadas en "${updated.name}".`,
+        'success',
+      );
+    }
+  };
+
   const handleImportFile = async (event: ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
     event.target.value = '';
@@ -200,7 +213,7 @@ export function TopNavbar({
             </h1>
           </div>
 
-          {/* Navegación principal: en móvil 5 botones táctiles con icono grande (sin scroll) */}
+          {/* Navegación principal */}
           <nav
             aria-label="Secciones principales"
             className="order-3 grid w-full grid-cols-5 gap-1.5 rounded-xl border border-slate-200 bg-slate-100/80 p-1 sm:flex sm:w-full sm:items-center sm:gap-1 lg:order-2 lg:w-auto dark:border-slate-800 dark:bg-slate-900/80"
@@ -306,7 +319,7 @@ export function TopNavbar({
 
               {menuOpen && (
                 <div className="absolute inset-x-3 z-50 mt-2 rounded-xl border border-slate-200 bg-white p-1.5 shadow-2xl sm:inset-x-auto sm:right-0 sm:w-64 dark:border-slate-700 dark:bg-slate-900">
-                  {/* Indicador de perfil local activo */}
+                  {/* Indicador de perfil local activo + botón Actualizar rápido si autoguardado OFF */}
                   {activeSavedPortfolio && (
                     <div className="mb-1.5 flex items-center justify-between gap-2 rounded-lg border border-indigo-500/25 bg-indigo-500/10 px-2.5 py-1.5 text-[11px]">
                       <div className="min-w-0">
@@ -316,11 +329,21 @@ export function TopNavbar({
                         <p className="text-[10px] text-indigo-600/80 dark:text-indigo-300/80">
                           {activeSavedPortfolio.autoSave
                             ? 'Autoguardado activo'
-                            : 'Perfil local cargado'}
+                            : 'Guardado manual'}
                         </p>
                       </div>
-                      {activeSavedPortfolio.autoSave && (
+                      {activeSavedPortfolio.autoSave ? (
                         <RefreshCw className="h-3.5 w-3.5 shrink-0 text-emerald-500" />
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={handleQuickOverwriteActive}
+                          title="Guardar tus modificaciones actuales en este perfil"
+                          className="inline-flex shrink-0 items-center gap-1 rounded-md bg-emerald-600 px-2 py-1 text-[10px] font-bold text-white transition-colors hover:bg-emerald-500"
+                        >
+                          <Save className="h-3 w-3" />
+                          <span>Actualizar</span>
+                        </button>
                       )}
                     </div>
                   )}

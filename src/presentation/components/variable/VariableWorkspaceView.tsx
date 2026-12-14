@@ -23,7 +23,6 @@ import {
   type PortfolioHolding,
 } from '../../../domain/models/asset';
 import {
-  DEFAULT_INFLATION_RATE_PCT,
   HISTORICAL_MAX_YEAR,
   HISTORICAL_MIN_YEAR,
   type HistoricalReturnsDatabase,
@@ -52,6 +51,11 @@ import {
   getInitialReturnsDatabase,
   syncReturnsDatabaseInBackground,
 } from '../../../infrastructure/historical/returnsService';
+import {
+  loadWorkspaceUiState,
+  patchVariableWorkspaceUiState,
+  type FutureZoomPresetId,
+} from '../../../infrastructure/storage/workspaceUiRepository';
 import {
   formatCompactEur,
   formatEur,
@@ -111,36 +115,12 @@ const OPERATION_LINE_COLORS: Record<OperationKind, string> = {
 
 const FULL_ZOOM: ChartZoomWindow = { start: 0, end: 100 };
 
-const STORAGE_FUTURE_ZOOM_PRESET_KEY = 'patrimonio_pro_future_zoom_preset_v1';
-type FutureZoomPresetId = 'past-today' | '5y' | '15y' | 'all';
 const VALID_FUTURE_ZOOM_PRESETS = new Set<FutureZoomPresetId>([
   'past-today',
   '5y',
   '15y',
   'all',
 ]);
-
-function readSavedFutureZoomPreset(): FutureZoomPresetId {
-  try {
-    if (typeof window === 'undefined' || !window.localStorage) return '5y';
-    const raw = window.localStorage.getItem(STORAGE_FUTURE_ZOOM_PRESET_KEY);
-    if (raw && VALID_FUTURE_ZOOM_PRESETS.has(raw as FutureZoomPresetId)) {
-      return raw as FutureZoomPresetId;
-    }
-    return '5y';
-  } catch {
-    return '5y';
-  }
-}
-
-function writeSavedFutureZoomPreset(presetId: FutureZoomPresetId): void {
-  try {
-    if (typeof window === 'undefined' || !window.localStorage) return;
-    window.localStorage.setItem(STORAGE_FUTURE_ZOOM_PRESET_KEY, presetId);
-  } catch {
-    // Silencioso si localStorage está bloqueado
-  }
-}
 
 function roundTo2(value: number): number {
   return Math.round((value + Number.EPSILON) * 100) / 100;
@@ -326,24 +306,32 @@ export function VariableWorkspaceView({
     setTaxConfig,
   } = usePortfolio();
 
+  const [initialVarUi] = useState(() => loadWorkspaceUiState().variable);
+
   const [database, setDatabase] = useState<HistoricalReturnsDatabase>(() =>
     getInitialReturnsDatabase(),
   );
   const [isSyncing, setIsSyncing] = useState(false);
   const [isTaxModalOpen, setIsTaxModalOpen] = useState(false);
 
-  const [chartMode, setChartMode] = useState<VariableChartMode>('future');
-  const [accumulateFuture, setAccumulateFuture] = useState(true);
-  const [accumulatePast, setAccumulatePast] = useState(false);
+  const [chartMode, setChartMode] = useState<VariableChartMode>(
+    initialVarUi.chartMode,
+  );
+  const [accumulateFuture, setAccumulateFuture] = useState(
+    initialVarUi.accumulateFuture,
+  );
+  const [accumulatePast, setAccumulatePast] = useState(
+    initialVarUi.accumulatePast,
+  );
 
   // Preset guardado en localStorage (por defecto +5a). El zoom manual nunca sobrescribe este valor.
   const [savedFuturePresetId, setSavedFuturePresetId] =
-    useState<FutureZoomPresetId>(() => readSavedFutureZoomPreset());
+    useState<FutureZoomPresetId>(initialVarUi.futureZoomPresetId);
   const [manualFutureZoom, setManualFutureZoom] =
     useState<ChartZoomWindow | null>(null);
   const [pastZoom, setPastZoom] = useState<ChartZoomWindow>(FULL_ZOOM);
 
-  const [isPanLocked, setIsPanLocked] = useState(false);
+  const [isPanLocked, setIsPanLocked] = useState(initialVarUi.isPanLocked);
 
   const [hoveredAxisValue, setHoveredAxisValue] = useState<
     number | string | null
@@ -353,18 +341,20 @@ export function VariableWorkspaceView({
   >(null);
   const [clearPointerToken, setClearPointerToken] = useState(0);
 
-  const [applyFees, setApplyFees] = useState(false);
+  const [applyFees, setApplyFees] = useState(initialVarUi.applyFees);
   const [feeOverrides, setFeeOverrides] = useState<
     Readonly<Record<string, number>>
-  >({});
-  const [applyInflation, setApplyInflation] = useState(false);
+  >(initialVarUi.feeOverrides);
+  const [applyInflation, setApplyInflation] = useState(
+    initialVarUi.applyInflation,
+  );
   const [inflationRatePct, setInflationRatePct] = useState(
-    DEFAULT_INFLATION_RATE_PCT,
+    initialVarUi.inflationRatePct,
   );
 
   const [enabledOverrides, setEnabledOverrides] = useState<
     Readonly<Record<string, boolean>>
-  >({});
+  >(initialVarUi.enabledOverrides);
 
   const [isDesktop, setIsDesktop] = useState<boolean>(() =>
     typeof window !== 'undefined'
@@ -385,10 +375,36 @@ export function VariableWorkspaceView({
   const todayDateKey = getLocalTodayDateKey();
   const futureStartYear = Number(todayDateKey.slice(0, 4));
 
-  const [yearRange, setYearRange] = useState<YearRange>(() => ({
-    startYear: Math.max(HISTORICAL_MIN_YEAR, HISTORICAL_MAX_YEAR - 10),
-    endYear: HISTORICAL_MAX_YEAR,
-  }));
+  const [yearRange, setYearRange] = useState<YearRange>(initialVarUi.yearRange);
+
+  // Persiste automáticamente todo el estado de controles de Gráfico Variable en localStorage
+  useEffect(() => {
+    patchVariableWorkspaceUiState({
+      chartMode,
+      accumulateFuture,
+      accumulatePast,
+      applyFees,
+      feeOverrides,
+      applyInflation,
+      inflationRatePct,
+      enabledOverrides,
+      yearRange,
+      isPanLocked,
+      futureZoomPresetId: savedFuturePresetId,
+    });
+  }, [
+    accumulateFuture,
+    accumulatePast,
+    applyFees,
+    applyInflation,
+    chartMode,
+    enabledOverrides,
+    feeOverrides,
+    inflationRatePct,
+    isPanLocked,
+    savedFuturePresetId,
+    yearRange,
+  ]);
 
   const isDark = state.uiPreferences.theme === 'dark';
   const privacyMode = state.uiPreferences.privacyMode;
@@ -515,7 +531,6 @@ export function VariableWorkspaceView({
     if (VALID_FUTURE_ZOOM_PRESETS.has(preset.id as FutureZoomPresetId)) {
       const nextId = preset.id as FutureZoomPresetId;
       setSavedFuturePresetId(nextId);
-      writeSavedFutureZoomPreset(nextId);
     }
     setManualFutureZoom(null);
     setPinnedAxisValue(null);
