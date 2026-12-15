@@ -325,7 +325,7 @@ function sanitizeCashAccountRef(raw: unknown): CashAccountRef | undefined {
   };
 }
 
-function sanitizeTransferMode(raw: unknown): TransferValueMode | undefined {
+function sanitizeValueMode(raw: unknown): TransferValueMode | undefined {
   if (raw === 'percent' || raw === 'eur') return raw;
   return undefined;
 }
@@ -382,6 +382,13 @@ function sanitizeFutureOperation(raw: unknown): FutureOperation | null {
       ? raw.totalAmountEur
       : undefined;
 
+  const totalPercent =
+    typeof raw.totalPercent === 'number' &&
+    Number.isFinite(raw.totalPercent) &&
+    raw.totalPercent >= 0
+      ? Math.min(100, raw.totalPercent)
+      : undefined;
+
   const sellAllocationMode: SellAllocationMode | undefined =
     raw.sellAllocationMode === 'proportional'
       ? 'proportional'
@@ -396,9 +403,10 @@ function sanitizeFutureOperation(raw: unknown): FutureOperation | null {
         ? 'gross'
         : undefined;
 
-  const transferValueMode = sanitizeTransferMode(raw.transferValueMode);
-  const transferSourceMode = sanitizeTransferMode(raw.transferSourceMode);
-  const transferDestMode = sanitizeTransferMode(raw.transferDestMode);
+  const valueMode = sanitizeValueMode(raw.valueMode);
+  const transferValueMode = sanitizeValueMode(raw.transferValueMode);
+  const transferSourceMode = sanitizeValueMode(raw.transferSourceMode);
+  const transferDestMode = sanitizeValueMode(raw.transferDestMode);
 
   const taxOverride: OperationTaxOverride | undefined =
     raw.taxOverride === 'auto' ||
@@ -442,9 +450,11 @@ function sanitizeFutureOperation(raw: unknown): FutureOperation | null {
     ...(applyTaxes !== undefined ? { applyTaxes } : {}),
     ...(taxMode !== undefined ? { taxMode } : {}),
     ...(customTaxRatePct !== undefined ? { customTaxRatePct } : {}),
+    ...(valueMode !== undefined ? { valueMode } : {}),
     ...(sellAllocationMode !== undefined ? { sellAllocationMode } : {}),
     ...(amountBasis !== undefined ? { amountBasis } : {}),
     ...(totalAmountEur !== undefined ? { totalAmountEur } : {}),
+    ...(totalPercent !== undefined ? { totalPercent } : {}),
     ...(transferValueMode !== undefined ? { transferValueMode } : {}),
     ...(transferSourceMode !== undefined ? { transferSourceMode } : {}),
     ...(transferDestMode !== undefined ? { transferDestMode } : {}),

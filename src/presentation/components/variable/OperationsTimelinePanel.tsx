@@ -47,6 +47,7 @@ import {
   type OperationKind,
   type OperationTaxMode,
   type OperationTaxOverride,
+  type OperationValueMode,
   type ProjectedBalanceSnapshot,
   type ResolvedOperationWindow,
   type SaleOperationMetrics,
@@ -69,6 +70,7 @@ import {
   getDefaultStartSpecForNewOperation,
   getOperationTotalAmountEur,
   getTransferSourceLines,
+  resolveOperationValueMode,
   resolveTransferDestMode,
   resolveTransferSourceMode,
   signedMonthsBetweenDateKeys,
@@ -130,9 +132,9 @@ interface DraftLine {
   readonly customName: string;
   readonly customCategory: AssetCategoryId;
   readonly customReturnText: string;
-  /** Importe en EUR (para buy/sell o bloque de transfer en modo 'eur') */
+  /** Importe en EUR (para modo 'eur') */
   readonly amountText: string;
-  /** Porcentaje 0–100 (para bloque de transfer en modo 'percent') */
+  /** Porcentaje 0–100 (para modo 'percent') */
   readonly percentText: string;
 }
 
@@ -158,9 +160,12 @@ interface OperationEditorState {
   readonly taxOverride: OperationTaxOverride;
   readonly taxMode: OperationTaxMode;
   readonly customTaxRateText: string;
+  /** En compras y ventas: 'eur' (por defecto) o 'percent' */
+  readonly opValueMode: OperationValueMode;
   readonly sellAllocationMode: SellAllocationMode;
   readonly amountBasis: SellAmountBasis;
   readonly totalAmountText: string;
+  readonly totalPercentText: string;
   readonly transferSourceMode: TransferValueMode;
   readonly transferDestMode: TransferValueMode;
   readonly sourceLines: readonly DraftLine[];
@@ -405,6 +410,28 @@ export function OperationsTimelinePanel({
     return [...map.values()];
   }, [operations, state.holdings]);
 
+  const cashAssetIds = useMemo(() => {
+    const set = new Set<string>([SALARY_CASH_ID]);
+    for (const h of cashHoldings) set.add(h.id);
+    for (const r of simulationPlan.cashflow.salaryRouting) {
+      set.add(r.targetAccountId);
+    }
+    for (const op of operations) {
+      if (op.cashAccount) set.add(op.cashAccount.accountId);
+    }
+    for (const a of plannedSimAssets) {
+      if (CATEGORY_METADATA[a.category].group === 'cash') {
+        set.add(a.assetId);
+      }
+    }
+    return set;
+  }, [
+    cashHoldings,
+    operations,
+    plannedSimAssets,
+    simulationPlan.cashflow.salaryRouting,
+  ]);
+
   const ganttItems = useMemo(
     () =>
       buildTimelineLayoutLanes(
@@ -437,7 +464,7 @@ export function OperationsTimelinePanel({
 
   const buildDefaultLine = (
     defaultAmount = '200',
-    defaultPercent = '100',
+    defaultPercent = '20',
     preferredAssetId?: string,
   ): DraftLine => {
     const fallbackHolding = investmentHoldings[0] ?? state.holdings[0];
@@ -526,14 +553,16 @@ export function OperationsTimelinePanel({
       taxOverride: 'auto',
       taxMode: 'spain_brackets',
       customTaxRateText: String(DEFAULT_CUSTOM_TAX_RATE_PCT),
+      opValueMode: 'eur',
       sellAllocationMode: 'proportional',
       amountBasis: 'net',
       totalAmountText: String(suggestedRetire),
+      totalPercentText: '0.33',
       transferSourceMode: 'percent',
       transferDestMode: 'percent',
       sourceLines: [firstSource],
       lines: [
-        buildDefaultLine(String(suggestedBuy), '100', secondHolding?.id),
+        buildDefaultLine(String(suggestedBuy), '20', secondHolding?.id),
       ],
       cashAccount: {
         selectionKey: cashHoldings[0]?.id ?? SALARY_CASH_ID,
@@ -547,15 +576,21 @@ export function OperationsTimelinePanel({
 
   const openEditEditor = (op: FutureOperation) => {
     const resolved = resolvedOperations[op.id];
+    const opValueMode =
+      op.kind === 'buy' || op.kind === 'sell'
+        ? resolveOperationValueMode(op)
+        : 'eur';
     const transferSourceMode =
       op.kind === 'transfer' ? resolveTransferSourceMode(op) : 'percent';
     const transferDestMode =
       op.kind === 'transfer' ? resolveTransferDestMode(op) : 'percent';
     const transferMetric = transferMetricsByOpId[op.id];
+    const saleMetric = saleMetricsByOpId[op.id];
+    const preBalances = preTransferBalancesByOpId[op.id];
 
     const mapLineToDraft = (
       l: OperationAssetLine,
-      fallbackPercent = '100',
+      fallbackPercent = '20',
     ): DraftLine => {
       const existsInPortfolio =
         l.assetId === SALARY_CASH_ID ||
@@ -688,22 +723,66 @@ export function OperationsTimelinePanel({
           })
         : [buildDefaultSourceLine('20', '10000')];
 
+    const periodicBuyBaseEur =
+      op.frequency === 'annual'
+        ? cashflowTotals.annualInvertibleEur
+        : cashflowTotals.monthlyInvertibleEur;
+
     const mappedDestLines: DraftLine[] =
       op.lines.length > 0
         ? op.lines.map((l) => {
-            const metricDst = transferMetric?.destinations.find(
-              (d) => d.assetId === l.assetId,
-            );
-            const fallbackPct =
-              l.percent !== undefined
-                ? String(l.percent)
-                : totalDestEur > 0
-                  ? String(roundTo2((l.amountEur / totalDestEur) * 100))
-                  : metricDst
-                    ? String(roundTo2(metricDst.percent))
-                    : String(roundTo2(100 / op.lines.length));
-            const fallbackAmt =
-              l.amountEur > 0 ? l.amountEur : (metricDst?.amountEur ?? 0);
+            let fallbackPct = '20';
+            let fallbackAmt = l.amountEur;
+
+            if (op.kind === 'transfer') {
+              const metricDst = transferMetric?.destinations.find(
+                (d) => d.assetId === l.assetId,
+              );
+              fallbackPct =
+                l.percent !== undefined
+                  ? String(l.percent)
+                  : totalDestEur > 0
+                    ? String(roundTo2((l.amountEur / totalDestEur) * 100))
+                    : metricDst
+                      ? String(roundTo2(metricDst.percent))
+                      : String(roundTo2(100 / op.lines.length));
+              fallbackAmt =
+                l.amountEur > 0 ? l.amountEur : (metricDst?.amountEur ?? 0);
+            } else if (op.kind === 'buy') {
+              const baseEur =
+                op.frequency === 'once'
+                  ? (preBalances?.[
+                      op.cashAccount?.accountId ?? SALARY_CASH_ID
+                    ] ?? 0)
+                  : periodicBuyBaseEur;
+              fallbackPct =
+                l.percent !== undefined
+                  ? String(l.percent)
+                  : baseEur > 0
+                    ? String(Math.min(100, roundTo2((l.amountEur / baseEur) * 100)))
+                    : '20';
+              fallbackAmt =
+                l.amountEur > 0
+                  ? l.amountEur
+                  : baseEur > 0 && l.percent !== undefined
+                    ? roundTo2(baseEur * (l.percent / 100))
+                    : 0;
+            } else if (op.kind === 'sell') {
+              const bal = preBalances?.[l.assetId] ?? 0;
+              fallbackPct =
+                l.percent !== undefined
+                  ? String(l.percent)
+                  : bal > 0
+                    ? String(Math.min(100, roundTo2((l.amountEur / bal) * 100)))
+                    : '10';
+              fallbackAmt =
+                l.amountEur > 0
+                  ? l.amountEur
+                  : bal > 0 && l.percent !== undefined
+                    ? roundTo2(bal * (l.percent / 100))
+                    : 0;
+            }
+
             return mapLineToDraft(
               { ...l, amountEur: fallbackAmt },
               fallbackPct,
@@ -726,9 +805,27 @@ export function OperationsTimelinePanel({
     const inferredTotalText = String(
       op.totalAmountEur ??
         (op.lines.reduce((s, l) => s + l.amountEur, 0) ||
-          Math.round(cashflowTotals.monthlyExpensesEur) ||
-          1500),
+          (saleMetric
+            ? op.frequency === 'annual'
+              ? saleMetric.annualAmountEur
+              : saleMetric.monthlyAmountEur
+            : Math.round(cashflowTotals.monthlyExpensesEur) || 1500)),
     );
+
+    const inferredTotalPctText =
+      op.totalPercent !== undefined
+        ? String(op.totalPercent)
+        : saleMetric
+          ? String(
+              roundTo2(
+                op.frequency === 'monthly'
+                  ? saleMetric.annualPortfolioPct / 12
+                  : saleMetric.annualPortfolioPct,
+              ),
+            )
+          : op.frequency === 'monthly'
+            ? '0.33'
+            : '4';
 
     const exactStartDate =
       op.start.mode === 'exact' && op.start.exactDate
@@ -761,9 +858,11 @@ export function OperationsTimelinePanel({
       customTaxRateText: String(
         op.customTaxRatePct ?? DEFAULT_CUSTOM_TAX_RATE_PCT,
       ),
+      opValueMode,
       sellAllocationMode: inferredSellMode,
       amountBasis: op.amountBasis ?? 'net',
       totalAmountText: inferredTotalText,
+      totalPercentText: inferredTotalPctText,
       transferSourceMode,
       transferDestMode,
       sourceLines: mappedSources,
@@ -806,11 +905,11 @@ export function OperationsTimelinePanel({
     return addMonthsToDateKey(todayKey, Math.round(yrs * 12));
   }, [editor, previewStartDate, todayKey]);
 
-  // Saldos proyectados en la fecha exacta del traspaso (usando foto pre-traspaso al editar)
-  const estimatedBalancesAtTransferDate = useMemo<
+  // Saldos proyectados en la fecha exacta de la operación (para transfer, buy y sell)
+  const estimatedBalancesAtOpDate = useMemo<
     Readonly<Record<string, number>>
   >(() => {
-    if (!editor || editor.kind !== 'transfer') return {};
+    if (!editor || editor.kind === 'expense') return {};
     if (
       editor.mode === 'edit' &&
       editor.operationId &&
@@ -831,7 +930,35 @@ export function OperationsTimelinePanel({
     resolvedOperations,
   ]);
 
-  // Estimación en vivo de importes y porcentajes (con switches independientes en Orígenes y Destinos)
+  // Patrimonio invertido proyectado en la fecha de inicio (para ventas proporcionales en % o €)
+  const estimatedInvestedPoolAtOpDate = useMemo(() => {
+    let total = 0;
+    for (const [assetId, val] of Object.entries(estimatedBalancesAtOpDate)) {
+      if (cashAssetIds.has(assetId)) continue;
+      if (val > 0) total += val;
+    }
+    return roundTo2(total);
+  }, [cashAssetIds, estimatedBalancesAtOpDate]);
+
+  // Base de referencia para Compras en modo % (o para mostrar % equivalente en modo €)
+  const buyBudgetBaseEur = useMemo(() => {
+    if (!editor || editor.kind !== 'buy') return 0;
+    if (editor.frequency === 'once') {
+      return roundTo2(
+        estimatedBalancesAtOpDate[editor.cashAccount.selectionKey] ?? 0,
+      );
+    }
+    return editor.frequency === 'annual'
+      ? cashflowTotals.annualInvertibleEur
+      : cashflowTotals.monthlyInvertibleEur;
+  }, [
+    cashflowTotals.annualInvertibleEur,
+    cashflowTotals.monthlyInvertibleEur,
+    editor,
+    estimatedBalancesAtOpDate,
+  ]);
+
+  // Estimación en vivo de importes y porcentajes de TRANSFERENCIAS
   const transferPreview = useMemo(() => {
     if (!editor || editor.kind !== 'transfer') return null;
 
@@ -840,7 +967,7 @@ export function OperationsTimelinePanel({
 
     const sourceRows = editor.sourceLines.map((line) => {
       const projectedBalanceEur =
-        estimatedBalancesAtTransferDate[line.selectionKey] ?? 0;
+        estimatedBalancesAtOpDate[line.selectionKey] ?? 0;
       const pctInput = Math.min(100, parsePositiveNumber(line.percentText));
       const eurInput = parsePositiveNumber(line.amountText);
 
@@ -913,7 +1040,121 @@ export function OperationsTimelinePanel({
       eurDiff: roundTo2(totalSourceEur - destEurSum),
       requiresExactEurMatch: !isSourcePct && !isDestPct,
     };
-  }, [editor, estimatedBalancesAtTransferDate]);
+  }, [editor, estimatedBalancesAtOpDate]);
+
+  // Estimación en vivo para COMPRAS y VENTAS (en modo € o %)
+  const buySellPreview = useMemo(() => {
+    if (!editor || (editor.kind !== 'buy' && editor.kind !== 'sell')) {
+      return null;
+    }
+
+    const isPct = editor.opValueMode === 'percent';
+
+    if (editor.kind === 'buy') {
+      const rows = editor.lines.map((line) => {
+        const pctInput = parsePositiveNumber(line.percentText);
+        const eurInput = parsePositiveNumber(line.amountText);
+        const estimatedEur = isPct
+          ? roundTo2(buyBudgetBaseEur * (pctInput / 100))
+          : eurInput;
+        const estimatedPct = isPct
+          ? pctInput
+          : buyBudgetBaseEur > 0
+            ? roundTo2((eurInput / buyBudgetBaseEur) * 100)
+            : null;
+        return {
+          id: line.id,
+          estimatedEur,
+          estimatedPct,
+          projectedBalanceEur: buyBudgetBaseEur,
+        };
+      });
+
+      const totalEur = roundTo2(rows.reduce((s, r) => s + r.estimatedEur, 0));
+      const totalPct = roundTo2(
+        editor.lines.reduce(
+          (s, l) => s + parsePositiveNumber(l.percentText),
+          0,
+        ),
+      );
+
+      return {
+        byId: new Map(rows.map((r) => [r.id, r])),
+        totalEur,
+        totalPct,
+        propEstimatedEur: 0,
+        propEstimatedPct: null as number | null,
+      };
+    }
+
+    // Venta proporcional
+    if (editor.sellAllocationMode === 'proportional') {
+      const pctInput = Math.min(100, parsePositiveNumber(editor.totalPercentText));
+      const eurInput = parsePositiveNumber(editor.totalAmountText);
+      const propEstimatedEur = isPct
+        ? roundTo2(estimatedInvestedPoolAtOpDate * (pctInput / 100))
+        : eurInput;
+      const propEstimatedPct = isPct
+        ? pctInput
+        : estimatedInvestedPoolAtOpDate > 0
+          ? roundTo2((eurInput / estimatedInvestedPoolAtOpDate) * 100)
+          : null;
+
+      return {
+        byId: new Map<
+          string,
+          {
+            readonly id: string;
+            readonly estimatedEur: number;
+            readonly estimatedPct: number | null;
+            readonly projectedBalanceEur: number;
+          }
+        >(),
+        totalEur: propEstimatedEur,
+        totalPct: pctInput,
+        propEstimatedEur,
+        propEstimatedPct,
+      };
+    }
+
+    // Venta por activo
+    const rows = editor.lines.map((line) => {
+      const bal = estimatedBalancesAtOpDate[line.selectionKey] ?? 0;
+      const pctInput = Math.min(100, parsePositiveNumber(line.percentText));
+      const eurInput = parsePositiveNumber(line.amountText);
+      const estimatedEur = isPct ? roundTo2(bal * (pctInput / 100)) : eurInput;
+      const estimatedPct = isPct
+        ? pctInput
+        : bal > 0
+          ? roundTo2((eurInput / bal) * 100)
+          : null;
+      return {
+        id: line.id,
+        estimatedEur,
+        estimatedPct,
+        projectedBalanceEur: bal,
+      };
+    });
+
+    const totalEur = roundTo2(rows.reduce((s, r) => s + r.estimatedEur, 0));
+    const totalPct =
+      estimatedInvestedPoolAtOpDate > 0
+        ? roundTo2((totalEur / estimatedInvestedPoolAtOpDate) * 100)
+        : 0;
+
+    return {
+      byId: new Map(rows.map((r) => [r.id, r])),
+      totalEur,
+      totalPct,
+      propEstimatedEur: totalEur,
+      propEstimatedPct: totalPct,
+    };
+  }, [
+    buyBudgetBaseEur,
+    editor,
+    estimatedBalancesAtOpDate,
+    estimatedInvestedPoolAtOpDate,
+  ]);
 
   const handleSelectGanttBlock = (opId: string) => {
     ignoreScrollUntilRef.current = Date.now() + 700;
@@ -991,8 +1232,120 @@ export function OperationsTimelinePanel({
       return {
         ...prev,
         kind,
+        opValueMode: 'eur',
         taxOverride: 'auto',
       };
+    });
+  };
+
+  const handleSwitchOpValueMode = (nextMode: OperationValueMode) => {
+    setFormError(null);
+    setEditor((prev) => {
+      if (!prev || prev.opValueMode === nextMode) return prev;
+
+      if (prev.kind === 'buy') {
+        const base =
+          prev.frequency === 'once'
+            ? (estimatedBalancesAtOpDate[prev.cashAccount.selectionKey] ?? 0)
+            : prev.frequency === 'annual'
+              ? cashflowTotals.annualInvertibleEur
+              : cashflowTotals.monthlyInvertibleEur;
+
+        if (nextMode === 'percent') {
+          return {
+            ...prev,
+            opValueMode: 'percent',
+            adjustForInflation: false,
+            lines: prev.lines.map((l) => {
+              const eur = parsePositiveNumber(l.amountText);
+              const pct =
+                base > 0
+                  ? Math.min(100, roundTo2((eur / base) * 100))
+                  : Math.min(100, parsePositiveNumber(l.percentText) || 20);
+              return { ...l, percentText: String(pct) };
+            }),
+          };
+        }
+
+        return {
+          ...prev,
+          opValueMode: 'eur',
+          lines: prev.lines.map((l) => {
+            const pct = parsePositiveNumber(l.percentText);
+            const eur =
+              base > 0
+                ? roundTo2(base * (pct / 100))
+                : parsePositiveNumber(l.amountText);
+            return { ...l, amountText: String(eur) };
+          }),
+        };
+      }
+
+      if (prev.kind === 'sell') {
+        if (prev.sellAllocationMode === 'proportional') {
+          const pool = estimatedInvestedPoolAtOpDate;
+          if (nextMode === 'percent') {
+            const eur = parsePositiveNumber(prev.totalAmountText);
+            const pct =
+              pool > 0
+                ? Math.min(100, roundTo2((eur / pool) * 100))
+                : prev.frequency === 'monthly'
+                  ? 0.33
+                  : 4;
+            return {
+              ...prev,
+              opValueMode: 'percent',
+              adjustForInflation: false,
+              totalPercentText: String(pct),
+            };
+          }
+
+          const pct = Math.min(100, parsePositiveNumber(prev.totalPercentText));
+          const eur =
+            pool > 0
+              ? roundTo2(pool * (pct / 100))
+              : parsePositiveNumber(prev.totalAmountText);
+          return {
+            ...prev,
+            opValueMode: 'eur',
+            totalAmountText: String(eur),
+          };
+        }
+
+        // Venta por activo
+        if (nextMode === 'percent') {
+          return {
+            ...prev,
+            opValueMode: 'percent',
+            adjustForInflation: false,
+            lines: prev.lines.map((l) => {
+              const bal = estimatedBalancesAtOpDate[l.selectionKey] ?? 0;
+              const eur = parsePositiveNumber(l.amountText);
+              const pct =
+                bal > 0
+                  ? Math.min(100, roundTo2((eur / bal) * 100))
+                  : Math.min(100, parsePositiveNumber(l.percentText) || 10);
+              return { ...l, percentText: String(pct) };
+            }),
+          };
+        }
+
+        return {
+          ...prev,
+          opValueMode: 'eur',
+          lines: prev.lines.map((l) => {
+            const bal = estimatedBalancesAtOpDate[l.selectionKey] ?? 0;
+            const pct = Math.min(100, parsePositiveNumber(l.percentText));
+            const eur =
+              bal > 0
+                ? roundTo2(bal * (pct / 100))
+                : parsePositiveNumber(l.amountText);
+            return { ...l, amountText: String(eur) };
+          }),
+        };
+      }
+
+      return prev;
     });
   };
 
@@ -1003,7 +1356,7 @@ export function OperationsTimelinePanel({
 
       if (nextMode === 'eur') {
         const convertedSources = prev.sourceLines.map((line) => {
-          const bal = estimatedBalancesAtTransferDate[line.selectionKey] ?? 0;
+          const bal = estimatedBalancesAtOpDate[line.selectionKey] ?? 0;
           const pct = Math.min(100, parsePositiveNumber(line.percentText));
           const eur =
             bal > 0
@@ -1022,7 +1375,7 @@ export function OperationsTimelinePanel({
       }
 
       const convertedSources = prev.sourceLines.map((line) => {
-        const bal = estimatedBalancesAtTransferDate[line.selectionKey] ?? 0;
+        const bal = estimatedBalancesAtOpDate[line.selectionKey] ?? 0;
         const eur = parsePositiveNumber(line.amountText);
         const pct =
           bal > 0
@@ -1048,13 +1401,12 @@ export function OperationsTimelinePanel({
     setEditor((prev) => {
       if (!prev || prev.transferDestMode === nextMode) return prev;
 
-      // Calcula el bote actual de orígenes para pre-rellenar al cambiar Destinos entre % y €
       const potEur = roundTo2(
         prev.sourceLines.reduce((sum, sLine) => {
           if (prev.transferSourceMode === 'eur') {
             return sum + parsePositiveNumber(sLine.amountText);
           }
-          const bal = estimatedBalancesAtTransferDate[sLine.selectionKey] ?? 0;
+          const bal = estimatedBalancesAtOpDate[sLine.selectionKey] ?? 0;
           const pct = Math.min(100, parsePositiveNumber(sLine.percentText));
           return sum + bal * (pct / 100);
         }, 0),
@@ -1192,7 +1544,11 @@ export function OperationsTimelinePanel({
     });
   };
 
-  const computeRemainingDestPercent = (lines: readonly DraftLine[]): string => {
+  const computeRemainingDestPercent = (
+    lines: readonly DraftLine[],
+    kind: OperationKind,
+  ): string => {
+    if (kind === 'sell') return '10';
     const used = lines.reduce(
       (sum, l) => sum + parsePositiveNumber(l.percentText),
       0,
@@ -1205,7 +1561,7 @@ export function OperationsTimelinePanel({
     setFormError(null);
     setEditor((prev) => {
       if (!prev) return null;
-      const remPct = computeRemainingDestPercent(prev.lines);
+      const remPct = computeRemainingDestPercent(prev.lines, prev.kind);
       const usedIds = new Set(prev.lines.map((l) => l.selectionKey));
       const nextHolding =
         investmentHoldings.find((h) => !usedIds.has(h.id)) ??
@@ -1222,7 +1578,9 @@ export function OperationsTimelinePanel({
 
   const handleAddCatalogLine = () => {
     setFormError(null);
-    const remPct = editor ? computeRemainingDestPercent(editor.lines) : '0';
+    const remPct = editor
+      ? computeRemainingDestPercent(editor.lines, editor.kind)
+      : '10';
     const newLine: DraftLine = {
       id: createId('line'),
       selectionKey: CATALOG_SELECTION_KEY,
@@ -1249,7 +1607,9 @@ export function OperationsTimelinePanel({
 
   const handleAddCustomLine = () => {
     setFormError(null);
-    const remPct = editor ? computeRemainingDestPercent(editor.lines) : '0';
+    const remPct = editor
+      ? computeRemainingDestPercent(editor.lines, editor.kind)
+      : '10';
     const newLine: DraftLine = {
       id: createId('line'),
       selectionKey: CUSTOM_SELECTION_KEY,
@@ -1438,11 +1798,11 @@ export function OperationsTimelinePanel({
 
   const resolveDraftLineToDomain = (
     draft: DraftLine,
-    options?: { readonly transferMode?: TransferValueMode },
+    options?: { readonly valueMode?: OperationValueMode },
   ): OperationAssetLine => {
-    const isTransferPct = options?.transferMode === 'percent';
-    const amountEur = isTransferPct ? 0 : parsePositiveNumber(draft.amountText);
-    const percent = isTransferPct
+    const isPct = options?.valueMode === 'percent';
+    const amountEur = isPct ? 0 : parsePositiveNumber(draft.amountText);
+    const percent = isPct
       ? Math.min(100, parsePositiveNumber(draft.percentText))
       : undefined;
 
@@ -1670,6 +2030,8 @@ export function OperationsTimelinePanel({
     const isProportionalSell =
       editor.kind === 'sell' && editor.sellAllocationMode === 'proportional';
     const isTransfer = editor.kind === 'transfer';
+    const isBuyOrSell = editor.kind === 'buy' || editor.kind === 'sell';
+    const opValueMode = isBuyOrSell ? editor.opValueMode : 'eur';
     const sourceMode = editor.transferSourceMode;
     const destMode = editor.transferDestMode;
 
@@ -1691,13 +2053,13 @@ export function OperationsTimelinePanel({
 
     if (isTransfer) {
       domainSourceAssets = editor.sourceLines
-        .map((s) => resolveDraftLineToDomain(s, { transferMode: sourceMode }))
+        .map((s) => resolveDraftLineToDomain(s, { valueMode: sourceMode }))
         .filter((s) =>
           sourceMode === 'percent' ? (s.percent ?? 0) > 0 : s.amountEur > 0,
         );
 
       domainLines = editor.lines
-        .map((l) => resolveDraftLineToDomain(l, { transferMode: destMode }))
+        .map((l) => resolveDraftLineToDomain(l, { valueMode: destMode }))
         .filter((l) =>
           destMode === 'percent' ? (l.percent ?? 0) > 0 : l.amountEur > 0,
         );
@@ -1762,13 +2124,55 @@ export function OperationsTimelinePanel({
       }
     } else if (editor.kind !== 'expense' && !isProportionalSell) {
       domainLines = editor.lines
-        .map((l) => resolveDraftLineToDomain(l))
-        .filter((l) => l.amountEur > 0);
+        .map((l) => resolveDraftLineToDomain(l, { valueMode: opValueMode }))
+        .filter((l) =>
+          opValueMode === 'percent' ? (l.percent ?? 0) > 0 : l.amountEur > 0,
+        );
+
+      if (domainLines.length === 0) {
+        setFormError(
+          opValueMode === 'percent'
+            ? 'Añade al menos un activo con un porcentaje mayor que 0%.'
+            : 'Añade al menos un activo con un importe mayor que 0 €.',
+        );
+        return;
+      }
+
+      if (editor.kind === 'buy' && opValueMode === 'percent') {
+        const buyPctSum = roundTo2(
+          domainLines.reduce((sum, l) => sum + (l.percent ?? 0), 0),
+        );
+        if (buyPctSum > 100.01) {
+          setFormError(
+            `La suma de porcentajes de compra (${buyPctSum.toLocaleString('es-ES')}%) no puede superar el 100%.`,
+          );
+          return;
+        }
+      }
+
+      if (editor.kind === 'sell' && opValueMode === 'percent') {
+        const pctByAsset = new Map<string, number>();
+        for (const l of domainLines) {
+          const nextPct = (pctByAsset.get(l.assetId) ?? 0) + (l.percent ?? 0);
+          if (nextPct > 100.01) {
+            setFormError(
+              `No puedes vender más del 100% de "${l.assetName}" (actual: ${roundTo2(nextPct)}%).`,
+            );
+            return;
+          }
+          pctByAsset.set(l.assetId, nextPct);
+        }
+      }
     }
 
-    const proportionalTotalAmt = isProportionalSell
-      ? parsePositiveNumber(editor.totalAmountText)
-      : undefined;
+    const proportionalTotalAmt =
+      isProportionalSell && opValueMode === 'eur'
+        ? parsePositiveNumber(editor.totalAmountText)
+        : undefined;
+    const proportionalTotalPct =
+      isProportionalSell && opValueMode === 'percent'
+        ? Math.min(100, parsePositiveNumber(editor.totalPercentText))
+        : undefined;
 
     const expenseAmt =
       editor.kind === 'expense'
@@ -1782,6 +2186,7 @@ export function OperationsTimelinePanel({
 
     if (
       isProportionalSell &&
+      opValueMode === 'eur' &&
       (!proportionalTotalAmt || proportionalTotalAmt <= 0)
     ) {
       setFormError('Introduce un importe total a retirar mayor que 0 €.');
@@ -1789,12 +2194,11 @@ export function OperationsTimelinePanel({
     }
 
     if (
-      editor.kind !== 'expense' &&
-      !isProportionalSell &&
-      !isTransfer &&
-      domainLines.length === 0
+      isProportionalSell &&
+      opValueMode === 'percent' &&
+      (!proportionalTotalPct || proportionalTotalPct <= 0)
     ) {
-      setFormError('Añade al menos un activo con un importe mayor que 0 €.');
+      setFormError('Introduce un porcentaje a retirar mayor que 0%.');
       return;
     }
 
@@ -1809,6 +2213,10 @@ export function OperationsTimelinePanel({
       parsePositiveNumber(editor.customTaxRateText),
     );
 
+    const isPercentageScaledOp =
+      (isTransfer && sourceMode === 'percent') ||
+      (isBuyOrSell && opValueMode === 'percent');
+
     const defaultTitle = `${KIND_META[editor.kind].label} ${FREQUENCY_LABELS[editor.frequency].toLowerCase()}`;
     const builtOp: FutureOperation = {
       id: editor.operationId ?? createId('op'),
@@ -1817,10 +2225,9 @@ export function OperationsTimelinePanel({
       kind: editor.kind,
       start: startSpec,
       ...(endSpec ? { end: endSpec } : {}),
-      adjustForInflation:
-        isTransfer && sourceMode === 'percent'
-          ? false
-          : editor.adjustForInflation,
+      adjustForInflation: isPercentageScaledOp
+        ? false
+        : editor.adjustForInflation,
       ...(supportsTax
         ? {
             taxOverride: editor.taxOverride,
@@ -1834,12 +2241,16 @@ export function OperationsTimelinePanel({
               : {}),
           }
         : {}),
+      ...(isBuyOrSell ? { valueMode: opValueMode } : {}),
       ...(editor.kind === 'sell'
         ? {
             sellAllocationMode: editor.sellAllocationMode,
             amountBasis: editor.amountBasis,
             ...(isProportionalSell && proportionalTotalAmt !== undefined
               ? { totalAmountEur: proportionalTotalAmt }
+              : {}),
+            ...(isProportionalSell && proportionalTotalPct !== undefined
+              ? { totalPercent: proportionalTotalPct }
               : {}),
           }
         : {}),
@@ -1880,7 +2291,7 @@ export function OperationsTimelinePanel({
       );
       if (!budgetCheck.ok) {
         setFormError(
-          `Las compras periódicas simultáneas (${formatEur(budgetCheck.peakMonthlyBuyEur, false)}/mes) superan tu capacidad invertible de ${formatEur(budgetCheck.monthlyInvertibleEur, false)}/mes en ${formatEur(budgetCheck.excessEur, false)}/mes.`,
+          `Las compras periódicas simultáneas (${formatEur(budgetCheck.peakMonthlyBuyEur, false)}/mes) superan tu máximo dinero invertible de ${formatEur(budgetCheck.monthlyInvertibleEur, false)}/mes${budgetCheck.excessEur > 0 ? ` en ${formatEur(budgetCheck.excessEur, false)}/mes` : ''}.`,
         );
         return;
       }
@@ -1911,19 +2322,11 @@ export function OperationsTimelinePanel({
     if (editor.kind === 'expense') {
       return parsePositiveNumber(editor.expenseAmountText);
     }
-    if (editor.kind === 'sell' && editor.sellAllocationMode === 'proportional') {
-      return parsePositiveNumber(editor.totalAmountText);
-    }
     if (editor.kind === 'transfer') {
       return transferPreview?.totalSourceEur ?? 0;
     }
-    return roundTo2(
-      editor.lines.reduce(
-        (sum, l) => sum + parsePositiveNumber(l.amountText),
-        0,
-      ),
-    );
-  }, [editor, transferPreview]);
+    return buySellPreview?.totalEur ?? 0;
+  }, [buySellPreview, editor, transferPreview]);
 
   const isEditorPeriodicBuy =
     editor !== null && editor.kind === 'buy' && editor.frequency !== 'once';
@@ -2492,11 +2895,19 @@ export function OperationsTimelinePanel({
                   editor.kind === 'expense' ||
                   (editor.kind === 'buy' && editor.frequency === 'once')) && (
                   <div className="space-y-1.5 rounded-xl border border-slate-200/80 bg-slate-50/70 p-2.5 dark:border-slate-800 dark:bg-slate-950/60">
-                    <span className="text-[10px] font-semibold text-slate-500 uppercase dark:text-slate-400">
-                      {editor.kind === 'sell'
-                        ? 'Cuenta de efectivo destino'
-                        : 'Cuenta de efectivo origen'}
-                    </span>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[10px] font-semibold text-slate-500 uppercase dark:text-slate-400">
+                        {editor.kind === 'sell'
+                          ? 'Cuenta de efectivo destino'
+                          : 'Cuenta de efectivo origen'}
+                      </span>
+                      {editor.kind === 'buy' && editor.frequency === 'once' && (
+                        <span className="tabular-nums-pro text-[10px] font-semibold text-emerald-700 dark:text-emerald-300">
+                          Disponible aprox.:{' '}
+                          {formatEur(buyBudgetBaseEur, privacyMode)}
+                        </span>
+                      )}
+                    </div>
                     <select
                       value={editor.cashAccount.selectionKey}
                       onChange={(e) =>
@@ -2584,6 +2995,48 @@ export function OperationsTimelinePanel({
                   </div>
                 )}
 
+                {/* Banner de máximo dinero invertible en Compras periódicas */}
+                {isEditorPeriodicBuy && (
+                  <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/8 px-3 py-2 text-[11px]">
+                    <div className="flex flex-wrap items-center justify-between gap-1.5">
+                      <span className="font-semibold text-emerald-800 dark:text-emerald-200">
+                        Máximo dinero invertible:
+                      </span>
+                      <span className="tabular-nums-pro font-bold text-emerald-700 dark:text-emerald-300">
+                        {formatEur(
+                          cashflowTotals.monthlyInvertibleEur,
+                          privacyMode,
+                        )}
+                        /mes ·{' '}
+                        {formatEur(
+                          cashflowTotals.annualInvertibleEur,
+                          privacyMode,
+                        )}
+                        /año
+                      </span>
+                    </div>
+                    {cashflowTotals.monthlyRoutedEur > 0 && (
+                      <p className="tabular-nums-pro mt-0.5 text-[10px] text-emerald-700/85 dark:text-emerald-300/85">
+                        De ese tope,{' '}
+                        <strong>
+                          {formatEur(cashflowTotals.monthlyRoutedEur, privacyMode)}
+                          /mes
+                        </strong>{' '}
+                        ({formatPercent(cashflowTotals.routedSalaryPct, 1)} del
+                        sueldo) se desvían a tus cuentas · Libre sin tocarlo:{' '}
+                        <strong>
+                          {formatEur(
+                            cashflowTotals.monthlyFreeCashPoolEur,
+                            privacyMode,
+                          )}
+                          /mes
+                        </strong>
+                        .
+                      </p>
+                    )}
+                  </div>
+                )}
+
                 {/* 7. Opciones específicas de VENTA */}
                 {editor.kind === 'sell' && (
                   <div className="grid grid-cols-1 gap-2 rounded-xl border border-amber-500/30 bg-amber-500/5 p-2.5 sm:grid-cols-2">
@@ -2594,13 +3047,14 @@ export function OperationsTimelinePanel({
                       <div className="grid grid-cols-2 gap-1">
                         <button
                           type="button"
-                          onClick={() =>
+                          onClick={() => {
+                            setFormError(null);
                             setEditor((prev) =>
                               prev
                                 ? { ...prev, sellAllocationMode: 'proportional' }
                                 : null,
-                            )
-                          }
+                            );
+                          }}
                           className={`rounded-md border px-2 py-1 text-[11px] font-semibold transition-all ${
                             editor.sellAllocationMode === 'proportional'
                               ? 'border-indigo-500 bg-indigo-600 text-white'
@@ -2611,13 +3065,14 @@ export function OperationsTimelinePanel({
                         </button>
                         <button
                           type="button"
-                          onClick={() =>
+                          onClick={() => {
+                            setFormError(null);
                             setEditor((prev) =>
                               prev
                                 ? { ...prev, sellAllocationMode: 'custom' }
                                 : null,
-                            )
-                          }
+                            );
+                          }}
                           className={`rounded-md border px-2 py-1 text-[11px] font-semibold transition-all ${
                             editor.sellAllocationMode === 'custom'
                               ? 'border-indigo-500 bg-indigo-600 text-white'
@@ -2669,7 +3124,7 @@ export function OperationsTimelinePanel({
                   </div>
                 )}
 
-                {/* 8. Importe / Activos (Destinos con switch propio % | €, Compras o Ventas por activo) */}
+                {/* 8. Importe / Activos (Gasto, Venta proporcional en €/%, Compras en €/%, Ventas por activo en €/%, Destinos de transfer en %/€) */}
                 {editor.kind === 'expense' ? (
                   <div className="space-y-1">
                     <label
@@ -2707,46 +3162,135 @@ export function OperationsTimelinePanel({
                 ) : editor.kind === 'sell' &&
                   editor.sellAllocationMode === 'proportional' ? (
                   <div className="space-y-1.5 rounded-xl border border-slate-200/80 bg-slate-50/70 p-2.5 dark:border-slate-800 dark:bg-slate-950/60">
-                    <label
-                      htmlFor="op-prop-sell-amount"
-                      className="block text-[10px] font-semibold text-slate-500 uppercase dark:text-slate-400"
-                    >
-                      Importe total{' '}
-                      {editor.amountBasis === 'net' ? 'NETO' : 'BRUTO'} a
-                      retirar (
-                      {editor.frequency === 'monthly'
-                        ? '€/mes'
-                        : editor.frequency === 'annual'
-                          ? '€/año'
-                          : '€ único'}
-                      )
-                    </label>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <label
+                        htmlFor="op-prop-sell-amount"
+                        className="text-[10px] font-semibold text-slate-500 uppercase dark:text-slate-400"
+                      >
+                        {editor.opValueMode === 'percent'
+                          ? `Porcentaje ${editor.amountBasis === 'net' ? 'NETO' : 'BRUTO'} a retirar (${
+                              editor.frequency === 'monthly'
+                                ? '%/mes'
+                                : editor.frequency === 'annual'
+                                  ? '%/año'
+                                  : '% único'
+                            })`
+                          : `Importe total ${editor.amountBasis === 'net' ? 'NETO' : 'BRUTO'} a retirar (${
+                              editor.frequency === 'monthly'
+                                ? '€/mes'
+                                : editor.frequency === 'annual'
+                                  ? '€/año'
+                                  : '€ único'
+                            })`}
+                      </label>
+
+                      <div
+                        role="group"
+                        aria-label="Modo de retirada proporcional"
+                        className="inline-flex rounded-lg border border-indigo-500/35 bg-white p-0.5 dark:bg-slate-900"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => handleSwitchOpValueMode('eur')}
+                          className={`rounded-md px-2 py-0.5 text-[10px] font-bold transition-all ${
+                            editor.opValueMode === 'eur'
+                              ? 'bg-indigo-600 text-white shadow-xs'
+                              : 'text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white'
+                          }`}
+                        >
+                          €
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleSwitchOpValueMode('percent')}
+                          className={`rounded-md px-2 py-0.5 text-[10px] font-bold transition-all ${
+                            editor.opValueMode === 'percent'
+                              ? 'bg-indigo-600 text-white shadow-xs'
+                              : 'text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white'
+                          }`}
+                        >
+                          %
+                        </button>
+                      </div>
+                    </div>
+
                     <div className="relative">
                       <input
                         id="op-prop-sell-amount"
                         type="text"
                         inputMode="decimal"
-                        value={editor.totalAmountText}
-                        onChange={(e) =>
+                        value={
+                          editor.opValueMode === 'percent'
+                            ? editor.totalPercentText
+                            : editor.totalAmountText
+                        }
+                        onChange={(e) => {
+                          setFormError(null);
                           setEditor((prev) =>
                             prev
-                              ? { ...prev, totalAmountText: e.target.value }
+                              ? prev.opValueMode === 'percent'
+                                ? { ...prev, totalPercentText: e.target.value }
+                                : { ...prev, totalAmountText: e.target.value }
                               : null,
-                          )
-                        }
+                          );
+                        }}
                         className="tabular-nums-pro w-full rounded-lg border border-slate-300 bg-white py-1.5 pr-7 pl-2.5 text-xs font-bold text-slate-900 focus:border-indigo-500 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-white"
                       />
                       <span className="pointer-events-none absolute top-1/2 right-2.5 -translate-y-1/2 text-xs text-slate-400">
-                        €
+                        {editor.opValueMode === 'percent' ? '%' : '€'}
                       </span>
                     </div>
-                    <p className="text-[10px] leading-relaxed text-slate-500 dark:text-slate-400">
-                      Se vende proporcionalmente según el peso real de cada
-                      inversión activa en ese mes.
-                      {editor.amountBasis === 'net'
-                        ? ' El motor calcula el bruto exacto para que entre este importe limpio tras impuestos.'
-                        : ''}
-                    </p>
+
+                    {buySellPreview && (
+                      <p className="tabular-nums-pro text-[10px] text-slate-600 dark:text-slate-300">
+                        {editor.opValueMode === 'percent' ? (
+                          <>
+                            Equivale aprox. a{' '}
+                            <strong>
+                              ≈{' '}
+                              {formatEur(
+                                buySellPreview.propEstimatedEur,
+                                privacyMode,
+                              )}
+                              {editor.frequency === 'monthly'
+                                ? '/mes'
+                                : editor.frequency === 'annual'
+                                  ? '/año'
+                                  : ''}
+                            </strong>{' '}
+                            sobre ~
+                            {formatCompactEur(
+                              estimatedInvestedPoolAtOpDate,
+                              privacyMode,
+                            )}{' '}
+                            invertidos en {previewStartDate.slice(0, 4)}
+                            {editor.frequency === 'monthly'
+                              ? ` (${formatPercent(parsePositiveNumber(editor.totalPercentText) * 12, 2)}/año)`
+                              : ''}
+                          </>
+                        ) : buySellPreview.propEstimatedPct !== null ? (
+                          <>
+                            ≈{' '}
+                            <strong>
+                              {formatPercent(buySellPreview.propEstimatedPct, 2)}
+                            </strong>
+                            {editor.frequency === 'monthly'
+                              ? `/mes (${formatPercent(buySellPreview.propEstimatedPct * 12, 2)}/año)`
+                              : editor.frequency === 'annual'
+                                ? '/año'
+                                : ''}{' '}
+                            sobre ~
+                            {formatCompactEur(
+                              estimatedInvestedPoolAtOpDate,
+                              privacyMode,
+                            )}{' '}
+                            invertidos en {previewStartDate.slice(0, 4)}
+                          </>
+                        ) : (
+                          'Se vende proporcionalmente según el peso real de cada inversión activa en ese mes.'
+                        )}
+                      </p>
+                    )}
                   </div>
                 ) : (
                   <div className="space-y-1.5">
@@ -2758,7 +3302,11 @@ export function OperationsTimelinePanel({
                             ? editor.transferDestMode === 'percent'
                               ? 'Destinos (reparto 100%)'
                               : 'Destinos (€)'
-                            : 'Activos a comprar (multi-activo)'}
+                            : editor.opValueMode === 'percent'
+                              ? editor.frequency === 'once'
+                                ? 'Activos a comprar (% de la cuenta)'
+                                : 'Activos a comprar (% del máx. invertible)'
+                              : 'Activos a comprar (multi-activo)'}
                       </span>
 
                       {editor.kind === 'transfer' && transferPreview ? (
@@ -2848,28 +3396,91 @@ export function OperationsTimelinePanel({
                           </div>
                         </div>
                       ) : (
-                        <span className="tabular-nums-pro text-xs font-bold text-indigo-600 dark:text-indigo-300">
-                          Total: {formatEur(editorTotalEur, privacyMode)}
-                          {editor.frequency === 'monthly'
-                            ? '/mes'
-                            : editor.frequency === 'annual'
-                              ? '/año'
-                              : ''}
-                        </span>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span
+                            className={`tabular-nums-pro text-xs font-bold ${
+                              editor.kind === 'buy' &&
+                              editor.opValueMode === 'percent' &&
+                              (buySellPreview?.totalPct ?? 0) > 100.01
+                                ? 'text-rose-600 dark:text-rose-400'
+                                : 'text-indigo-600 dark:text-indigo-300'
+                            }`}
+                          >
+                            {editor.kind === 'buy' &&
+                            editor.opValueMode === 'percent' ? (
+                              <>
+                                {formatPercent(buySellPreview?.totalPct ?? 0, 1)}{' '}
+                                (≈ {formatEur(editorTotalEur, privacyMode)}
+                                {editor.frequency === 'monthly'
+                                  ? '/mes'
+                                  : editor.frequency === 'annual'
+                                    ? '/año'
+                                    : ''}
+                                )
+                              </>
+                            ) : (
+                              <>
+                                Total:{' '}
+                                {editor.opValueMode === 'percent' ? '≈ ' : ''}
+                                {formatEur(editorTotalEur, privacyMode)}
+                                {editor.frequency === 'monthly'
+                                  ? '/mes'
+                                  : editor.frequency === 'annual'
+                                    ? '/año'
+                                    : ''}
+                              </>
+                            )}
+                          </span>
+
+                          {/* Switch € (default) | % para Compras y Ventas por activo */}
+                          <div
+                            role="group"
+                            aria-label="Cambiar entre euros y porcentaje"
+                            className="inline-flex rounded-lg border border-indigo-500/35 bg-white p-0.5 dark:bg-slate-900"
+                          >
+                            <button
+                              type="button"
+                              onClick={() => handleSwitchOpValueMode('eur')}
+                              className={`rounded-md px-2 py-0.5 text-[10px] font-bold transition-all ${
+                                editor.opValueMode === 'eur'
+                                  ? 'bg-indigo-600 text-white shadow-xs'
+                                  : 'text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white'
+                              }`}
+                            >
+                              €
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleSwitchOpValueMode('percent')}
+                              className={`rounded-md px-2 py-0.5 text-[10px] font-bold transition-all ${
+                                editor.opValueMode === 'percent'
+                                  ? 'bg-indigo-600 text-white shadow-xs'
+                                  : 'text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white'
+                              }`}
+                            >
+                              %
+                            </button>
+                          </div>
+                        </div>
                       )}
                     </div>
 
                     <div className="space-y-1.5">
                       {editor.lines.map((line) => {
-                        const isTransferDestPct =
-                          editor.kind === 'transfer' &&
-                          editor.transferDestMode === 'percent';
+                        const isLinePctMode =
+                          editor.kind === 'transfer'
+                            ? editor.transferDestMode === 'percent'
+                            : editor.opValueMode === 'percent';
                         const isTransferSrcPct =
                           editor.kind === 'transfer' &&
                           editor.transferSourceMode === 'percent';
                         const destInfo =
                           editor.kind === 'transfer'
                             ? transferPreview?.destById.get(line.id)
+                            : undefined;
+                        const buySellInfo =
+                          editor.kind === 'buy' || editor.kind === 'sell'
+                            ? buySellPreview?.byId.get(line.id)
                             : undefined;
 
                         return (
@@ -2936,19 +3547,19 @@ export function OperationsTimelinePanel({
                                   type="text"
                                   inputMode="decimal"
                                   value={
-                                    isTransferDestPct
+                                    isLinePctMode
                                       ? line.percentText
                                       : line.amountText
                                   }
                                   aria-label={
-                                    isTransferDestPct
-                                      ? 'Porcentaje del bote para este destino'
+                                    isLinePctMode
+                                      ? 'Porcentaje'
                                       : 'Importe en euros'
                                   }
                                   onChange={(e) =>
                                     handleLineUpdate(
                                       line.id,
-                                      isTransferDestPct
+                                      isLinePctMode
                                         ? { percentText: e.target.value }
                                         : { amountText: e.target.value },
                                     )
@@ -2956,7 +3567,7 @@ export function OperationsTimelinePanel({
                                   className="tabular-nums-pro w-full rounded-md border border-slate-300 bg-white py-1 pr-5 pl-2 text-right text-xs font-semibold text-slate-900 focus:border-indigo-500 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-white"
                                 />
                                 <span className="pointer-events-none absolute top-1/2 right-1.5 -translate-y-1/2 text-[10px] text-slate-400">
-                                  {isTransferDestPct ? '%' : '€'}
+                                  {isLinePctMode ? '%' : '€'}
                                 </span>
                               </div>
 
@@ -2975,7 +3586,7 @@ export function OperationsTimelinePanel({
                             {/* Estimación aproximada en destino de transferencia */}
                             {destInfo && (
                               <p className="tabular-nums-pro text-[10px] text-slate-500 dark:text-slate-400">
-                                {isTransferDestPct ? (
+                                {isLinePctMode ? (
                                   <>
                                     Recibiría{' '}
                                     <strong className="text-slate-700 dark:text-slate-200">
@@ -3007,6 +3618,95 @@ export function OperationsTimelinePanel({
                                       {formatPercent(destInfo.sharePct, 1)}
                                     </strong>{' '}
                                     del traspaso
+                                  </>
+                                )}
+                              </p>
+                            )}
+
+                            {/* Estimación en Compras y Ventas por activo */}
+                            {buySellInfo && editor.kind === 'buy' && (
+                              <p className="tabular-nums-pro text-[10px] text-slate-500 dark:text-slate-400">
+                                {isLinePctMode ? (
+                                  <>
+                                    ≈{' '}
+                                    <strong className="text-slate-700 dark:text-slate-200">
+                                      {formatEur(
+                                        buySellInfo.estimatedEur,
+                                        privacyMode,
+                                      )}
+                                      {editor.frequency === 'monthly'
+                                        ? '/mes'
+                                        : editor.frequency === 'annual'
+                                          ? '/año'
+                                          : ''}
+                                    </strong>{' '}
+                                    (sobre{' '}
+                                    {formatCompactEur(
+                                      buySellInfo.projectedBalanceEur,
+                                      privacyMode,
+                                    )}
+                                    {editor.frequency === 'once'
+                                      ? ' en cuenta'
+                                      : ' máx. invertible'}
+                                    )
+                                  </>
+                                ) : buySellInfo.estimatedPct !== null ? (
+                                  <>
+                                    Equivale al{' '}
+                                    <strong>
+                                      {formatPercent(
+                                        buySellInfo.estimatedPct,
+                                        1,
+                                      )}
+                                    </strong>{' '}
+                                    de tu{' '}
+                                    {editor.frequency === 'once'
+                                      ? 'cuenta origen'
+                                      : 'máx. invertible'}
+                                  </>
+                                ) : null}
+                              </p>
+                            )}
+
+                            {buySellInfo && editor.kind === 'sell' && (
+                              <p className="tabular-nums-pro text-[10px] text-slate-500 dark:text-slate-400">
+                                {isLinePctMode ? (
+                                  <>
+                                    ≈{' '}
+                                    <strong className="text-slate-700 dark:text-slate-200">
+                                      {formatEur(
+                                        buySellInfo.estimatedEur,
+                                        privacyMode,
+                                      )}
+                                    </strong>{' '}
+                                    (de ~
+                                    {formatCompactEur(
+                                      buySellInfo.projectedBalanceEur,
+                                      privacyMode,
+                                    )}{' '}
+                                    proyectados en{' '}
+                                    {previewStartDate.slice(0, 4)})
+                                  </>
+                                ) : buySellInfo.estimatedPct !== null ? (
+                                  <>
+                                    ≈{' '}
+                                    <strong>
+                                      {formatPercent(
+                                        buySellInfo.estimatedPct,
+                                        1,
+                                      )}
+                                    </strong>{' '}
+                                    del saldo proyectado (~
+                                    {formatCompactEur(
+                                      buySellInfo.projectedBalanceEur,
+                                      privacyMode,
+                                    )}
+                                    )
+                                  </>
+                                ) : (
+                                  <>
+                                    Saldo proyectado en{' '}
+                                    {previewStartDate.slice(0, 4)}: 0,00 €
                                   </>
                                 )}
                               </p>
@@ -3199,13 +3899,12 @@ export function OperationsTimelinePanel({
                             : 'text-slate-500 dark:text-slate-400'
                         }`}
                       >
-                        Tope invertible actual:{' '}
-                        {formatEur(
-                          cashflowTotals.monthlyInvertibleEur,
-                          privacyMode,
-                        )}
-                        /mes · Esta operación:{' '}
-                        {formatEur(editorMonthlyBuyEq, privacyMode)}/mes
+                        Esta operación:{' '}
+                        <strong>
+                          {formatEur(editorMonthlyBuyEq, privacyMode)}/mes
+                        </strong>{' '}
+                        de {formatEur(cashflowTotals.monthlyInvertibleEur, privacyMode)}
+                        /mes máx. invertible
                       </p>
                     )}
                   </div>
@@ -3325,10 +4024,12 @@ export function OperationsTimelinePanel({
                   </div>
                 )}
 
-                {/* 10. Ajuste por inflación (solo cuando el importe origen está en € fijos) */}
+                {/* 10. Ajuste por inflación (solo cuando el importe está en € fijos) */}
                 {!(
-                  editor.kind === 'transfer' &&
-                  editor.transferSourceMode === 'percent'
+                  (editor.kind === 'transfer' &&
+                    editor.transferSourceMode === 'percent') ||
+                  ((editor.kind === 'buy' || editor.kind === 'sell') &&
+                    editor.opValueMode === 'percent')
                 ) && (
                   <label className="flex cursor-pointer items-center gap-2 rounded-xl border border-slate-200/80 bg-slate-50/70 px-3 py-2 text-xs font-medium text-slate-700 select-none dark:border-slate-800 dark:bg-slate-950/60 dark:text-slate-200">
                     <input
@@ -3522,13 +4223,38 @@ export function OperationsTimelinePanel({
                     const isInfinite = item.resolved.isOpenEnded;
                     const saleMetric = saleMetricsByOpId[op.id];
                     const transferMetric = transferMetricsByOpId[op.id];
-                    const isTransferSrcPct =
-                      op.kind === 'transfer' &&
-                      resolveTransferSourceMode(op) === 'percent';
+                    const isApproxPct =
+                      (op.kind === 'transfer' &&
+                        resolveTransferSourceMode(op) === 'percent') ||
+                      ((op.kind === 'buy' || op.kind === 'sell') &&
+                        resolveOperationValueMode(op) === 'percent');
+
                     const opTotalEur =
                       op.kind === 'transfer' && transferMetric
                         ? transferMetric.totalGrossMovedEur
-                        : getOperationTotalAmountEur(op);
+                        : op.kind === 'sell' &&
+                            resolveOperationValueMode(op) === 'percent' &&
+                            saleMetric
+                          ? op.frequency === 'monthly'
+                            ? saleMetric.monthlyAmountEur
+                            : saleMetric.annualAmountEur
+                          : op.kind === 'buy' &&
+                              op.frequency === 'once' &&
+                              resolveOperationValueMode(op) === 'percent'
+                            ? roundTo2(
+                                (preTransferBalancesByOpId[op.id]?.[
+                                  op.cashAccount?.accountId ?? SALARY_CASH_ID
+                                ] ?? 0) *
+                                  (op.lines.reduce(
+                                    (s, l) => s + (l.percent ?? 0),
+                                    0,
+                                  ) /
+                                    100),
+                              )
+                            : getOperationTotalAmountEur(
+                                op,
+                                simulationPlan.cashflow,
+                              );
                     const isExpanded = expandedOpId === op.id;
 
                     const widthPct = 100 / item.totalLanesInCluster;
@@ -3632,7 +4358,7 @@ export function OperationsTimelinePanel({
 
                         <div className="flex flex-wrap items-center justify-between gap-1 text-[9px] text-slate-600 dark:text-slate-300">
                           <span className="tabular-nums-pro font-semibold">
-                            {isTransferSrcPct ? '≈ ' : ''}
+                            {isApproxPct ? '≈ ' : ''}
                             {formatCompactEur(opTotalEur, privacyMode)}
                             {op.frequency === 'monthly'
                               ? '/m'
@@ -3662,6 +4388,11 @@ export function OperationsTimelinePanel({
               const meta = KIND_META[op.kind];
               const saleMetric = saleMetricsByOpId[op.id];
               const transferMetric = transferMetricsByOpId[op.id];
+              const opValMode =
+                op.kind === 'buy' || op.kind === 'sell'
+                  ? resolveOperationValueMode(op)
+                  : 'eur';
+              const isOpPct = opValMode === 'percent';
               const transferSrcMode =
                 op.kind === 'transfer' ? resolveTransferSourceMode(op) : 'eur';
               const transferDstMode =
@@ -3674,10 +4405,27 @@ export function OperationsTimelinePanel({
                     ? '%'
                     : '€'
                   : `${isTransferSrcPct ? '%' : '€'} → ${isTransferDstPct ? '%' : '€'}`;
+
               const opTotalEur =
                 op.kind === 'transfer' && transferMetric
                   ? transferMetric.totalGrossMovedEur
-                  : getOperationTotalAmountEur(op);
+                  : op.kind === 'sell' && isOpPct && saleMetric
+                    ? op.frequency === 'monthly'
+                      ? saleMetric.monthlyAmountEur
+                      : saleMetric.annualAmountEur
+                    : op.kind === 'buy' && op.frequency === 'once' && isOpPct
+                      ? roundTo2(
+                          (preTransferBalancesByOpId[op.id]?.[
+                            op.cashAccount?.accountId ?? SALARY_CASH_ID
+                          ] ?? 0) *
+                            (op.lines.reduce(
+                              (s, l) => s + (l.percent ?? 0),
+                              0,
+                            ) /
+                              100),
+                        )
+                      : getOperationTotalAmountEur(op, simulationPlan.cashflow);
+
               const isHighlighted = expandedOpId === op.id;
               const paysTax = doesOperationPayTaxes(op, activeTaxDef);
               const isActive = item.resolved.status === 'active';
@@ -3736,6 +4484,11 @@ export function OperationsTimelinePanel({
                             {transferModeBadge}
                           </span>
                         )}
+                        {(op.kind === 'buy' || op.kind === 'sell') && isOpPct && (
+                          <span className="rounded bg-indigo-500/15 px-1.5 py-0 text-[9px] font-semibold text-indigo-700 dark:text-indigo-300">
+                            %
+                          </span>
+                        )}
                         {isInfinite && (
                           <span
                             title="Continúa hasta que añadas una operación posterior (sin limitar el horizonte)"
@@ -3790,7 +4543,7 @@ export function OperationsTimelinePanel({
                               })`}{' '}
                         ·{' '}
                         <strong className="text-slate-800 dark:text-slate-200">
-                          {isTransferSrcPct ? '≈ ' : ''}
+                          {isTransferSrcPct || isOpPct ? '≈ ' : ''}
                           {formatEur(opTotalEur, privacyMode)}
                           {op.frequency === 'monthly'
                             ? '/mes'
@@ -3989,7 +4742,7 @@ export function OperationsTimelinePanel({
                     </div>
                   )}
 
-                  {/* Resumen multi-activo para Compras */}
+                  {/* Resumen multi-activo para Compras (en € o %) */}
                   {op.kind === 'buy' && op.lines.length > 0 && (
                     <div className="flex flex-wrap gap-1">
                       {op.lines.map((l) => (
@@ -3997,7 +4750,12 @@ export function OperationsTimelinePanel({
                           key={l.id}
                           className="tabular-nums-pro rounded-md border border-slate-200/80 bg-slate-50 px-1.5 py-0.5 text-[10px] text-slate-600 dark:border-slate-800 dark:bg-slate-950/60 dark:text-slate-300"
                         >
-                          {l.assetName}: {formatEur(l.amountEur, privacyMode)}
+                          {l.assetName}:{' '}
+                          {isOpPct ? (
+                            <strong>{formatPercent(l.percent ?? 0, 1)}</strong>
+                          ) : (
+                            formatEur(l.amountEur, privacyMode)
+                          )}
                         </span>
                       ))}
                     </div>

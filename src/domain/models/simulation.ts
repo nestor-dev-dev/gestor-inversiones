@@ -62,6 +62,7 @@ export type OperationTaxOverride = 'auto' | 'taxable' | 'exempt';
 export type SellAllocationMode = 'proportional' | 'custom';
 export type SellAmountBasis = 'net' | 'gross';
 export type TransferValueMode = 'percent' | 'eur';
+export type OperationValueMode = TransferValueMode;
 export type OperationLifecycleStatus = 'completed' | 'active' | 'upcoming';
 
 export interface OperationDateSpec {
@@ -81,12 +82,15 @@ export interface OperationAssetLine {
   readonly category: AssetCategoryId;
   readonly catalogProductId?: string;
   readonly taxTreatment?: TaxTreatment;
-  /** Importe en EUR por ejecución (mensual, anual o puntual; en transferencias modo % puede ser 0) */
+  /** Importe en EUR por ejecución (mensual, anual o puntual; en modo % puede ser 0) */
   readonly amountEur: number;
   /**
-   * Porcentaje (0–100) usado en transferencias cuando ese bloque está en modo 'percent':
-   * - En `sourceAssets`: % del saldo de ese activo origen que se retira.
-   * - En `lines` (destinos): % del bote transferido asignado a ese destino (deben sumar 100%).
+   * Porcentaje (0–100) usado cuando la operación/bloque está en modo 'percent':
+   * - Transferencia orígenes: % del saldo de ese activo origen que se retira.
+   * - Transferencia destinos: % del bote transferido asignado a ese destino (deben sumar 100%).
+   * - Compra periódica: % del máximo dinero invertible asignado a ese activo (suma <= 100%).
+   * - Compra única: % del saldo de la cuenta de efectivo origen (suma <= 100%).
+   * - Venta por activo: % del saldo de ese activo que se vende en cada ejecución.
    */
   readonly percent?: number;
   readonly customAnnualReturnPct?: number;
@@ -125,13 +129,17 @@ export interface FutureOperation {
   readonly taxMode?: OperationTaxMode;
   /** Porcentaje fijo sobre plusvalías cuando taxMode === 'custom_flat' (ej. 19) */
   readonly customTaxRatePct?: number;
+  /** En compras y ventas: 'eur' (por defecto) o 'percent' */
+  readonly valueMode?: OperationValueMode;
   /** En ventas: 'proportional' reparte según el peso real de los activos; 'custom' usa los importes de `lines` */
   readonly sellAllocationMode?: SellAllocationMode;
   /** En ventas: 'net' = importe limpio que entra en efectivo tras impuestos; 'gross' = importe bruto vendido */
   readonly amountBasis?: SellAmountBasis;
-  /** Importe total en EUR (usado en ventas en modo 'proportional') */
+  /** Importe total en EUR (usado en ventas en modo 'proportional' + 'eur') */
   readonly totalAmountEur?: number;
-  /** Compatibilidad con backups previos (cuando ambos bloques compartían un único modo) */
+  /** Porcentaje total 0–100 (usado en ventas en modo 'proportional' + 'percent') */
+  readonly totalPercent?: number;
+  /** Compatibilidad con backups previos (cuando ambos bloques de transfer compartían un único modo) */
   readonly transferValueMode?: TransferValueMode;
   /** Modo independiente para los ORÍGENES de una transferencia ('percent' | 'eur') */
   readonly transferSourceMode?: TransferValueMode;
@@ -293,11 +301,11 @@ export interface SimulatedTimelineProjection
   readonly transferMetricsByOpId: Readonly<
     Record<string, TransferOperationMetrics>
   >;
-  /** Saldos exactos (en unidad del gráfico) justo ANTES de ejecutarse cada transferencia */
+  /** Saldos exactos (en unidad del gráfico) justo ANTES de ejecutarse cada operación (transfer, buy, sell) */
   readonly preTransferBalancesByOpId: Readonly<
     Record<string, Readonly<Record<string, number>>>
   >;
-  /** Saldos proyectados de todos los activos (incluido efectivo) para estimar traspasos en cualquier fecha */
+  /** Saldos proyectados de todos los activos (incluido efectivo) para estimar operaciones en cualquier fecha */
   readonly projectedBalancesTimeline: readonly ProjectedBalanceSnapshot[];
   readonly deficits: readonly DeficitEvent[];
   readonly hasAnyDeficit: boolean;

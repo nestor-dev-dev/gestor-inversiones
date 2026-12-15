@@ -29,6 +29,7 @@ import {
   type OperationDateSpec,
   type OperationLifecycleStatus,
   type OperationTaxMode,
+  type OperationValueMode,
   type PeriodicBuyBudgetCheck,
   type ProjectedBalanceSnapshot,
   type ResolvedOperationWindow,
@@ -72,7 +73,7 @@ function sanitizeNonNegative(value: number): number {
 }
 
 // =============================================================================
-// 1. UTILIDADES DE FECHAS, TRANSFERENCIAS, CASHFLOW Y FISCALIDAD
+// 1. UTILIDADES DE FECHAS, MODOS %/€, CASHFLOW Y FISCALIDAD
 // =============================================================================
 
 export function addMonthsToDateKey(dateKey: string, monthsToAdd: number): string {
@@ -118,6 +119,13 @@ export function getTransferSourceLines(
     return [op.sourceAsset];
   }
   return [];
+}
+
+/** Resuelve el modo ('eur' por defecto | 'percent') en operaciones de COMPRA o VENTA. */
+export function resolveOperationValueMode(
+  op: FutureOperation,
+): OperationValueMode {
+  return op.valueMode === 'percent' ? 'percent' : 'eur';
 }
 
 /** Resuelve el modo global heredado de una transferencia (retrocompatible con backups previos). */
@@ -639,9 +647,28 @@ export function computeMinRequiredHorizonYears(
 // 4. VALIDACIÓN DE TOPE INVERTIBLE PARA COMPRAS PERIÓDICAS SIMULTÁNEAS
 // =============================================================================
 
-export function getOperationTotalAmountEur(op: FutureOperation): number {
+export function getOperationTotalAmountEur(
+  op: FutureOperation,
+  cashflow?: CashflowConfig,
+): number {
   if (op.kind === 'expense') {
     return roundTo2(sanitizeNonNegative(op.expenseAmountEur ?? 0));
+  }
+  if (
+    op.kind === 'buy' &&
+    resolveOperationValueMode(op) === 'percent' &&
+    op.frequency !== 'once' &&
+    cashflow
+  ) {
+    const { monthlyInvertibleEur, annualInvertibleEur } =
+      computeCashflowTotals(cashflow);
+    const pctSum = op.lines.reduce(
+      (sum, l) => sum + sanitizeNonNegative(l.percent ?? 0),
+      0,
+    );
+    const base =
+      op.frequency === 'annual' ? annualInvertibleEur : monthlyInvertibleEur;
+    return roundTo2(base * (pctSum / 100));
   }
   if (
     op.kind === 'sell' &&
@@ -726,15 +753,30 @@ export function validatePeriodicBuyBudget(
 
   let peakMonthlyBuyEur = 0;
   let peakMonth: number | null = null;
+  let pctBudgetExceeded = false;
 
   for (const m of checkMonths) {
     let sumMonthlyEq = 0;
+    let sumPct = 0;
     for (const op of buyOps) {
       const w = resolved[op.id];
       if (!w || !isMonthInsidePeriodicWindow(m, w)) continue;
 
-      const opAmount = getOperationTotalAmountEur(op);
-      sumMonthlyEq += op.frequency === 'annual' ? opAmount / 12 : opAmount;
+      if (resolveOperationValueMode(op) === 'percent') {
+        const pct = op.lines.reduce(
+          (sum, l) => sum + sanitizeNonNegative(l.percent ?? 0),
+          0,
+        );
+        sumPct += pct;
+        sumMonthlyEq += monthlyInvertibleEur * (pct / 100);
+      } else {
+        const opAmount = getOperationTotalAmountEur(op);
+        sumMonthlyEq += op.frequency === 'annual' ? opAmount / 12 : opAmount;
+      }
+    }
+
+    if (sumPct > 100.05) {
+      pctBudgetExceeded = true;
     }
 
     if (sumMonthlyEq > peakMonthlyBuyEur) {
@@ -747,7 +789,7 @@ export function validatePeriodicBuyBudget(
     Math.max(0, peakMonthlyBuyEur - monthlyInvertibleEur),
   );
   return {
-    ok: excessEur <= 0.01,
+    ok: !pctBudgetExceeded && excessEur <= 0.01,
     monthlyInvertibleEur,
     peakMonthlyBuyEur,
     ...(peakMonth !== null
@@ -855,7 +897,7 @@ export function buildTimelineLayoutLanes(
 }
 
 // =============================================================================
-// 6. MOTOR CONTINUO MENSUAL (MULTI-ORIGEN %/€ INDEPENDIENTES + MULTI-PAÍS IPC)
+// 6. MOTOR CONTINUO MENSUAL (COMPRAS, VENTAS Y TRASPASOS EN € O %)
 // =============================================================================
 
 interface SimAssetState {
@@ -1329,6 +1371,17 @@ export function buildSimulatedTimelineProjection(params: {
     let monthDeficitEur = 0;
     const monthDeficitLabels: string[] = [];
 
+    const capturePreOpBalancesIfFirst = (opId: string) => {
+      if (preTransferBalancesByOpId[opId]) return;
+      const snap: Record<string, number> = {};
+      for (const [assetId, asset] of assetsMap.entries()) {
+        snap[assetId] = asset.isActiveInSimulation
+          ? roundTo2(Math.max(0, asset.balanceEur) / displayDeflator)
+          : 0;
+      }
+      preTransferBalancesByOpId[opId] = snap;
+    };
+
     const recordZeroCashDeficit = (rawShortfall: number, sourceLabel: string) => {
       const shortfall = roundTo2(rawShortfall);
       if (shortfall <= 0 || getTotalCashEur() > 0.005) return;
@@ -1486,21 +1539,55 @@ export function buildSimulatedTimelineProjection(params: {
         return grossReal * cumulativeInflation;
       };
 
-      // ----- COMPRA -----
+      // ----- COMPRA (en € o % del máximo invertible / cuenta origen) -----
       if (op.kind === 'buy') {
+        capturePreOpBalancesIfFirst(op.id);
+
+        const buyValueMode = resolveOperationValueMode(op);
         const fundingAccountId =
           op.frequency === 'once'
             ? (op.cashAccount?.accountId ?? SALARY_CASH_ID)
             : SALARY_CASH_ID;
         const fundingAsset = assetsMap.get(fundingAccountId) ?? salaryCashAsset;
 
-        const activeLines = op.lines.filter((l) => {
-          const dest = assetsMap.get(l.assetId);
-          return dest !== undefined && dest.isActiveInSimulation && l.amountEur > 0;
-        });
+        const buyLineRequests: Array<{
+          readonly line: OperationAssetLine;
+          readonly requestedEur: number;
+        }> = [];
 
-        const totalRequested = activeLines.reduce(
-          (sum, l) => sum + sanitizeNonNegative(l.amountEur) * opInflationMult,
+        if (buyValueMode === 'percent') {
+          const baseEur =
+            op.frequency === 'once'
+              ? Math.max(0, fundingAsset.balanceEur)
+              : Math.max(0, nominalSalary - nominalLivingExpenses) *
+                (op.frequency === 'annual' ? 12 : 1);
+
+          if (baseEur > 1e-6) {
+            for (const line of op.lines) {
+              const dest = assetsMap.get(line.assetId);
+              const pct = Math.min(100, sanitizeNonNegative(line.percent ?? 0));
+              if (!dest || !dest.isActiveInSimulation || pct <= 0) continue;
+              buyLineRequests.push({
+                line,
+                requestedEur: baseEur * (pct / 100),
+              });
+            }
+          }
+        } else {
+          for (const line of op.lines) {
+            const dest = assetsMap.get(line.assetId);
+            if (!dest || !dest.isActiveInSimulation || line.amountEur <= 0) {
+              continue;
+            }
+            buyLineRequests.push({
+              line,
+              requestedEur: sanitizeNonNegative(line.amountEur) * opInflationMult,
+            });
+          }
+        }
+
+        const totalRequested = buyLineRequests.reduce(
+          (sum, item) => sum + item.requestedEur,
           0,
         );
 
@@ -1515,11 +1602,10 @@ export function buildSimulatedTimelineProjection(params: {
             recordZeroCashDeficit(unmetShortfallEur, op.name);
           }
 
-          for (const line of activeLines) {
-            const amt =
-              sanitizeNonNegative(line.amountEur) * opInflationMult * fillRatio;
+          for (const item of buyLineRequests) {
+            const amt = item.requestedEur * fillRatio;
             if (amt <= 0) continue;
-            const dest = assetsMap.get(line.assetId);
+            const dest = assetsMap.get(item.line.assetId);
             if (dest) {
               dest.balanceEur += amt;
               dest.costBasisEur += amt;
@@ -1528,8 +1614,11 @@ export function buildSimulatedTimelineProjection(params: {
         }
       }
 
-      // ----- VENTA / RETIRADA -----
+      // ----- VENTA / RETIRADA (en € o %, proporcional o por activo) -----
       else if (op.kind === 'sell') {
+        capturePreOpBalancesIfFirst(op.id);
+
+        const sellValueMode = resolveOperationValueMode(op);
         const destAccountId = op.cashAccount?.accountId ?? SALARY_CASH_ID;
         const destCash = assetsMap.get(destAccountId) ?? salaryCashAsset;
         preferredExpenseCashAccount = destCash;
@@ -1555,12 +1644,6 @@ export function buildSimulatedTimelineProjection(params: {
         let totalTaxableBaseNominal = 0;
 
         if (isProportional) {
-          const requestedAmount =
-            sanitizeNonNegative(
-              op.totalAmountEur ??
-                op.lines.reduce((s, l) => s + sanitizeNonNegative(l.amountEur), 0),
-            ) * opInflationMult;
-
           const candidateAssets =
             op.lines.length > 0
               ? op.lines
@@ -1577,6 +1660,18 @@ export function buildSimulatedTimelineProjection(params: {
             (sum, a) => sum + a.balanceEur,
             0,
           );
+
+          const requestedAmount =
+            sellValueMode === 'percent'
+              ? totalPoolVal *
+                (Math.min(100, sanitizeNonNegative(op.totalPercent ?? 0)) / 100)
+              : sanitizeNonNegative(
+                  op.totalAmountEur ??
+                    op.lines.reduce(
+                      (s, l) => s + sanitizeNonNegative(l.amountEur),
+                      0,
+                    ),
+                ) * opInflationMult;
 
           if (requestedAmount > 0 && totalPoolVal > 1e-6) {
             let weightedGainFrac = 0;
@@ -1616,35 +1711,39 @@ export function buildSimulatedTimelineProjection(params: {
           }
         } else {
           const activeLines = op.lines
-            .map((line) => ({
-              line,
-              src: assetsMap.get(line.assetId),
-            }))
+            .map((line) => {
+              const src = assetsMap.get(line.assetId);
+              if (!src || !src.isActiveInSimulation || src.balanceEur <= 1e-6) {
+                return null;
+              }
+              const baseReq =
+                sellValueMode === 'percent'
+                  ? src.balanceEur *
+                    (Math.min(100, sanitizeNonNegative(line.percent ?? 0)) / 100)
+                  : sanitizeNonNegative(line.amountEur) * opInflationMult;
+              if (baseReq <= 1e-9) return null;
+              return { line, src, baseReq };
+            })
             .filter(
               (
                 item,
               ): item is {
-                line: (typeof op.lines)[number];
+                line: OperationAssetLine;
                 src: SimAssetState;
-              } =>
-                item.src !== undefined &&
-                item.src.isActiveInSimulation &&
-                item.src.balanceEur > 1e-6 &&
-                item.line.amountEur > 0,
+                baseReq: number;
+              } => item !== null,
             );
 
           const totalRequested = activeLines.reduce(
-            (sum, x) => sum + sanitizeNonNegative(x.line.amountEur) * opInflationMult,
+            (sum, x) => sum + x.baseReq,
             0,
           );
 
           let grossMultiplier = 1;
           if (isNetBasis && totalRequested > 0) {
             let weightedGainFrac = 0;
-            for (const { line, src } of activeLines) {
-              const wLine =
-                (sanitizeNonNegative(line.amountEur) * opInflationMult) /
-                totalRequested;
+            for (const { src, baseReq } of activeLines) {
+              const wLine = baseReq / totalRequested;
               const q = Math.max(
                 0,
                 Math.min(1, 1 - src.costBasisEur / src.balanceEur),
@@ -1658,12 +1757,9 @@ export function buildSimulatedTimelineProjection(params: {
             grossMultiplier = neededGross / totalRequested;
           }
 
-          for (const { line, src } of activeLines) {
+          for (const { src, baseReq } of activeLines) {
             const balBefore = src.balanceEur;
-            const reqGross =
-              sanitizeNonNegative(line.amountEur) *
-              opInflationMult *
-              grossMultiplier;
+            const reqGross = baseReq * grossMultiplier;
             const grossOut = Math.min(reqGross, balBefore);
             if (grossOut <= 1e-9) continue;
 
@@ -1782,13 +1878,7 @@ export function buildSimulatedTimelineProjection(params: {
 
       // ----- TRANSFERENCIA / TRASPASO (ORÍGENES Y DESTINOS CON %/€ INDEPENDIENTES) -----
       else if (op.kind === 'transfer') {
-        const preBalancesDisplay: Record<string, number> = {};
-        for (const [assetId, asset] of assetsMap.entries()) {
-          preBalancesDisplay[assetId] = asset.isActiveInSimulation
-            ? roundTo2(Math.max(0, asset.balanceEur) / displayDeflator)
-            : 0;
-        }
-        preTransferBalancesByOpId[op.id] = preBalancesDisplay;
+        capturePreOpBalancesIfFirst(op.id);
 
         const sourceLines = getTransferSourceLines(op);
         const sourceMode = resolveTransferSourceMode(op);
