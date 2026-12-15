@@ -120,7 +120,7 @@ export function getTransferSourceLines(
   return [];
 }
 
-/** Resuelve si una transferencia opera en modo porcentaje o euros (retrocompatible con backups previos). */
+/** Resuelve el modo global heredado de una transferencia (retrocompatible con backups previos). */
 export function resolveTransferValueMode(
   op: FutureOperation,
 ): TransferValueMode {
@@ -134,6 +134,26 @@ export function resolveTransferValueMode(
   const hasExplicitEur = op.lines.some((l) => l.amountEur > 0);
   if (hasExplicitPercent && !hasExplicitEur) return 'percent';
   return 'eur';
+}
+
+/** Resuelve de forma independiente el modo ('percent' | 'eur') del bloque de ORÍGENES. */
+export function resolveTransferSourceMode(
+  op: FutureOperation,
+): TransferValueMode {
+  if (op.transferSourceMode === 'percent' || op.transferSourceMode === 'eur') {
+    return op.transferSourceMode;
+  }
+  return resolveTransferValueMode(op);
+}
+
+/** Resuelve de forma independiente el modo ('percent' | 'eur') del bloque de DESTINOS. */
+export function resolveTransferDestMode(
+  op: FutureOperation,
+): TransferValueMode {
+  if (op.transferDestMode === 'percent' || op.transferDestMode === 'eur') {
+    return op.transferDestMode;
+  }
+  return resolveTransferValueMode(op);
 }
 
 /**
@@ -631,6 +651,13 @@ export function getOperationTotalAmountEur(op: FutureOperation): number {
   ) {
     return roundTo2(sanitizeNonNegative(op.totalAmountEur));
   }
+  if (op.kind === 'transfer' && resolveTransferSourceMode(op) === 'eur') {
+    const sources = getTransferSourceLines(op);
+    const srcSum = roundTo2(
+      sources.reduce((sum, s) => sum + sanitizeNonNegative(s.amountEur), 0),
+    );
+    if (srcSum > 0) return srcSum;
+  }
   return roundTo2(
     op.lines.reduce((sum, l) => sum + sanitizeNonNegative(l.amountEur), 0),
   );
@@ -828,7 +855,7 @@ export function buildTimelineLayoutLanes(
 }
 
 // =============================================================================
-// 6. MOTOR CONTINUO MENSUAL (MULTI-ORIGEN %/€ + MULTI-PAÍS INDEXADO A IPC)
+// 6. MOTOR CONTINUO MENSUAL (MULTI-ORIGEN %/€ INDEPENDIENTES + MULTI-PAÍS IPC)
 // =============================================================================
 
 interface SimAssetState {
@@ -1753,7 +1780,7 @@ export function buildSimulatedTimelineProjection(params: {
         }
       }
 
-      // ----- TRANSFERENCIA / TRASPASO (MULTI-ORIGEN + MULTI-DESTINO EN % O €) -----
+      // ----- TRANSFERENCIA / TRASPASO (ORÍGENES Y DESTINOS CON %/€ INDEPENDIENTES) -----
       else if (op.kind === 'transfer') {
         const preBalancesDisplay: Record<string, number> = {};
         for (const [assetId, asset] of assetsMap.entries()) {
@@ -1764,14 +1791,15 @@ export function buildSimulatedTimelineProjection(params: {
         preTransferBalancesByOpId[op.id] = preBalancesDisplay;
 
         const sourceLines = getTransferSourceLines(op);
-        const valueMode = resolveTransferValueMode(op);
+        const sourceMode = resolveTransferSourceMode(op);
+        const destMode = resolveTransferDestMode(op);
 
         const activeDestEntries = op.lines
           .map((line) => ({
             line,
             dest: assetsMap.get(line.assetId),
             rawWeight:
-              valueMode === 'percent'
+              destMode === 'percent'
                 ? sanitizeNonNegative(line.percent ?? 0)
                 : sanitizeNonNegative(line.amountEur) * opInflationMult,
           }))
@@ -1813,7 +1841,8 @@ export function buildSimulatedTimelineProjection(params: {
 
         if (sourceLines.length > 0 && totalDestWeight > 0) {
           const isLegacySingleEur =
-            valueMode === 'eur' &&
+            sourceMode === 'eur' &&
+            destMode === 'eur' &&
             sourceLines.length === 1 &&
             (!op.sourceAssets || sourceLines[0].amountEur <= 0);
 
@@ -1826,7 +1855,7 @@ export function buildSimulatedTimelineProjection(params: {
             if (remainingAvail <= 1e-9 || initialAvail <= 1e-9) continue;
 
             let requestedOut = 0;
-            if (valueMode === 'percent') {
+            if (sourceMode === 'percent') {
               const pct = Math.min(100, sanitizeNonNegative(sLine.percent ?? 0));
               requestedOut = initialAvail * (pct / 100);
             } else if (isLegacySingleEur) {
@@ -1944,7 +1973,6 @@ export function buildSimulatedTimelineProjection(params: {
           totalGrossMovedNominal - totalTaxPaidNominal,
         );
 
-        // Métricas agregadas por origen y destino para mostrar equivalencias reales en UI
         const sourceMetricsByAsset = new Map<
           string,
           {
@@ -2003,7 +2031,9 @@ export function buildSimulatedTimelineProjection(params: {
         transferMetricsByOpId[op.id] = {
           operationId: op.id,
           date: currentDate,
-          valueMode,
+          valueMode: sourceMode,
+          sourceMode,
+          destMode,
           totalGrossMovedEur: roundTo2(totalGrossMovedNominal / displayDeflator),
           totalTaxPaidEur: roundTo2(totalTaxPaidNominal / displayDeflator),
           totalNetReceivedEur: roundTo2(

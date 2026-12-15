@@ -84,7 +84,7 @@ export interface OperationAssetLine {
   /** Importe en EUR por ejecución (mensual, anual o puntual; en transferencias modo % puede ser 0) */
   readonly amountEur: number;
   /**
-   * Porcentaje (0–100) usado en transferencias en modo 'percent':
+   * Porcentaje (0–100) usado en transferencias cuando ese bloque está en modo 'percent':
    * - En `sourceAssets`: % del saldo de ese activo origen que se retira.
    * - En `lines` (destinos): % del bote transferido asignado a ese destino (deben sumar 100%).
    */
@@ -131,8 +131,12 @@ export interface FutureOperation {
   readonly amountBasis?: SellAmountBasis;
   /** Importe total en EUR (usado en ventas en modo 'proportional') */
   readonly totalAmountEur?: number;
-  /** En transferencias: 'percent' (% de orígenes y reparto 100% en destinos) o 'eur' (importes fijos en €) */
+  /** Compatibilidad con backups previos (cuando ambos bloques compartían un único modo) */
   readonly transferValueMode?: TransferValueMode;
+  /** Modo independiente para los ORÍGENES de una transferencia ('percent' | 'eur') */
+  readonly transferSourceMode?: TransferValueMode;
+  /** Modo independiente para los DESTINOS de una transferencia ('percent' | 'eur') */
+  readonly transferDestMode?: TransferValueMode;
   /** Líneas multi-activo (para buy, sell y destinos de transfer) */
   readonly lines: readonly OperationAssetLine[];
   /** Multi-origen en transferencias únicas (activos o cuentas) */
@@ -228,6 +232,8 @@ export interface TransferOperationMetrics {
   readonly operationId: string;
   readonly date: string;
   readonly valueMode: TransferValueMode;
+  readonly sourceMode: TransferValueMode;
+  readonly destMode: TransferValueMode;
   readonly totalGrossMovedEur: number;
   readonly totalTaxPaidEur: number;
   readonly totalNetReceivedEur: number;

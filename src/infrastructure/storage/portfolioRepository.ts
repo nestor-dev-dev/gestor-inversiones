@@ -325,6 +325,11 @@ function sanitizeCashAccountRef(raw: unknown): CashAccountRef | undefined {
   };
 }
 
+function sanitizeTransferMode(raw: unknown): TransferValueMode | undefined {
+  if (raw === 'percent' || raw === 'eur') return raw;
+  return undefined;
+}
+
 function sanitizeFutureOperation(raw: unknown): FutureOperation | null {
   if (!isRecord(raw)) return null;
   const id = asOptionalString(raw.id);
@@ -391,12 +396,9 @@ function sanitizeFutureOperation(raw: unknown): FutureOperation | null {
         ? 'gross'
         : undefined;
 
-  const transferValueMode: TransferValueMode | undefined =
-    raw.transferValueMode === 'percent'
-      ? 'percent'
-      : raw.transferValueMode === 'eur'
-        ? 'eur'
-        : undefined;
+  const transferValueMode = sanitizeTransferMode(raw.transferValueMode);
+  const transferSourceMode = sanitizeTransferMode(raw.transferSourceMode);
+  const transferDestMode = sanitizeTransferMode(raw.transferDestMode);
 
   const taxOverride: OperationTaxOverride | undefined =
     raw.taxOverride === 'auto' ||
@@ -444,6 +446,8 @@ function sanitizeFutureOperation(raw: unknown): FutureOperation | null {
     ...(amountBasis !== undefined ? { amountBasis } : {}),
     ...(totalAmountEur !== undefined ? { totalAmountEur } : {}),
     ...(transferValueMode !== undefined ? { transferValueMode } : {}),
+    ...(transferSourceMode !== undefined ? { transferSourceMode } : {}),
+    ...(transferDestMode !== undefined ? { transferDestMode } : {}),
     lines,
     ...(sourceAssets && sourceAssets.length > 0 ? { sourceAssets } : {}),
     ...(sourceAsset ? { sourceAsset } : {}),
