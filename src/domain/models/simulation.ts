@@ -61,6 +61,7 @@ export type OperationTaxMode = 'spain_brackets' | 'custom_flat';
 export type OperationTaxOverride = 'auto' | 'taxable' | 'exempt';
 export type SellAllocationMode = 'proportional' | 'custom';
 export type SellAmountBasis = 'net' | 'gross';
+export type TransferValueMode = 'percent' | 'eur';
 export type OperationLifecycleStatus = 'completed' | 'active' | 'upcoming';
 
 export interface OperationDateSpec {
@@ -80,8 +81,14 @@ export interface OperationAssetLine {
   readonly category: AssetCategoryId;
   readonly catalogProductId?: string;
   readonly taxTreatment?: TaxTreatment;
-  /** Importe en EUR por ejecución (mensual, anual o puntual) */
+  /** Importe en EUR por ejecución (mensual, anual o puntual; en transferencias modo % puede ser 0) */
   readonly amountEur: number;
+  /**
+   * Porcentaje (0–100) usado en transferencias en modo 'percent':
+   * - En `sourceAssets`: % del saldo de ese activo origen que se retira.
+   * - En `lines` (destinos): % del bote transferido asignado a ese destino (deben sumar 100%).
+   */
+  readonly percent?: number;
   readonly customAnnualReturnPct?: number;
   readonly ter?: number;
 }
@@ -124,9 +131,13 @@ export interface FutureOperation {
   readonly amountBasis?: SellAmountBasis;
   /** Importe total en EUR (usado en ventas en modo 'proportional') */
   readonly totalAmountEur?: number;
+  /** En transferencias: 'percent' (% de orígenes y reparto 100% en destinos) o 'eur' (importes fijos en €) */
+  readonly transferValueMode?: TransferValueMode;
   /** Líneas multi-activo (para buy, sell y destinos de transfer) */
   readonly lines: readonly OperationAssetLine[];
-  /** Origen en transferencias únicas (activo o cuenta) */
+  /** Multi-origen en transferencias únicas (activos o cuentas) */
+  readonly sourceAssets?: readonly OperationAssetLine[];
+  /** Origen único heredado en transferencias (compatibilidad con backups previos) */
   readonly sourceAsset?: OperationAssetLine;
   /** Cuenta corriente/remunerada asociada (destino en sell, origen en buy único o expense) */
   readonly cashAccount?: CashAccountRef;
@@ -202,6 +213,34 @@ export interface SaleOperationMetrics {
   readonly assetBreakdown: readonly SaleAssetBreakdownMetric[];
 }
 
+export interface TransferLegMetric {
+  readonly assetId: string;
+  readonly assetName: string;
+  /** Importe ejecutado en EUR (en la unidad visual del gráfico: real o nominal) */
+  readonly amountEur: number;
+  /** En orígenes: % retirado del saldo del activo. En destinos: % del bote recibido */
+  readonly percent: number;
+  /** Saldo proyectado del activo justo antes de ejecutar el traspaso */
+  readonly balanceBeforeEur?: number;
+}
+
+export interface TransferOperationMetrics {
+  readonly operationId: string;
+  readonly date: string;
+  readonly valueMode: TransferValueMode;
+  readonly totalGrossMovedEur: number;
+  readonly totalTaxPaidEur: number;
+  readonly totalNetReceivedEur: number;
+  readonly sources: readonly TransferLegMetric[];
+  readonly destinations: readonly TransferLegMetric[];
+}
+
+export interface ProjectedBalanceSnapshot {
+  readonly date: string;
+  readonly timestampMs: number;
+  readonly balancesByAssetId: Readonly<Record<string, number>>;
+}
+
 export interface DeficitEvent {
   readonly date: string;
   readonly monthOffset: number;
@@ -245,6 +284,15 @@ export interface SimulatedTimelineProjection
   readonly minRequiredHorizonYears: number;
   readonly resolvedOperations: Readonly<Record<string, ResolvedOperationWindow>>;
   readonly saleMetricsByOpId: Readonly<Record<string, SaleOperationMetrics>>;
+  readonly transferMetricsByOpId: Readonly<
+    Record<string, TransferOperationMetrics>
+  >;
+  /** Saldos exactos (en unidad del gráfico) justo ANTES de ejecutarse cada transferencia */
+  readonly preTransferBalancesByOpId: Readonly<
+    Record<string, Readonly<Record<string, number>>>
+  >;
+  /** Saldos proyectados de todos los activos (incluido efectivo) para estimar traspasos en cualquier fecha */
+  readonly projectedBalancesTimeline: readonly ProjectedBalanceSnapshot[];
   readonly deficits: readonly DeficitEvent[];
   readonly hasAnyDeficit: boolean;
   /** Suma total de impuestos pagados (ventas, transferencias tributables e intereses) */

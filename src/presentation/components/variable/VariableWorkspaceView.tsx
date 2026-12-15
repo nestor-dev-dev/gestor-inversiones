@@ -1509,8 +1509,6 @@ export function VariableWorkspaceView({
             }
           : undefined;
 
-      // Cuando hay muchos checkpoints visibles (>28), ocultamos los círculos individuales
-      // para que la curva salga afilada y limpia como una gráfica de trading profesional.
       let visibleCheckpointsCount = 0;
       for (const [ts] of totalPoints) {
         if (timelineMetaByTs.get(ts)?.isCheckpoint) {
@@ -1964,6 +1962,9 @@ export function VariableWorkspaceView({
         minRequiredHorizonYears={simulatedProjection.minRequiredHorizonYears}
         resolvedOperations={simulatedProjection.resolvedOperations}
         saleMetricsByOpId={simulatedProjection.saleMetricsByOpId}
+        transferMetricsByOpId={simulatedProjection.transferMetricsByOpId}
+        preTransferBalancesByOpId={simulatedProjection.preTransferBalancesByOpId}
+        projectedBalancesTimeline={simulatedProjection.projectedBalancesTimeline}
         onOpenTaxSettings={() => setIsTaxModalOpen(true)}
         onNotify={onNotify}
       />

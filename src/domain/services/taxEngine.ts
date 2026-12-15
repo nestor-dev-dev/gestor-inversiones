@@ -246,8 +246,6 @@ export function calculateMarginalTaxReal(
  * `gainFraction` (0..1) y la base ya acumulada en ese año `priorAnnualBaseRealEur`,
  * calcula el importe BRUTO exacto a vender (en EUR DE HOY) para que tras impuestos
  * entre exactamente `desiredNetRealEur` en efectivo.
- *
- * Resolución exacta por tramos lineales (O(n_tramos)) con respaldo de bisección si algún tipo >= 100%.
  */
 export function calculateGrossForNetReal(
   def: ResolvedTaxDefinition,
@@ -274,7 +272,6 @@ export function calculateGrossForNetReal(
   const soc = getSocialRateFraction(def);
 
   if (scale > 0) {
-    // Construye segmentos [segEnd, slope] sobre la base imponible anual en EUR de hoy
     const ends: number[] = [allowance / scale];
     const slopes: number[] = [soc];
 
@@ -299,7 +296,7 @@ export function calculateGrossForNetReal(
 
         if (segEnd > safePrior) {
           const activeStart = Math.max(baseCursor, safePrior);
-          const k = 1 - m * slope; // € netos recibidos por cada 1 € bruto dentro de este tramo
+          const k = 1 - m * slope;
           if (segEnd === Number.POSITIVE_INFINITY) {
             return accumulatedGross + remainingNet / k;
           }
@@ -319,7 +316,6 @@ export function calculateGrossForNetReal(
     }
   }
 
-  // Respaldo por bisección (casos extremos con tipos efectivos ~100%)
   const netFromGross = (gross: number) =>
     gross - calculateMarginalTaxReal(def, gross * m, safePrior);
 
@@ -351,6 +347,33 @@ export function isAssetTraspasableInSpain(asset: {
   return CATEGORY_METADATA[asset.category].defaultTaxTreatment === 'traspasable';
 }
 
+/**
+ * Evalúa si un tramo individual (origen -> destino) de una transferencia genera hecho imponible.
+ */
+export function isTransferLegTaxable(
+  source: {
+    readonly category: AssetCategoryId;
+    readonly taxTreatment?: TaxTreatment;
+  },
+  destination: {
+    readonly category: AssetCategoryId;
+    readonly taxTreatment?: TaxTreatment;
+  },
+  taxDef: ResolvedTaxDefinition,
+): boolean {
+  if (CATEGORY_METADATA[source.category].group === 'cash') {
+    return false;
+  }
+  if (
+    taxDef.supportsFundTraspasoExemption &&
+    isAssetTraspasableInSpain(source) &&
+    isAssetTraspasableInSpain(destination)
+  ) {
+    return false;
+  }
+  return true;
+}
+
 export interface AutoTaxDetectionResult {
   readonly taxable: boolean;
   readonly reason: string;
@@ -360,10 +383,11 @@ export interface AutoTaxDetectionResult {
  * Autodetecta de forma rigurosa si una operación futura tributa según el país y los activos:
  * - Compras y gastos: no generan hecho imponible de plusvalías.
  * - Ventas a efectivo: tributan si el activo vendido es de inversión (no efectivo).
- * - Transferencias activo -> activo:
- *     - Exentas (0%) únicamente en jurisdicciones con diferimiento por traspaso (España)
- *       cuando tanto origen como todos los destinos son fondos traspasables.
- *     - Tributables en cualquier otro caso (ETFs, acciones, cripto, oro ETC, o fuera de España).
+ * - Transferencias (soporta 1 o varios orígenes -> 1 o varios destinos):
+ *     - Exentas (0%) si todos los orígenes son efectivo, o en España si todos los pares
+ *       son entre fondos traspasables.
+ *     - Parcialmente tributables (mixtas) si mezclan fondos traspasables con ETFs/acciones/cripto/efectivo.
+ *     - Tributables en el resto de casos.
  */
 export function detectOperationTaxability(params: {
   readonly kind: 'transfer' | 'buy' | 'sell' | 'expense';
@@ -372,12 +396,16 @@ export function detectOperationTaxability(params: {
     readonly category: AssetCategoryId;
     readonly taxTreatment?: TaxTreatment;
   };
+  readonly sourceAssets?: ReadonlyArray<{
+    readonly category: AssetCategoryId;
+    readonly taxTreatment?: TaxTreatment;
+  }>;
   readonly targetAssets?: ReadonlyArray<{
     readonly category: AssetCategoryId;
     readonly taxTreatment?: TaxTreatment;
   }>;
 }): AutoTaxDetectionResult {
-  const { kind, taxDef, sourceAsset, targetAssets = [] } = params;
+  const { kind, taxDef, sourceAsset, sourceAssets, targetAssets = [] } = params;
 
   if (kind === 'buy' || kind === 'expense') {
     return { taxable: false, reason: 'Sin hecho imponible de plusvalías' };
@@ -398,11 +426,19 @@ export function detectOperationTaxability(params: {
     };
   }
 
-  // Transferencia (activo A -> activo(s) B)
-  if (
-    !sourceAsset ||
-    CATEGORY_METADATA[sourceAsset.category].group === 'cash'
-  ) {
+  // Transferencia (1 o varios orígenes -> 1 o varios destinos)
+  const sources =
+    sourceAssets && sourceAssets.length > 0
+      ? sourceAssets
+      : sourceAsset
+        ? [sourceAsset]
+        : [];
+
+  const investmentSources = sources.filter(
+    (s) => CATEGORY_METADATA[s.category].group !== 'cash',
+  );
+
+  if (investmentSources.length === 0) {
     return { taxable: false, reason: 'Origen en efectivo (sin plusvalía)' };
   }
 
@@ -416,15 +452,37 @@ export function detectOperationTaxability(params: {
     };
   }
 
-  if (
-    taxDef.supportsFundTraspasoExemption &&
-    isAssetTraspasableInSpain(sourceAsset) &&
-    targetAssets.length > 0 &&
-    targetAssets.every((t) => isAssetTraspasableInSpain(t))
-  ) {
+  if (targetAssets.length === 0) {
+    return {
+      taxable: true,
+      reason: `Transferencia desde inversión tributa según ${taxDef.label}`,
+    };
+  }
+
+  let taxablePairs = 0;
+  let exemptPairs = 0;
+  for (const src of investmentSources) {
+    for (const dst of targetAssets) {
+      if (isTransferLegTaxable(src, dst, taxDef)) {
+        taxablePairs += 1;
+      } else {
+        exemptPairs += 1;
+      }
+    }
+  }
+
+  if (taxablePairs === 0) {
     return {
       taxable: false,
       reason: 'Traspaso entre fondos traspasables exento (0 €) en España',
+    };
+  }
+
+  if (exemptPairs > 0) {
+    return {
+      taxable: true,
+      reason:
+        'Traspaso mixto: solo tributan los tramos con activos no traspasables o a efectivo (fondos traspasables 0 €)',
     };
   }
 

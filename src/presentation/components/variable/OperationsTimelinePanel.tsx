@@ -47,10 +47,13 @@ import {
   type OperationKind,
   type OperationTaxMode,
   type OperationTaxOverride,
+  type ProjectedBalanceSnapshot,
   type ResolvedOperationWindow,
   type SaleOperationMetrics,
   type SellAllocationMode,
   type SellAmountBasis,
+  type TransferOperationMetrics,
+  type TransferValueMode,
 } from '../../../domain/models/simulation';
 import { DEFAULT_TAX_CONFIG } from '../../../domain/models/tax';
 import {
@@ -62,8 +65,11 @@ import {
   buildTimelineLayoutLanes,
   computeCashflowTotals,
   doesOperationPayTaxes,
+  estimateAssetBalancesAtDate,
   getDefaultStartSpecForNewOperation,
   getOperationTotalAmountEur,
+  getTransferSourceLines,
+  resolveTransferValueMode,
   signedMonthsBetweenDateKeys,
   validatePeriodicBuyBudget,
 } from '../../../domain/services/simulationEngine';
@@ -89,6 +95,13 @@ interface OperationsTimelinePanelProps {
   readonly minRequiredHorizonYears: number;
   readonly resolvedOperations: Readonly<Record<string, ResolvedOperationWindow>>;
   readonly saleMetricsByOpId: Readonly<Record<string, SaleOperationMetrics>>;
+  readonly transferMetricsByOpId?: Readonly<
+    Record<string, TransferOperationMetrics>
+  >;
+  readonly preTransferBalancesByOpId?: Readonly<
+    Record<string, Readonly<Record<string, number>>>
+  >;
+  readonly projectedBalancesTimeline?: readonly ProjectedBalanceSnapshot[];
   readonly onOpenTaxSettings?: () => void;
   readonly onNotify?: (
     message: string,
@@ -116,7 +129,10 @@ interface DraftLine {
   readonly customName: string;
   readonly customCategory: AssetCategoryId;
   readonly customReturnText: string;
+  /** Importe en EUR (para buy/sell o transfer en modo 'eur') */
   readonly amountText: string;
+  /** Porcentaje 0-100 (para transfer en modo 'percent') */
+  readonly percentText: string;
 }
 
 interface DraftCashAccount {
@@ -144,10 +160,9 @@ interface OperationEditorState {
   readonly sellAllocationMode: SellAllocationMode;
   readonly amountBasis: SellAmountBasis;
   readonly totalAmountText: string;
+  readonly transferValueMode: TransferValueMode;
+  readonly sourceLines: readonly DraftLine[];
   readonly lines: readonly DraftLine[];
-  readonly sourceSelectionKey: string;
-  readonly sourceCustomName: string;
-  readonly sourceCustomCategory: AssetCategoryId;
   readonly cashAccount: DraftCashAccount;
   readonly expenseAmountText: string;
   readonly notes: string;
@@ -202,22 +217,22 @@ function createId(prefix: string): string {
   return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
 }
 
+function roundTo2(value: number): number {
+  return Math.round((value + Number.EPSILON) * 100) / 100;
+}
+
 function parsePositiveNumber(raw: string): number {
   const cleaned = raw.replace(',', '.').trim();
   if (!cleaned) return 0;
   const parsed = Number(cleaned);
-  return Number.isFinite(parsed) && parsed >= 0
-    ? Math.round((parsed + Number.EPSILON) * 100) / 100
-    : 0;
+  return Number.isFinite(parsed) && parsed >= 0 ? roundTo2(parsed) : 0;
 }
 
 function parseOptionalNumber(raw: string): number | undefined {
   const cleaned = raw.replace(',', '.').trim();
   if (!cleaned) return undefined;
   const parsed = Number(cleaned);
-  return Number.isFinite(parsed)
-    ? Math.round((parsed + Number.EPSILON) * 100) / 100
-    : undefined;
+  return Number.isFinite(parsed) ? roundTo2(parsed) : undefined;
 }
 
 function formatDateShort(dateKey: string): string {
@@ -267,6 +282,9 @@ export function OperationsTimelinePanel({
   minRequiredHorizonYears,
   resolvedOperations,
   saleMetricsByOpId,
+  transferMetricsByOpId = {},
+  preTransferBalancesByOpId = {},
+  projectedBalancesTimeline = [],
   onOpenTaxSettings,
   onNotify,
 }: OperationsTimelinePanelProps) {
@@ -368,7 +386,7 @@ export function OperationsTimelinePanel({
     for (const op of operations) {
       const candidates: OperationAssetLine[] = [
         ...op.lines,
-        ...(op.sourceAsset ? [op.sourceAsset] : []),
+        ...getTransferSourceLines(op),
       ];
       for (const line of candidates) {
         if (
@@ -415,15 +433,44 @@ export function OperationsTimelinePanel({
     return marks;
   }, [effectiveHorizonYears, todayKey]);
 
-  const buildDefaultLine = (defaultAmount = '200'): DraftLine => {
-    const firstInv = investmentHoldings[0] ?? state.holdings[0];
+  const buildDefaultLine = (
+    defaultAmount = '200',
+    defaultPercent = '100',
+    preferredAssetId?: string,
+  ): DraftLine => {
+    const fallbackHolding = investmentHoldings[0] ?? state.holdings[0];
     return {
       id: createId('line'),
-      selectionKey: firstInv ? firstInv.id : CUSTOM_SELECTION_KEY,
+      selectionKey:
+        preferredAssetId ??
+        (fallbackHolding ? fallbackHolding.id : CUSTOM_SELECTION_KEY),
       customName: '',
       customCategory: 'equity_funds',
       customReturnText: '',
       amountText: defaultAmount,
+      percentText: defaultPercent,
+    };
+  };
+
+  const buildDefaultSourceLine = (
+    defaultPercent = '20',
+    defaultAmount = '10000',
+    excludeIds: ReadonlySet<string> = new Set(),
+  ): DraftLine => {
+    const candidate =
+      investmentHoldings.find((h) => !excludeIds.has(h.id)) ??
+      state.holdings.find((h) => !excludeIds.has(h.id)) ??
+      investmentHoldings[0] ??
+      state.holdings[0];
+
+    return {
+      id: createId('src'),
+      selectionKey: candidate ? candidate.id : SALARY_CASH_ID,
+      customName: '',
+      customCategory: candidate?.category ?? 'equity_funds',
+      customReturnText: '',
+      amountText: defaultAmount,
+      percentText: defaultPercent,
     };
   };
 
@@ -455,6 +502,11 @@ export function OperationsTimelinePanel({
     const suggestedRetire =
       Math.round(cashflowTotals.monthlyExpensesEur) || 1500;
 
+    const firstSource = buildDefaultSourceLine('20', '10000');
+    const secondHolding =
+      investmentHoldings.find((h) => h.id !== firstSource.selectionKey) ??
+      state.holdings.find((h) => h.id !== firstSource.selectionKey);
+
     setFormError(null);
     setCatalogPicker(null);
     setEditor({
@@ -475,10 +527,11 @@ export function OperationsTimelinePanel({
       sellAllocationMode: 'proportional',
       amountBasis: 'net',
       totalAmountText: String(suggestedRetire),
-      lines: [buildDefaultLine(String(suggestedBuy))],
-      sourceSelectionKey: state.holdings[0]?.id ?? SALARY_CASH_ID,
-      sourceCustomName: '',
-      sourceCustomCategory: 'equity_funds',
+      transferValueMode: 'percent',
+      sourceLines: [firstSource],
+      lines: [
+        buildDefaultLine(String(suggestedBuy), '100', secondHolding?.id),
+      ],
       cashAccount: {
         selectionKey: cashHoldings[0]?.id ?? SALARY_CASH_ID,
         customName: '',
@@ -491,13 +544,25 @@ export function OperationsTimelinePanel({
 
   const openEditEditor = (op: FutureOperation) => {
     const resolved = resolvedOperations[op.id];
+    const transferMode =
+      op.kind === 'transfer' ? resolveTransferValueMode(op) : 'percent';
+    const transferMetric = transferMetricsByOpId[op.id];
 
-    const mapLineToDraft = (l: OperationAssetLine): DraftLine => {
+    const mapLineToDraft = (
+      l: OperationAssetLine,
+      fallbackPercent = '100',
+    ): DraftLine => {
       const existsInPortfolio =
         l.assetId === SALARY_CASH_ID ||
         state.holdings.some((h) => h.id === l.assetId);
+      const existsInPlanned =
+        !existsInPortfolio &&
+        plannedSimAssets.some((a) => a.assetId === l.assetId);
 
-      if (existsInPortfolio) {
+      const percentStr =
+        l.percent !== undefined ? String(l.percent) : fallbackPercent;
+
+      if (existsInPortfolio || existsInPlanned) {
         return {
           id: l.id,
           selectionKey: l.assetId,
@@ -508,6 +573,7 @@ export function OperationsTimelinePanel({
               ? String(l.customAnnualReturnPct)
               : '',
           amountText: String(l.amountEur),
+          percentText: percentStr,
         };
       }
 
@@ -541,6 +607,7 @@ export function OperationsTimelinePanel({
           customCategory: l.category,
           customReturnText: '',
           amountText: String(l.amountEur),
+          percentText: percentStr,
         };
       }
 
@@ -554,6 +621,7 @@ export function OperationsTimelinePanel({
             ? String(l.customAnnualReturnPct)
             : '',
         amountText: String(l.amountEur),
+        percentText: percentStr,
       };
     };
 
@@ -586,11 +654,47 @@ export function OperationsTimelinePanel({
       };
     };
 
-    const srcExists =
-      op.sourceAsset &&
-      (op.sourceAsset.assetId === SALARY_CASH_ID ||
-        state.holdings.some((h) => h.id === op.sourceAsset?.assetId) ||
-        plannedSimAssets.some((a) => a.assetId === op.sourceAsset?.assetId));
+    const rawSources = getTransferSourceLines(op);
+    const totalDestEur = op.lines.reduce((s, l) => s + l.amountEur, 0);
+
+    const mappedSources: DraftLine[] =
+      rawSources.length > 0
+        ? rawSources.map((srcLine) => {
+            const metricSrc = transferMetric?.sources.find(
+              (s) => s.assetId === srcLine.assetId,
+            );
+            const fallbackAmount =
+              srcLine.amountEur > 0
+                ? srcLine.amountEur
+                : rawSources.length === 1 && totalDestEur > 0
+                  ? totalDestEur
+                  : (metricSrc?.amountEur ?? 0);
+            const fallbackPct =
+              srcLine.percent !== undefined
+                ? String(srcLine.percent)
+                : metricSrc
+                  ? String(roundTo2(metricSrc.percent))
+                  : '20';
+
+            return mapLineToDraft(
+              { ...srcLine, amountEur: fallbackAmount },
+              fallbackPct,
+            );
+          })
+        : [buildDefaultSourceLine('20', '10000')];
+
+    const mappedDestLines: DraftLine[] =
+      op.lines.length > 0
+        ? op.lines.map((l) => {
+            const fallbackPct =
+              l.percent !== undefined
+                ? String(l.percent)
+                : totalDestEur > 0
+                  ? String(roundTo2((l.amountEur / totalDestEur) * 100))
+                  : String(roundTo2(100 / op.lines.length));
+            return mapLineToDraft(l, fallbackPct);
+          })
+        : [buildDefaultLine()];
 
     const inferredTaxOverride: OperationTaxOverride =
       op.taxOverride ??
@@ -645,16 +749,9 @@ export function OperationsTimelinePanel({
       sellAllocationMode: inferredSellMode,
       amountBasis: op.amountBasis ?? 'net',
       totalAmountText: inferredTotalText,
-      lines:
-        op.lines.length > 0 ? op.lines.map(mapLineToDraft) : [buildDefaultLine()],
-      sourceSelectionKey: op.sourceAsset
-        ? srcExists
-          ? op.sourceAsset.assetId
-          : CUSTOM_SELECTION_KEY
-        : state.holdings[0]?.id ?? SALARY_CASH_ID,
-      sourceCustomName:
-        op.sourceAsset && !srcExists ? op.sourceAsset.assetName : '',
-      sourceCustomCategory: op.sourceAsset?.category ?? 'equity_funds',
+      transferValueMode: transferMode,
+      sourceLines: mappedSources,
+      lines: mappedDestLines,
       cashAccount: mapCashToDraft(op.cashAccount),
       expenseAmountText: String(op.expenseAmountEur ?? 500),
       notes: op.notes ?? '',
@@ -692,6 +789,103 @@ export function OperationsTimelinePanel({
     );
     return addMonthsToDateKey(todayKey, Math.round(yrs * 12));
   }, [editor, previewStartDate, todayKey]);
+
+  // Saldos proyectados en la fecha exacta del traspaso (usando foto pre-traspaso al editar)
+  const estimatedBalancesAtTransferDate = useMemo<
+    Readonly<Record<string, number>>
+  >(() => {
+    if (!editor || editor.kind !== 'transfer') return {};
+    if (
+      editor.mode === 'edit' &&
+      editor.operationId &&
+      preTransferBalancesByOpId[editor.operationId] &&
+      resolvedOperations[editor.operationId]?.startDate === previewStartDate
+    ) {
+      return preTransferBalancesByOpId[editor.operationId];
+    }
+    return estimateAssetBalancesAtDate(
+      projectedBalancesTimeline,
+      previewStartDate,
+    );
+  }, [
+    editor,
+    preTransferBalancesByOpId,
+    previewStartDate,
+    projectedBalancesTimeline,
+    resolvedOperations,
+  ]);
+
+  // Estimación en vivo de importes y porcentajes de la transferencia dentro del modal
+  const transferPreview = useMemo(() => {
+    if (!editor || editor.kind !== 'transfer') return null;
+
+    const isPercent = editor.transferValueMode === 'percent';
+
+    const sourceRows = editor.sourceLines.map((line) => {
+      const projectedBalanceEur =
+        estimatedBalancesAtTransferDate[line.selectionKey] ?? 0;
+      const pctInput = Math.min(100, parsePositiveNumber(line.percentText));
+      const eurInput = parsePositiveNumber(line.amountText);
+
+      const estimatedEur = isPercent
+        ? roundTo2(projectedBalanceEur * (pctInput / 100))
+        : eurInput;
+      const estimatedPct = isPercent
+        ? pctInput
+        : projectedBalanceEur > 0
+          ? roundTo2((eurInput / projectedBalanceEur) * 100)
+          : null;
+
+      return {
+        id: line.id,
+        projectedBalanceEur,
+        estimatedEur,
+        estimatedPct,
+        exceedsBalance:
+          !isPercent && projectedBalanceEur > 0 && eurInput > projectedBalanceEur + 0.01,
+      };
+    });
+
+    const totalSourceEur = roundTo2(
+      sourceRows.reduce((sum, r) => sum + r.estimatedEur, 0),
+    );
+
+    const destPercentSum = roundTo2(
+      editor.lines.reduce((sum, l) => sum + parsePositiveNumber(l.percentText), 0),
+    );
+    const destEurSum = roundTo2(
+      editor.lines.reduce((sum, l) => sum + parsePositiveNumber(l.amountText), 0),
+    );
+
+    const destRows = editor.lines.map((line) => {
+      const pctInput = parsePositiveNumber(line.percentText);
+      const eurInput = parsePositiveNumber(line.amountText);
+      const estimatedEur = isPercent
+        ? roundTo2(totalSourceEur * (pctInput / 100))
+        : eurInput;
+      const sharePct = isPercent
+        ? pctInput
+        : destEurSum > 0
+          ? roundTo2((eurInput / destEurSum) * 100)
+          : 0;
+
+      return {
+        id: line.id,
+        estimatedEur,
+        sharePct,
+      };
+    });
+
+    return {
+      sourceById: new Map(sourceRows.map((r) => [r.id, r])),
+      destById: new Map(destRows.map((r) => [r.id, r])),
+      totalSourceEur,
+      destPercentSum,
+      destEurSum,
+      isPercentSumValid: Math.abs(destPercentSum - 100) <= 0.1,
+      eurDiff: roundTo2(totalSourceEur - destEurSum),
+    };
+  }, [editor, estimatedBalancesAtTransferDate]);
 
   const handleSelectGanttBlock = (opId: string) => {
     ignoreScrollUntilRef.current = Date.now() + 700;
@@ -738,10 +932,159 @@ export function OperationsTimelinePanel({
   const handleKindChange = (kind: OperationKind) => {
     setEditor((prev) => {
       if (!prev) return null;
+      if (kind === 'transfer') {
+        const nextSources =
+          prev.sourceLines.length > 0
+            ? prev.sourceLines
+            : [buildDefaultSourceLine('20', '10000')];
+        const nextDests =
+          prev.lines.length > 0
+            ? prev.lines.map((l, idx) => ({
+                ...l,
+                percentText:
+                  prev.lines.length === 1
+                    ? '100'
+                    : l.percentText ||
+                      String(roundTo2(100 / prev.lines.length)),
+                amountText: idx === 0 && !l.amountText ? '10000' : l.amountText,
+              }))
+            : [buildDefaultLine('10000', '100')];
+        return {
+          ...prev,
+          kind,
+          taxOverride: 'auto',
+          adjustForInflation: false,
+          sourceLines: nextSources,
+          lines: nextDests,
+        };
+      }
       return {
         ...prev,
         kind,
         taxOverride: 'auto',
+      };
+    });
+  };
+
+  const handleSwitchTransferMode = (nextMode: TransferValueMode) => {
+    setEditor((prev) => {
+      if (!prev || prev.transferValueMode === nextMode) return prev;
+
+      if (nextMode === 'eur') {
+        // % -> € usando los saldos proyectados en esa fecha
+        const convertedSources = prev.sourceLines.map((line) => {
+          const bal = estimatedBalancesAtTransferDate[line.selectionKey] ?? 0;
+          const pct = Math.min(100, parsePositiveNumber(line.percentText));
+          const eur =
+            bal > 0
+              ? roundTo2(bal * (pct / 100))
+              : parsePositiveNumber(line.amountText);
+          return {
+            ...line,
+            amountText: String(eur > 0 ? eur : 1000),
+          };
+        });
+        const potEur = roundTo2(
+          convertedSources.reduce(
+            (sum, s) => sum + parsePositiveNumber(s.amountText),
+            0,
+          ),
+        );
+        const destPctSum = prev.lines.reduce(
+          (sum, l) => sum + parsePositiveNumber(l.percentText),
+          0,
+        );
+        const convertedDests = prev.lines.map((line) => {
+          const pct = parsePositiveNumber(line.percentText);
+          const share =
+            destPctSum > 0 ? pct / destPctSum : 1 / Math.max(1, prev.lines.length);
+          return {
+            ...line,
+            amountText: String(roundTo2(potEur * share)),
+          };
+        });
+
+        return {
+          ...prev,
+          transferValueMode: 'eur',
+          sourceLines: convertedSources,
+          lines: convertedDests,
+        };
+      }
+
+      // € -> % usando los saldos proyectados en esa fecha
+      const convertedSources = prev.sourceLines.map((line) => {
+        const bal = estimatedBalancesAtTransferDate[line.selectionKey] ?? 0;
+        const eur = parsePositiveNumber(line.amountText);
+        const pct =
+          bal > 0
+            ? Math.min(100, roundTo2((eur / bal) * 100))
+            : Math.min(100, parsePositiveNumber(line.percentText) || 20);
+        return {
+          ...line,
+          percentText: String(pct),
+        };
+      });
+      const totalDestEur = prev.lines.reduce(
+        (sum, l) => sum + parsePositiveNumber(l.amountText),
+        0,
+      );
+      const convertedDests = prev.lines.map((line, idx) => {
+        const eur = parsePositiveNumber(line.amountText);
+        const pct =
+          totalDestEur > 0
+            ? roundTo2((eur / totalDestEur) * 100)
+            : idx === 0
+              ? 100
+              : 0;
+        return {
+          ...line,
+          percentText: String(pct),
+        };
+      });
+
+      return {
+        ...prev,
+        transferValueMode: 'percent',
+        adjustForInflation: false,
+        sourceLines: convertedSources,
+        lines: convertedDests,
+      };
+    });
+  };
+
+  const handleSourceLineUpdate = (lineId: string, patch: Partial<DraftLine>) => {
+    setEditor((prev) => {
+      if (!prev) return null;
+      return {
+        ...prev,
+        sourceLines: prev.sourceLines.map((l) =>
+          l.id === lineId ? { ...l, ...patch } : l,
+        ),
+      };
+    });
+  };
+
+  const handleAddSourceLine = () => {
+    setEditor((prev) => {
+      if (!prev) return null;
+      const used = new Set(prev.sourceLines.map((s) => s.selectionKey));
+      return {
+        ...prev,
+        sourceLines: [
+          ...prev.sourceLines,
+          buildDefaultSourceLine('20', '5000', used),
+        ],
+      };
+    });
+  };
+
+  const handleRemoveSourceLine = (lineId: string) => {
+    setEditor((prev) => {
+      if (!prev || prev.sourceLines.length <= 1) return prev;
+      return {
+        ...prev,
+        sourceLines: prev.sourceLines.filter((l) => l.id !== lineId),
       };
     });
   };
@@ -775,17 +1118,35 @@ export function OperationsTimelinePanel({
     });
   };
 
+  const computeRemainingDestPercent = (lines: readonly DraftLine[]): string => {
+    const used = lines.reduce(
+      (sum, l) => sum + parsePositiveNumber(l.percentText),
+      0,
+    );
+    const rem = roundTo2(Math.max(0, 100 - used));
+    return String(rem > 0 ? rem : 0);
+  };
+
   const handleAddLine = () => {
     setEditor((prev) => {
       if (!prev) return null;
+      const remPct = computeRemainingDestPercent(prev.lines);
+      const usedIds = new Set(prev.lines.map((l) => l.selectionKey));
+      const nextHolding =
+        investmentHoldings.find((h) => !usedIds.has(h.id)) ??
+        state.holdings.find((h) => !usedIds.has(h.id));
       return {
         ...prev,
-        lines: [...prev.lines, buildDefaultLine('100')],
+        lines: [
+          ...prev.lines,
+          buildDefaultLine('100', remPct, nextHolding?.id),
+        ],
       };
     });
   };
 
   const handleAddCatalogLine = () => {
+    const remPct = editor ? computeRemainingDestPercent(editor.lines) : '0';
     const newLine: DraftLine = {
       id: createId('line'),
       selectionKey: CATALOG_SELECTION_KEY,
@@ -793,6 +1154,7 @@ export function OperationsTimelinePanel({
       customCategory: 'equity_funds',
       customReturnText: '',
       amountText: '100',
+      percentText: remPct,
     };
     setEditor((prev) => {
       if (!prev) return null;
@@ -810,16 +1172,18 @@ export function OperationsTimelinePanel({
   };
 
   const handleAddCustomLine = () => {
-    const newLine: DraftLine = {
-      id: createId('line'),
-      selectionKey: CUSTOM_SELECTION_KEY,
-      customName: '',
-      customCategory: 'equity_funds',
-      customReturnText: '',
-      amountText: '100',
-    };
     setEditor((prev) => {
       if (!prev) return null;
+      const remPct = computeRemainingDestPercent(prev.lines);
+      const newLine: DraftLine = {
+        id: createId('line'),
+        selectionKey: CUSTOM_SELECTION_KEY,
+        customName: '',
+        customCategory: 'equity_funds',
+        customReturnText: '',
+        amountText: '100',
+        percentText: remPct,
+      };
       return {
         ...prev,
         lines: [...prev.lines, newLine],
@@ -834,6 +1198,78 @@ export function OperationsTimelinePanel({
         ...prev,
         lines: prev.lines.filter((l) => l.id !== lineId),
       };
+    });
+  };
+
+  const handleNormalizeDestPercentsTo100 = () => {
+    setEditor((prev) => {
+      if (!prev || prev.lines.length === 0) return prev;
+      const sum = prev.lines.reduce(
+        (acc, l) => acc + parsePositiveNumber(l.percentText),
+        0,
+      );
+      if (sum <= 0) {
+        const equal = roundTo2(100 / prev.lines.length);
+        return {
+          ...prev,
+          lines: prev.lines.map((l, idx) => ({
+            ...l,
+            percentText:
+              idx === prev.lines.length - 1
+                ? String(roundTo2(100 - equal * (prev.lines.length - 1)))
+                : String(equal),
+          })),
+        };
+      }
+
+      let allocated = 0;
+      const nextLines = prev.lines.map((l, idx) => {
+        if (idx === prev.lines.length - 1) {
+          return {
+            ...l,
+            percentText: String(roundTo2(Math.max(0, 100 - allocated))),
+          };
+        }
+        const scaled = roundTo2((parsePositiveNumber(l.percentText) / sum) * 100);
+        allocated += scaled;
+        return { ...l, percentText: String(scaled) };
+      });
+      return { ...prev, lines: nextLines };
+    });
+  };
+
+  const handleMatchDestEurToSources = () => {
+    setEditor((prev) => {
+      if (!prev || prev.lines.length === 0) return prev;
+      const totalSrc = roundTo2(
+        prev.sourceLines.reduce(
+          (sum, s) => sum + parsePositiveNumber(s.amountText),
+          0,
+        ),
+      );
+      if (totalSrc <= 0) return prev;
+      const curDestSum = prev.lines.reduce(
+        (sum, l) => sum + parsePositiveNumber(l.amountText),
+        0,
+      );
+
+      let allocated = 0;
+      const nextLines = prev.lines.map((l, idx) => {
+        if (idx === prev.lines.length - 1) {
+          return {
+            ...l,
+            amountText: String(roundTo2(Math.max(0, totalSrc - allocated))),
+          };
+        }
+        const ratio =
+          curDestSum > 0
+            ? parsePositiveNumber(l.amountText) / curDestSum
+            : 1 / prev.lines.length;
+        const val = roundTo2(totalSrc * ratio);
+        allocated += val;
+        return { ...l, amountText: String(val) };
+      });
+      return { ...prev, lines: nextLines };
     });
   };
 
@@ -924,8 +1360,16 @@ export function OperationsTimelinePanel({
     });
   };
 
-  const resolveDraftLineToDomain = (draft: DraftLine): OperationAssetLine => {
-    const amountEur = parsePositiveNumber(draft.amountText);
+  const resolveDraftLineToDomain = (
+    draft: DraftLine,
+    options?: { readonly transferMode?: TransferValueMode },
+  ): OperationAssetLine => {
+    const isTransferPct = options?.transferMode === 'percent';
+    const amountEur = isTransferPct ? 0 : parsePositiveNumber(draft.amountText);
+    const percent = isTransferPct
+      ? Math.min(100, parsePositiveNumber(draft.percentText))
+      : undefined;
+
     if (draft.selectionKey === SALARY_CASH_ID) {
       return {
         id: draft.id,
@@ -934,6 +1378,7 @@ export function OperationsTimelinePanel({
         category: 'non_remunerated_account',
         taxTreatment: 'exento_o_na',
         amountEur,
+        ...(percent !== undefined ? { percent } : {}),
       };
     }
 
@@ -949,6 +1394,7 @@ export function OperationsTimelinePanel({
           ? { catalogProductId: existing.catalogProductId }
           : {}),
         amountEur,
+        ...(percent !== undefined ? { percent } : {}),
         ...(typeof existing.expectedAnnualReturnPct === 'number'
           ? { customAnnualReturnPct: existing.expectedAnnualReturnPct }
           : {}),
@@ -964,6 +1410,7 @@ export function OperationsTimelinePanel({
         ...existingPlanned,
         id: draft.id,
         amountEur,
+        ...(percent !== undefined ? { percent } : { percent: undefined }),
       };
     }
 
@@ -980,6 +1427,7 @@ export function OperationsTimelinePanel({
         catalogProductId: c.catalogProductId,
         taxTreatment: c.taxTreatment,
         amountEur,
+        ...(percent !== undefined ? { percent } : {}),
         ...(c.ter !== undefined ? { ter: c.ter } : {}),
       };
     }
@@ -994,6 +1442,7 @@ export function OperationsTimelinePanel({
       category: draft.customCategory,
       taxTreatment: catMeta.defaultTaxTreatment,
       amountEur,
+      ...(percent !== undefined ? { percent } : {}),
       ...(customReturn !== undefined
         ? { customAnnualReturnPct: customReturn }
         : {}),
@@ -1041,41 +1490,43 @@ export function OperationsTimelinePanel({
     };
   };
 
-  // Autodetección fiscal en vivo dentro del modal de edición
+  // Autodetección fiscal en vivo dentro del modal (soporta multi-origen)
   const editorAutoTax = useMemo(() => {
     if (!editor || (editor.kind !== 'sell' && editor.kind !== 'transfer')) {
       return null;
     }
 
-    const srcHolding = state.holdings.find(
-      (h) => h.id === editor.sourceSelectionKey,
-    );
-    const srcPlanned = plannedSimAssets.find(
-      (a) => a.assetId === editor.sourceSelectionKey,
-    );
-    const sourceAsset =
+    const resolveDraftTaxMeta = (l: DraftLine) => {
+      if (l.selectionKey === SALARY_CASH_ID) {
+        return {
+          category: 'non_remunerated_account' as const,
+          taxTreatment: 'exento_o_na' as const,
+        };
+      }
+      const h = state.holdings.find((x) => x.id === l.selectionKey);
+      if (h) return { category: h.category, taxTreatment: h.taxTreatment };
+      const planned = plannedSimAssets.find((a) => a.assetId === l.selectionKey);
+      if (planned) {
+        return {
+          category: planned.category,
+          taxTreatment: planned.taxTreatment,
+        };
+      }
+      if (l.selectionKey === CATALOG_SELECTION_KEY && l.catalogSelection) {
+        return {
+          category: l.catalogSelection.category,
+          taxTreatment: l.catalogSelection.taxTreatment,
+        };
+      }
+      return {
+        category: l.customCategory,
+        taxTreatment: CATEGORY_METADATA[l.customCategory].defaultTaxTreatment,
+      };
+    };
+
+    const sourceAssets =
       editor.kind === 'transfer'
-        ? editor.sourceSelectionKey === SALARY_CASH_ID
-          ? {
-              category: 'non_remunerated_account' as const,
-              taxTreatment: 'exento_o_na' as const,
-            }
-          : srcHolding
-            ? {
-                category: srcHolding.category,
-                taxTreatment: srcHolding.taxTreatment,
-              }
-            : srcPlanned
-              ? {
-                  category: srcPlanned.category,
-                  taxTreatment: srcPlanned.taxTreatment,
-                }
-              : {
-                  category: editor.sourceCustomCategory,
-                  taxTreatment:
-                    CATEGORY_METADATA[editor.sourceCustomCategory]
-                      .defaultTaxTreatment,
-                }
+        ? editor.sourceLines.map(resolveDraftTaxMeta)
         : undefined;
 
     const targetAssets =
@@ -1084,38 +1535,12 @@ export function OperationsTimelinePanel({
             category: h.category,
             taxTreatment: h.taxTreatment,
           }))
-        : editor.lines.map((l) => {
-            const h = state.holdings.find((x) => x.id === l.selectionKey);
-            if (h) return { category: h.category, taxTreatment: h.taxTreatment };
-            const planned = plannedSimAssets.find(
-              (a) => a.assetId === l.selectionKey,
-            );
-            if (planned) {
-              return {
-                category: planned.category,
-                taxTreatment: planned.taxTreatment,
-              };
-            }
-            if (
-              l.selectionKey === CATALOG_SELECTION_KEY &&
-              l.catalogSelection
-            ) {
-              return {
-                category: l.catalogSelection.category,
-                taxTreatment: l.catalogSelection.taxTreatment,
-              };
-            }
-            return {
-              category: l.customCategory,
-              taxTreatment:
-                CATEGORY_METADATA[l.customCategory].defaultTaxTreatment,
-            };
-          });
+        : editor.lines.map(resolveDraftTaxMeta);
 
     return detectOperationTaxability({
       kind: editor.kind,
       taxDef: activeTaxDef,
-      sourceAsset,
+      sourceAssets,
       targetAssets,
     });
   }, [
@@ -1168,6 +1593,8 @@ export function OperationsTimelinePanel({
 
     const isProportionalSell =
       editor.kind === 'sell' && editor.sellAllocationMode === 'proportional';
+    const isTransfer = editor.kind === 'transfer';
+    const transferMode = editor.transferValueMode;
 
     if (editor.kind !== 'expense' && !isProportionalSell) {
       const hasIncompleteCatalogLine = editor.lines.some(
@@ -1182,12 +1609,81 @@ export function OperationsTimelinePanel({
       }
     }
 
-    const domainLines =
-      editor.kind === 'expense' || isProportionalSell
-        ? []
-        : editor.lines
-            .map(resolveDraftLineToDomain)
-            .filter((l) => l.amountEur > 0);
+    let domainSourceAssets: OperationAssetLine[] | undefined;
+    let domainLines: OperationAssetLine[] = [];
+
+    if (isTransfer) {
+      domainSourceAssets = editor.sourceLines
+        .map((s) => resolveDraftLineToDomain(s, { transferMode }))
+        .filter((s) =>
+          transferMode === 'percent' ? (s.percent ?? 0) > 0 : s.amountEur > 0,
+        );
+
+      domainLines = editor.lines
+        .map((l) => resolveDraftLineToDomain(l, { transferMode }))
+        .filter((l) =>
+          transferMode === 'percent' ? (l.percent ?? 0) > 0 : l.amountEur > 0,
+        );
+
+      if (domainSourceAssets.length === 0) {
+        setFormError(
+          transferMode === 'percent'
+            ? 'Añade al menos un origen con un porcentaje mayor que 0%.'
+            : 'Añade al menos un origen con un importe mayor que 0 €.',
+        );
+        return;
+      }
+
+      if (domainLines.length === 0) {
+        setFormError(
+          transferMode === 'percent'
+            ? 'Añade al menos un destino con un porcentaje mayor que 0%.'
+            : 'Añade al menos un destino con un importe mayor que 0 €.',
+        );
+        return;
+      }
+
+      if (transferMode === 'percent') {
+        const pctByAsset = new Map<string, number>();
+        for (const src of domainSourceAssets) {
+          const nextPct = (pctByAsset.get(src.assetId) ?? 0) + (src.percent ?? 0);
+          if (nextPct > 100.01) {
+            setFormError(
+              `No puedes retirar más del 100% de "${src.assetName}" (actual: ${roundTo2(nextPct)}%).`,
+            );
+            return;
+          }
+          pctByAsset.set(src.assetId, nextPct);
+        }
+
+        const destSum = roundTo2(
+          domainLines.reduce((sum, l) => sum + (l.percent ?? 0), 0),
+        );
+        if (Math.abs(destSum - 100) > 0.1) {
+          setFormError(
+            `Los porcentajes de destino deben sumar 100% (actualmente suman ${destSum.toLocaleString('es-ES')}%).`,
+          );
+          return;
+        }
+      } else {
+        const srcSumEur = roundTo2(
+          domainSourceAssets.reduce((sum, s) => sum + s.amountEur, 0),
+        );
+        const destSumEur = roundTo2(
+          domainLines.reduce((sum, l) => sum + l.amountEur, 0),
+        );
+        if (Math.abs(srcSumEur - destSumEur) > 0.05) {
+          setFormError(
+            `Los euros de origen (${formatEur(srcSumEur, false)}) y destino (${formatEur(destSumEur, false)}) deben coincidir.`,
+          );
+          return;
+        }
+      }
+    } else if (editor.kind !== 'expense' && !isProportionalSell) {
+      domainLines = editor.lines
+        .map((l) => resolveDraftLineToDomain(l))
+        .filter((l) => l.amountEur > 0);
+    }
 
     const proportionalTotalAmt = isProportionalSell
       ? parsePositiveNumber(editor.totalAmountText)
@@ -1214,23 +1710,11 @@ export function OperationsTimelinePanel({
     if (
       editor.kind !== 'expense' &&
       !isProportionalSell &&
+      !isTransfer &&
       domainLines.length === 0
     ) {
       setFormError('Añade al menos un activo con un importe mayor que 0 €.');
       return;
-    }
-
-    let sourceAsset: OperationAssetLine | undefined;
-    if (editor.kind === 'transfer') {
-      const totalMoved = domainLines.reduce((s, l) => s + l.amountEur, 0);
-      sourceAsset = resolveDraftLineToDomain({
-        id: 'src',
-        selectionKey: editor.sourceSelectionKey,
-        customName: editor.sourceCustomName,
-        customCategory: editor.sourceCustomCategory,
-        customReturnText: '',
-        amountText: String(totalMoved),
-      });
     }
 
     const needsCashAccount =
@@ -1238,7 +1722,7 @@ export function OperationsTimelinePanel({
       editor.kind === 'expense' ||
       (editor.kind === 'buy' && editor.frequency === 'once');
 
-    const supportsTax = editor.kind === 'sell' || editor.kind === 'transfer';
+    const supportsTax = editor.kind === 'sell' || isTransfer;
     const parsedCustomTax = Math.min(
       100,
       parsePositiveNumber(editor.customTaxRateText),
@@ -1252,7 +1736,10 @@ export function OperationsTimelinePanel({
       kind: editor.kind,
       start: startSpec,
       ...(endSpec ? { end: endSpec } : {}),
-      adjustForInflation: editor.adjustForInflation,
+      adjustForInflation:
+        isTransfer && transferMode === 'percent'
+          ? false
+          : editor.adjustForInflation,
       ...(supportsTax
         ? {
             taxOverride: editor.taxOverride,
@@ -1275,8 +1762,16 @@ export function OperationsTimelinePanel({
               : {}),
           }
         : {}),
+      ...(isTransfer ? { transferValueMode: transferMode } : {}),
       lines: domainLines,
-      ...(sourceAsset ? { sourceAsset } : {}),
+      ...(isTransfer && domainSourceAssets && domainSourceAssets.length > 0
+        ? {
+            sourceAssets: domainSourceAssets,
+            ...(domainSourceAssets.length === 1
+              ? { sourceAsset: domainSourceAssets[0] }
+              : {}),
+          }
+        : {}),
       ...(needsCashAccount
         ? { cashAccount: resolveDraftCashAccount(editor.cashAccount) }
         : {}),
@@ -1332,15 +1827,16 @@ export function OperationsTimelinePanel({
     if (editor.kind === 'sell' && editor.sellAllocationMode === 'proportional') {
       return parsePositiveNumber(editor.totalAmountText);
     }
-    return (
-      Math.round(
-        editor.lines.reduce(
-          (sum, l) => sum + parsePositiveNumber(l.amountText),
-          0,
-        ) * 100,
-      ) / 100
+    if (editor.kind === 'transfer') {
+      return transferPreview?.totalSourceEur ?? 0;
+    }
+    return roundTo2(
+      editor.lines.reduce(
+        (sum, l) => sum + parsePositiveNumber(l.amountText),
+        0,
+      ),
     );
-  }, [editor]);
+  }, [editor, transferPreview]);
 
   const isEditorPeriodicBuy =
     editor !== null && editor.kind === 'buy' && editor.frequency !== 'once';
@@ -1467,7 +1963,9 @@ export function OperationsTimelinePanel({
                         ? 'Ej: Compra coche, Hipoteca, Reforma...'
                         : editor.kind === 'sell'
                           ? 'Ej: Vivir de rentas, Retirada parcial...'
-                          : 'Ej: Aporte mensual, Rebalanceo...'
+                          : editor.kind === 'transfer'
+                            ? 'Ej: Escudo RF (20% ACWI → Bonos)...'
+                            : 'Ej: Aporte mensual, Rebalanceo...'
                     }
                     value={editor.name}
                     onChange={(e) =>
@@ -1693,46 +2191,205 @@ export function OperationsTimelinePanel({
                   )}
                 </div>
 
-                {/* 5. Origen (Transferencia única) */}
-                {editor.kind === 'transfer' && (
-                  <div className="space-y-1.5 rounded-xl border border-cyan-500/30 bg-cyan-500/5 p-2.5">
-                    <span className="text-[10px] font-semibold text-cyan-700 uppercase dark:text-cyan-300">
-                      Activo o cuenta de origen
-                    </span>
-                    <select
-                      value={editor.sourceSelectionKey}
-                      onChange={(e) =>
-                        setEditor((prev) =>
-                          prev
-                            ? { ...prev, sourceSelectionKey: e.target.value }
-                            : null,
-                        )
-                      }
-                      className="w-full rounded-md border border-slate-300 bg-white px-2 py-1.5 text-xs text-slate-900 focus:border-indigo-500 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-white"
-                    >
-                      <option value={SALARY_CASH_ID}>{SALARY_CASH_NAME}</option>
-                      {state.holdings.length > 0 && (
-                        <optgroup label="En tu cartera">
-                          {state.holdings.map((h) => (
-                            <option key={h.id} value={h.id}>
-                              {h.name} (
-                              {CATEGORY_METADATA[h.category].shortLabel})
-                            </option>
-                          ))}
-                        </optgroup>
-                      )}
-                      {plannedSimAssets.length > 0 && (
-                        <optgroup label="Planificados en otras operaciones">
-                          {plannedSimAssets.map((a) => (
-                            <option key={a.assetId} value={a.assetId}>
-                              {a.assetName} (
-                              {CATEGORY_METADATA[a.category].shortLabel})
-                            </option>
-                          ))}
-                        </optgroup>
-                      )}
-                    </select>
-                  </div>
+                {/* 5. TRANSFERENCIA: Switch % / € + Multi-origen con estimaciones */}
+                {editor.kind === 'transfer' && transferPreview && (
+                  <>
+                    {/* Switch % Porcentaje vs € Euros */}
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200/80 bg-slate-50/70 px-3 py-2 dark:border-slate-800 dark:bg-slate-950/60">
+                      <span className="text-[10px] font-semibold tracking-wider text-slate-500 uppercase dark:text-slate-400">
+                        Modo de importe
+                      </span>
+                      <div className="inline-flex rounded-lg border border-slate-200 bg-white p-0.5 dark:border-slate-700 dark:bg-slate-900">
+                        <button
+                          type="button"
+                          onClick={() => handleSwitchTransferMode('percent')}
+                          className={`rounded-md px-2.5 py-1 text-[11px] font-semibold transition-all ${
+                            editor.transferValueMode === 'percent'
+                              ? 'bg-cyan-600 text-white shadow-xs'
+                              : 'text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white'
+                          }`}
+                        >
+                          % Porcentaje
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleSwitchTransferMode('eur')}
+                          className={`rounded-md px-2.5 py-1 text-[11px] font-semibold transition-all ${
+                            editor.transferValueMode === 'eur'
+                              ? 'bg-cyan-600 text-white shadow-xs'
+                              : 'text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white'
+                          }`}
+                        >
+                          € Euros
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Bloque multi-origen */}
+                    <div className="space-y-2 rounded-xl border border-cyan-500/35 bg-cyan-500/6 p-2.5">
+                      <div className="flex flex-wrap items-center justify-between gap-1.5">
+                        <span className="text-[10px] font-semibold text-cyan-700 uppercase dark:text-cyan-300">
+                          Orígenes (multi-activo)
+                        </span>
+                        <span className="tabular-nums-pro text-[11px] font-bold text-cyan-700 dark:text-cyan-200">
+                          {editor.transferValueMode === 'percent'
+                            ? `Bote aprox.: ≈ ${formatEur(transferPreview.totalSourceEur, privacyMode)}`
+                            : `Total origen: ${formatEur(transferPreview.totalSourceEur, privacyMode)}`}
+                        </span>
+                      </div>
+
+                      <div className="space-y-1.5">
+                        {editor.sourceLines.map((srcLine) => {
+                          const info = transferPreview.sourceById.get(srcLine.id);
+                          const isPctMode = editor.transferValueMode === 'percent';
+
+                          return (
+                            <div
+                              key={srcLine.id}
+                              className="space-y-1 rounded-lg border border-cyan-500/20 bg-white/85 p-2 dark:bg-slate-900/80"
+                            >
+                              <div className="flex items-center gap-1.5">
+                                <select
+                                  value={srcLine.selectionKey}
+                                  aria-label="Seleccionar activo de origen"
+                                  onChange={(e) =>
+                                    handleSourceLineUpdate(srcLine.id, {
+                                      selectionKey: e.target.value,
+                                    })
+                                  }
+                                  className="min-w-0 flex-1 rounded-md border border-slate-300 bg-white px-2 py-1 text-xs text-slate-900 focus:border-cyan-500 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                                >
+                                  <option value={SALARY_CASH_ID}>
+                                    {SALARY_CASH_NAME}
+                                  </option>
+                                  {state.holdings.length > 0 && (
+                                    <optgroup label="En tu cartera">
+                                      {state.holdings.map((h) => (
+                                        <option key={h.id} value={h.id}>
+                                          {h.name} (
+                                          {CATEGORY_METADATA[h.category].shortLabel}
+                                          )
+                                        </option>
+                                      ))}
+                                    </optgroup>
+                                  )}
+                                  {plannedSimAssets.length > 0 && (
+                                    <optgroup label="Planificados en otras operaciones">
+                                      {plannedSimAssets.map((a) => (
+                                        <option key={a.assetId} value={a.assetId}>
+                                          {a.assetName} (
+                                          {CATEGORY_METADATA[a.category].shortLabel}
+                                          )
+                                        </option>
+                                      ))}
+                                    </optgroup>
+                                  )}
+                                </select>
+
+                                <div className="relative w-24 shrink-0">
+                                  <input
+                                    type="text"
+                                    inputMode="decimal"
+                                    value={
+                                      isPctMode
+                                        ? srcLine.percentText
+                                        : srcLine.amountText
+                                    }
+                                    aria-label={
+                                      isPctMode
+                                        ? 'Porcentaje a retirar del origen'
+                                        : 'Importe en euros a retirar del origen'
+                                    }
+                                    onChange={(e) =>
+                                      handleSourceLineUpdate(
+                                        srcLine.id,
+                                        isPctMode
+                                          ? { percentText: e.target.value }
+                                          : { amountText: e.target.value },
+                                      )
+                                    }
+                                    className="tabular-nums-pro w-full rounded-md border border-slate-300 bg-white py-1 pr-5 pl-2 text-right text-xs font-semibold text-slate-900 focus:border-cyan-500 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                                  />
+                                  <span className="pointer-events-none absolute top-1/2 right-1.5 -translate-y-1/2 text-[10px] text-slate-400">
+                                    {isPctMode ? '%' : '€'}
+                                  </span>
+                                </div>
+
+                                {editor.sourceLines.length > 1 && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      handleRemoveSourceLine(srcLine.id)
+                                    }
+                                    aria-label="Eliminar activo de origen"
+                                    className="rounded-md p-1 text-slate-400 hover:bg-rose-500/15 hover:text-rose-500"
+                                  >
+                                    <Trash2 className="h-3.5 w-3.5" />
+                                  </button>
+                                )}
+                              </div>
+
+                              {info && (
+                                <p
+                                  className={`tabular-nums-pro text-[10px] ${
+                                    info.exceedsBalance
+                                      ? 'font-semibold text-amber-600 dark:text-amber-400'
+                                      : 'text-slate-500 dark:text-slate-400'
+                                  }`}
+                                >
+                                  {isPctMode ? (
+                                    <>
+                                      ≈{' '}
+                                      <strong className="text-slate-700 dark:text-slate-200">
+                                        {formatEur(info.estimatedEur, privacyMode)}
+                                      </strong>{' '}
+                                      (de ~
+                                      {formatCompactEur(
+                                        info.projectedBalanceEur,
+                                        privacyMode,
+                                      )}{' '}
+                                      proyectados en{' '}
+                                      {previewStartDate.slice(0, 4)})
+                                    </>
+                                  ) : info.estimatedPct !== null ? (
+                                    <>
+                                      ≈{' '}
+                                      <strong>
+                                        {formatPercent(info.estimatedPct, 1)}
+                                      </strong>{' '}
+                                      del saldo proyectado (~
+                                      {formatCompactEur(
+                                        info.projectedBalanceEur,
+                                        privacyMode,
+                                      )}
+                                      )
+                                      {info.exceedsBalance
+                                        ? ' · supera el saldo estimado (se limitará al disponible)'
+                                        : ''}
+                                    </>
+                                  ) : (
+                                    <>
+                                      Saldo proyectado en{' '}
+                                      {previewStartDate.slice(0, 4)}: 0,00 €
+                                    </>
+                                  )}
+                                </p>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={handleAddSourceLine}
+                        className="inline-flex items-center gap-1 rounded-lg border border-cyan-500/40 bg-cyan-500/10 px-2 py-1 text-[11px] font-semibold text-cyan-700 transition-colors hover:bg-cyan-500/20 dark:text-cyan-300"
+                      >
+                        <Plus className="h-3 w-3" />
+                        <span>Añadir origen</span>
+                      </button>
+                    </div>
+                  </>
                 )}
 
                 {/* 6. Cuenta de efectivo asociada */}
@@ -1917,7 +2574,7 @@ export function OperationsTimelinePanel({
                   </div>
                 )}
 
-                {/* 8. Importe / Activos (Cartera + Catálogo completo + Personalizado) */}
+                {/* 8. Importe / Activos (Destinos de transfer en %/€, Compras o Ventas por activo) */}
                 {editor.kind === 'expense' ? (
                   <div className="space-y-1">
                     <label
@@ -1982,7 +2639,7 @@ export function OperationsTimelinePanel({
                               : null,
                           )
                         }
-                        className="tabular-nums-pro w-full rounded-lg border border-slate-300 bg-white py-1.5 pr-7 pl-2.5 text-xs font-bold text-slate-900 focus:border-indigo-500 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-white"
+                        className="tabular-nums-pro w-full rounded-lg border border-slate-300 bg-white py-1.5 pr-7 pl-2.5 text-xs font-bold text-slate-900 focus:border-indigo-500 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-white"
                       />
                       <span className="pointer-events-none absolute top-1/2 right-2.5 -translate-y-1/2 text-xs text-slate-400">
                         €
@@ -1998,251 +2655,353 @@ export function OperationsTimelinePanel({
                   </div>
                 ) : (
                   <div className="space-y-1.5">
-                    <div className="flex items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
                       <span className="text-[10px] font-semibold text-slate-500 uppercase dark:text-slate-400">
                         {editor.kind === 'sell'
                           ? `Activos a vender (${editor.amountBasis === 'net' ? 'netos' : 'brutos'})`
                           : editor.kind === 'transfer'
-                            ? 'Destinos de la transferencia'
+                            ? editor.transferValueMode === 'percent'
+                              ? 'Destinos de la transferencia (reparto 100%)'
+                              : 'Destinos de la transferencia (€)'
                             : 'Activos a comprar (multi-activo)'}
                       </span>
-                      <span className="tabular-nums-pro text-xs font-bold text-indigo-600 dark:text-indigo-300">
-                        Total: {formatEur(editorTotalEur, privacyMode)}
-                        {editor.frequency === 'monthly'
-                          ? '/mes'
-                          : editor.frequency === 'annual'
-                            ? '/año'
-                            : ''}
-                      </span>
-                    </div>
 
-                    <div className="space-y-1.5">
-                      {editor.lines.map((line) => (
-                        <div
-                          key={line.id}
-                          className="space-y-1.5 rounded-xl border border-slate-200/90 bg-slate-50/70 p-2 dark:border-slate-800 dark:bg-slate-950/60"
-                        >
+                      {editor.kind === 'transfer' && transferPreview ? (
+                        editor.transferValueMode === 'percent' ? (
                           <div className="flex items-center gap-1.5">
-                            <select
-                              value={line.selectionKey}
-                              aria-label="Seleccionar activo"
-                              onChange={(e) =>
-                                handleLineSelectionChange(line, e.target.value)
-                              }
-                              className="min-w-0 flex-1 rounded-md border border-slate-300 bg-white px-2 py-1 text-xs text-slate-900 focus:border-indigo-500 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-white"
+                            <span
+                              className={`tabular-nums-pro text-xs font-bold ${
+                                transferPreview.isPercentSumValid
+                                  ? 'text-emerald-600 dark:text-emerald-400'
+                                  : 'text-rose-600 dark:text-rose-400'
+                              }`}
                             >
-                              {state.holdings.length > 0 && (
-                                <optgroup label="En tu cartera">
-                                  {state.holdings.map((h) => (
-                                    <option key={h.id} value={h.id}>
-                                      {h.name} (
-                                      {CATEGORY_METADATA[h.category].shortLabel}
-                                      )
-                                    </option>
-                                  ))}
-                                </optgroup>
-                              )}
-                              {plannedSimAssets.length > 0 && (
-                                <optgroup label="Planificados en otras operaciones">
-                                  {plannedSimAssets.map((a) => (
-                                    <option key={a.assetId} value={a.assetId}>
-                                      {a.assetName} (
-                                      {CATEGORY_METADATA[a.category].shortLabel}
-                                      )
-                                    </option>
-                                  ))}
-                                </optgroup>
-                              )}
-                              {editor.kind === 'transfer' && (
-                                <option value={SALARY_CASH_ID}>
-                                  {SALARY_CASH_NAME}
-                                </option>
-                              )}
-                              <optgroup label="Añadir nuevo activo">
-                                <option value={CATALOG_SELECTION_KEY}>
-                                  {line.catalogSelection
-                                    ? `📚 ${line.catalogSelection.assetName}`
-                                    : '🔍 Elegir del catálogo (Fondos, ETFs, Oro, Acciones...)'}
-                                </option>
-                                <option value={CUSTOM_SELECTION_KEY}>
-                                  ✨ Activo personalizado (manual)
-                                </option>
-                              </optgroup>
-                            </select>
-
-                            <div className="relative w-24 shrink-0">
-                              <input
-                                type="text"
-                                inputMode="decimal"
-                                value={line.amountText}
-                                aria-label="Importe en euros"
-                                onChange={(e) =>
-                                  handleLineUpdate(line.id, {
-                                    amountText: e.target.value,
-                                  })
-                                }
-                                className="tabular-nums-pro w-full rounded-md border border-slate-300 bg-white py-1 pr-5 pl-2 text-right text-xs font-semibold text-slate-900 focus:border-indigo-500 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-white"
-                              />
-                              <span className="pointer-events-none absolute top-1/2 right-1.5 -translate-y-1/2 text-[10px] text-slate-400">
-                                €
-                              </span>
-                            </div>
-
-                            {editor.lines.length > 1 && (
+                              Suma: {formatPercent(transferPreview.destPercentSum, 1)}
+                            </span>
+                            {!transferPreview.isPercentSumValid && (
                               <button
                                 type="button"
-                                onClick={() => handleRemoveLine(line.id)}
-                                aria-label="Eliminar activo de esta operación"
-                                className="rounded-md p-1 text-slate-400 hover:bg-rose-500/15 hover:text-rose-500"
+                                onClick={handleNormalizeDestPercentsTo100}
+                                className="rounded-md bg-indigo-600 px-1.5 py-0.5 text-[10px] font-semibold text-white hover:bg-indigo-500"
                               >
-                                <Trash2 className="h-3.5 w-3.5" />
+                                Cuadrar al 100%
                               </button>
                             )}
                           </div>
+                        ) : (
+                          <div className="flex items-center gap-1.5">
+                            <span
+                              className={`tabular-nums-pro text-xs font-bold ${
+                                Math.abs(transferPreview.eurDiff) <= 0.05
+                                  ? 'text-emerald-600 dark:text-emerald-400'
+                                  : 'text-rose-600 dark:text-rose-400'
+                              }`}
+                            >
+                              Destino: {formatEur(transferPreview.destEurSum, privacyMode)}
+                            </span>
+                            {Math.abs(transferPreview.eurDiff) > 0.05 &&
+                              transferPreview.totalSourceEur > 0 && (
+                                <button
+                                  type="button"
+                                  onClick={handleMatchDestEurToSources}
+                                  className="rounded-md bg-indigo-600 px-1.5 py-0.5 text-[10px] font-semibold text-white hover:bg-indigo-500"
+                                >
+                                  Igualar destinos
+                                </button>
+                              )}
+                          </div>
+                        )
+                      ) : (
+                        <span className="tabular-nums-pro text-xs font-bold text-indigo-600 dark:text-indigo-300">
+                          Total: {formatEur(editorTotalEur, privacyMode)}
+                          {editor.frequency === 'monthly'
+                            ? '/mes'
+                            : editor.frequency === 'annual'
+                              ? '/año'
+                              : ''}
+                        </span>
+                      )}
+                    </div>
 
-                          {/* Tarjeta del activo elegido desde el catálogo oficial */}
-                          {line.selectionKey === CATALOG_SELECTION_KEY && (
-                            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-indigo-500/30 bg-indigo-500/8 px-2.5 py-1.5">
-                              {line.catalogSelection ? (
-                                <>
-                                  <div className="min-w-0 space-y-0.5">
-                                    <div className="flex flex-wrap items-center gap-1.5">
-                                      <span
-                                        className="h-2 w-2 shrink-0 rounded-full"
-                                        style={{
-                                          backgroundColor:
+                    <div className="space-y-1.5">
+                      {editor.lines.map((line) => {
+                        const isTransferPct =
+                          editor.kind === 'transfer' &&
+                          editor.transferValueMode === 'percent';
+                        const destInfo =
+                          editor.kind === 'transfer'
+                            ? transferPreview?.destById.get(line.id)
+                            : undefined;
+
+                        return (
+                          <div
+                            key={line.id}
+                            className="space-y-1.5 rounded-xl border border-slate-200/90 bg-slate-50/70 p-2 dark:border-slate-800 dark:bg-slate-950/60"
+                          >
+                            <div className="flex items-center gap-1.5">
+                              <select
+                                value={line.selectionKey}
+                                aria-label="Seleccionar activo"
+                                onChange={(e) =>
+                                  handleLineSelectionChange(line, e.target.value)
+                                }
+                                className="min-w-0 flex-1 rounded-md border border-slate-300 bg-white px-2 py-1 text-xs text-slate-900 focus:border-indigo-500 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-white"
+                              >
+                                {state.holdings.length > 0 && (
+                                  <optgroup label="En tu cartera">
+                                    {state.holdings.map((h) => (
+                                      <option key={h.id} value={h.id}>
+                                        {h.name} (
+                                        {
+                                          CATEGORY_METADATA[h.category]
+                                            .shortLabel
+                                        }
+                                        )
+                                      </option>
+                                    ))}
+                                  </optgroup>
+                                )}
+                                {plannedSimAssets.length > 0 && (
+                                  <optgroup label="Planificados en otras operaciones">
+                                    {plannedSimAssets.map((a) => (
+                                      <option key={a.assetId} value={a.assetId}>
+                                        {a.assetName} (
+                                        {
+                                          CATEGORY_METADATA[a.category]
+                                            .shortLabel
+                                        }
+                                        )
+                                      </option>
+                                    ))}
+                                  </optgroup>
+                                )}
+                                {editor.kind === 'transfer' && (
+                                  <option value={SALARY_CASH_ID}>
+                                    {SALARY_CASH_NAME}
+                                  </option>
+                                )}
+                                <optgroup label="Añadir nuevo activo">
+                                  <option value={CATALOG_SELECTION_KEY}>
+                                    {line.catalogSelection
+                                      ? `📚 ${line.catalogSelection.assetName}`
+                                      : '🔍 Elegir del catálogo (Fondos, ETFs, Oro, Acciones...)'}
+                                  </option>
+                                  <option value={CUSTOM_SELECTION_KEY}>
+                                    ✨ Activo personalizado (manual)
+                                  </option>
+                                </optgroup>
+                              </select>
+
+                              <div className="relative w-24 shrink-0">
+                                <input
+                                  type="text"
+                                  inputMode="decimal"
+                                  value={
+                                    isTransferPct
+                                      ? line.percentText
+                                      : line.amountText
+                                  }
+                                  aria-label={
+                                    isTransferPct
+                                      ? 'Porcentaje del bote para este destino'
+                                      : 'Importe en euros'
+                                  }
+                                  onChange={(e) =>
+                                    handleLineUpdate(
+                                      line.id,
+                                      isTransferPct
+                                        ? { percentText: e.target.value }
+                                        : { amountText: e.target.value },
+                                    )
+                                  }
+                                  className="tabular-nums-pro w-full rounded-md border border-slate-300 bg-white py-1 pr-5 pl-2 text-right text-xs font-semibold text-slate-900 focus:border-indigo-500 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-white"
+                                />
+                                <span className="pointer-events-none absolute top-1/2 right-1.5 -translate-y-1/2 text-[10px] text-slate-400">
+                                  {isTransferPct ? '%' : '€'}
+                                </span>
+                              </div>
+
+                              {editor.lines.length > 1 && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleRemoveLine(line.id)}
+                                  aria-label="Eliminar activo de esta operación"
+                                  className="rounded-md p-1 text-slate-400 hover:bg-rose-500/15 hover:text-rose-500"
+                                >
+                                  <Trash2 className="h-3.5 w-3.5" />
+                                </button>
+                              )}
+                            </div>
+
+                            {/* Estimación aproximada en destino de transferencia */}
+                            {destInfo && (
+                              <p className="tabular-nums-pro text-[10px] text-slate-500 dark:text-slate-400">
+                                {isTransferPct ? (
+                                  <>
+                                    Recibiría aprox.{' '}
+                                    <strong className="text-slate-700 dark:text-slate-200">
+                                      ≈ {formatEur(destInfo.estimatedEur, privacyMode)}
+                                    </strong>{' '}
+                                    brutos
+                                  </>
+                                ) : (
+                                  <>
+                                    Representa el{' '}
+                                    <strong>
+                                      {formatPercent(destInfo.sharePct, 1)}
+                                    </strong>{' '}
+                                    del traspaso
+                                  </>
+                                )}
+                              </p>
+                            )}
+
+                            {/* Tarjeta del activo elegido desde el catálogo oficial */}
+                            {line.selectionKey === CATALOG_SELECTION_KEY && (
+                              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-indigo-500/30 bg-indigo-500/8 px-2.5 py-1.5">
+                                {line.catalogSelection ? (
+                                  <>
+                                    <div className="min-w-0 space-y-0.5">
+                                      <div className="flex flex-wrap items-center gap-1.5">
+                                        <span
+                                          className="h-2 w-2 shrink-0 rounded-full"
+                                          style={{
+                                            backgroundColor:
+                                              CATEGORY_METADATA[
+                                                line.catalogSelection.category
+                                              ].color,
+                                          }}
+                                        />
+                                        <span className="truncate text-[11px] font-semibold text-slate-900 dark:text-white">
+                                          {line.catalogSelection.assetName}
+                                        </span>
+                                      </div>
+                                      <div className="flex flex-wrap items-center gap-1.5 text-[10px] text-slate-500 dark:text-slate-400">
+                                        <span>
+                                          {
                                             CATEGORY_METADATA[
                                               line.catalogSelection.category
-                                            ].color,
-                                        }}
-                                      />
-                                      <span className="truncate text-[11px] font-semibold text-slate-900 dark:text-white">
-                                        {line.catalogSelection.assetName}
-                                      </span>
-                                    </div>
-                                    <div className="flex flex-wrap items-center gap-1.5 text-[10px] text-slate-500 dark:text-slate-400">
-                                      <span>
-                                        {
-                                          CATEGORY_METADATA[
-                                            line.catalogSelection.category
-                                          ].shortLabel
-                                        }
-                                      </span>
-                                      {line.catalogSelection.provider && (
+                                            ].shortLabel
+                                          }
+                                        </span>
+                                        {line.catalogSelection.provider && (
+                                          <span>
+                                            · {line.catalogSelection.provider}
+                                          </span>
+                                        )}
+                                        {line.catalogSelection.ter !==
+                                          undefined && (
+                                          <span className="tabular-nums-pro">
+                                            · TER{' '}
+                                            {formatTer(
+                                              line.catalogSelection.ter,
+                                            )}
+                                          </span>
+                                        )}
                                         <span>
-                                          · {line.catalogSelection.provider}
+                                          ·{' '}
+                                          {
+                                            TAX_TREATMENT_LABELS[
+                                              line.catalogSelection.taxTreatment
+                                            ]
+                                          }
                                         </span>
-                                      )}
-                                      {line.catalogSelection.ter !==
-                                        undefined && (
-                                        <span className="tabular-nums-pro">
-                                          · TER{' '}
-                                          {formatTer(line.catalogSelection.ter)}
-                                        </span>
-                                      )}
-                                      <span>
-                                        ·{' '}
-                                        {
-                                          TAX_TREATMENT_LABELS[
-                                            line.catalogSelection.taxTreatment
-                                          ]
-                                        }
-                                      </span>
+                                      </div>
                                     </div>
-                                  </div>
 
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setCatalogPicker({
+                                          lineId: line.id,
+                                          initialCategory:
+                                            line.catalogSelection?.category ??
+                                            'equity_funds',
+                                          previousSelectionKey:
+                                            CATALOG_SELECTION_KEY,
+                                          removeLineOnCancel: false,
+                                        })
+                                      }
+                                      className="inline-flex shrink-0 items-center gap-1 rounded-md border border-indigo-500/40 bg-white px-2 py-1 text-[10px] font-semibold text-indigo-600 hover:bg-indigo-50 dark:bg-slate-900 dark:text-indigo-300 dark:hover:bg-slate-800"
+                                    >
+                                      <Search className="h-3 w-3" />
+                                      <span>Cambiar</span>
+                                    </button>
+                                  </>
+                                ) : (
                                   <button
                                     type="button"
                                     onClick={() =>
                                       setCatalogPicker({
                                         lineId: line.id,
-                                        initialCategory:
-                                          line.catalogSelection?.category ??
-                                          'equity_funds',
+                                        initialCategory: 'equity_funds',
                                         previousSelectionKey:
-                                          CATALOG_SELECTION_KEY,
+                                          state.holdings[0]?.id ??
+                                          CUSTOM_SELECTION_KEY,
                                         removeLineOnCancel: false,
                                       })
                                     }
-                                    className="inline-flex shrink-0 items-center gap-1 rounded-md border border-indigo-500/40 bg-white px-2 py-1 text-[10px] font-semibold text-indigo-600 hover:bg-indigo-50 dark:bg-slate-900 dark:text-indigo-300 dark:hover:bg-slate-800"
+                                    className="inline-flex w-full items-center justify-center gap-1.5 py-0.5 text-[11px] font-semibold text-indigo-600 hover:text-indigo-500 dark:text-indigo-300"
                                   >
-                                    <Search className="h-3 w-3" />
-                                    <span>Cambiar</span>
+                                    <Search className="h-3.5 w-3.5" />
+                                    <span>Abrir catálogo de activos...</span>
                                   </button>
-                                </>
-                              ) : (
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    setCatalogPicker({
-                                      lineId: line.id,
-                                      initialCategory: 'equity_funds',
-                                      previousSelectionKey:
-                                        state.holdings[0]?.id ??
-                                        CUSTOM_SELECTION_KEY,
-                                      removeLineOnCancel: false,
-                                    })
-                                  }
-                                  className="inline-flex w-full items-center justify-center gap-1.5 py-0.5 text-[11px] font-semibold text-indigo-600 hover:text-indigo-500 dark:text-indigo-300"
-                                >
-                                  <Search className="h-3.5 w-3.5" />
-                                  <span>Abrir catálogo de activos...</span>
-                                </button>
-                              )}
-                            </div>
-                          )}
+                                )}
+                              </div>
+                            )}
 
-                          {/* Campos manuales actuales para Activo personalizado */}
-                          {line.selectionKey === CUSTOM_SELECTION_KEY && (
-                            <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-3">
-                              <input
-                                type="text"
-                                placeholder="Nombre (ej. MSCI World)"
-                                value={line.customName}
-                                onChange={(e) =>
-                                  handleLineUpdate(line.id, {
-                                    customName: e.target.value,
-                                  })
-                                }
-                                className="rounded-md border border-slate-300 bg-white px-2 py-1 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-white"
-                              />
-                              <select
-                                value={line.customCategory}
-                                onChange={(e) =>
-                                  handleLineUpdate(line.id, {
-                                    customCategory: e.target
-                                      .value as AssetCategoryId,
-                                  })
-                                }
-                                className="rounded-md border border-slate-300 bg-white px-2 py-1 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-white"
-                              >
-                                {ASSET_CATEGORIES.map((cat) => (
-                                  <option key={cat} value={cat}>
-                                    {CATEGORY_METADATA[cat].shortLabel}
-                                  </option>
-                                ))}
-                              </select>
-                              <div className="relative">
+                            {/* Campos manuales actuales para Activo personalizado */}
+                            {line.selectionKey === CUSTOM_SELECTION_KEY && (
+                              <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-3">
                                 <input
                                   type="text"
-                                  inputMode="decimal"
-                                  placeholder="Rent. % (auto)"
-                                  value={line.customReturnText}
+                                  placeholder="Nombre (ej. MSCI World)"
+                                  value={line.customName}
                                   onChange={(e) =>
                                     handleLineUpdate(line.id, {
-                                      customReturnText: e.target.value,
+                                      customName: e.target.value,
                                     })
                                   }
-                                  className="tabular-nums-pro w-full rounded-md border border-slate-300 bg-white py-1 pr-5 pl-2 text-right text-xs text-slate-900 placeholder:text-slate-400 dark:border-slate-700 dark:bg-slate-900 dark:text-white"
+                                  className="rounded-md border border-slate-300 bg-white px-2 py-1 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-white"
                                 />
-                                <span className="pointer-events-none absolute top-1/2 right-1.5 -translate-y-1/2 text-[10px] text-slate-400">
-                                  %
-                                </span>
+                                <select
+                                  value={line.customCategory}
+                                  onChange={(e) =>
+                                    handleLineUpdate(line.id, {
+                                      customCategory: e.target
+                                        .value as AssetCategoryId,
+                                    })
+                                  }
+                                  className="rounded-md border border-slate-300 bg-white px-2 py-1 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-white"
+                                >
+                                  {ASSET_CATEGORIES.map((cat) => (
+                                    <option key={cat} value={cat}>
+                                      {CATEGORY_METADATA[cat].shortLabel}
+                                    </option>
+                                  ))}
+                                </select>
+                                <div className="relative">
+                                  <input
+                                    type="text"
+                                    inputMode="decimal"
+                                    placeholder="Rent. % (auto)"
+                                    value={line.customReturnText}
+                                    onChange={(e) =>
+                                      handleLineUpdate(line.id, {
+                                        customReturnText: e.target.value,
+                                      })
+                                    }
+                                    className="tabular-nums-pro w-full rounded-md border border-slate-300 bg-white py-1 pr-5 pl-2 text-right text-xs text-slate-900 placeholder:text-slate-400 dark:border-slate-700 dark:bg-slate-900 dark:text-white"
+                                  />
+                                  <span className="pointer-events-none absolute top-1/2 right-1.5 -translate-y-1/2 text-[10px] text-slate-400">
+                                    %
+                                  </span>
+                                </div>
                               </div>
-                            </div>
-                          )}
-                        </div>
-                      ))}
+                            )}
+                          </div>
+                        );
+                      })}
                     </div>
 
                     {/* Botones rápidos para añadir otra línea: Cartera · Del catálogo · Personalizado */}
@@ -2410,23 +3169,28 @@ export function OperationsTimelinePanel({
                   </div>
                 )}
 
-                {/* 10. Ajuste por inflación */}
-                <label className="flex cursor-pointer items-center gap-2 rounded-xl border border-slate-200/80 bg-slate-50/70 px-3 py-2 text-xs font-medium text-slate-700 select-none dark:border-slate-800 dark:bg-slate-950/60 dark:text-slate-200">
-                  <input
-                    type="checkbox"
-                    checked={editor.adjustForInflation}
-                    onChange={(e) =>
-                      setEditor((prev) =>
-                        prev
-                          ? { ...prev, adjustForInflation: e.target.checked }
-                          : null,
-                      )
-                    }
-                    className="h-3.5 w-3.5 rounded accent-indigo-600"
-                  />
-                  <Flame className="h-3.5 w-3.5 shrink-0 text-amber-500" />
-                  <span>Ajustar importe con la inflación cada año</span>
-                </label>
+                {/* 10. Ajuste por inflación (solo cuando hay importes fijos en €) */}
+                {!(
+                  editor.kind === 'transfer' &&
+                  editor.transferValueMode === 'percent'
+                ) && (
+                  <label className="flex cursor-pointer items-center gap-2 rounded-xl border border-slate-200/80 bg-slate-50/70 px-3 py-2 text-xs font-medium text-slate-700 select-none dark:border-slate-800 dark:bg-slate-950/60 dark:text-slate-200">
+                    <input
+                      type="checkbox"
+                      checked={editor.adjustForInflation}
+                      onChange={(e) =>
+                        setEditor((prev) =>
+                          prev
+                            ? { ...prev, adjustForInflation: e.target.checked }
+                            : null,
+                        )
+                      }
+                      className="h-3.5 w-3.5 rounded accent-indigo-600"
+                    />
+                    <Flame className="h-3.5 w-3.5 shrink-0 text-amber-500" />
+                    <span>Ajustar importe con la inflación cada año</span>
+                  </label>
+                )}
 
                 {formError && (
                   <div className="flex items-start gap-1.5 rounded-xl border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-xs text-rose-700 dark:text-rose-300">
@@ -2601,7 +3365,14 @@ export function OperationsTimelinePanel({
                     const isActive = item.resolved.status === 'active';
                     const isInfinite = item.resolved.isOpenEnded;
                     const saleMetric = saleMetricsByOpId[op.id];
-                    const opTotalEur = getOperationTotalAmountEur(op);
+                    const transferMetric = transferMetricsByOpId[op.id];
+                    const isTransferPct =
+                      op.kind === 'transfer' &&
+                      resolveTransferValueMode(op) === 'percent';
+                    const opTotalEur =
+                      op.kind === 'transfer' && transferMetric
+                        ? transferMetric.totalGrossMovedEur
+                        : getOperationTotalAmountEur(op);
                     const isExpanded = expandedOpId === op.id;
 
                     const widthPct = 100 / item.totalLanesInCluster;
@@ -2705,6 +3476,7 @@ export function OperationsTimelinePanel({
 
                         <div className="flex flex-wrap items-center justify-between gap-1 text-[9px] text-slate-600 dark:text-slate-300">
                           <span className="tabular-nums-pro font-semibold">
+                            {isTransferPct ? '≈ ' : ''}
                             {formatCompactEur(opTotalEur, privacyMode)}
                             {op.frequency === 'monthly'
                               ? '/m'
@@ -2733,12 +3505,21 @@ export function OperationsTimelinePanel({
               const op = item.operation;
               const meta = KIND_META[op.kind];
               const saleMetric = saleMetricsByOpId[op.id];
-              const opTotalEur = getOperationTotalAmountEur(op);
+              const transferMetric = transferMetricsByOpId[op.id];
+              const isTransferPct =
+                op.kind === 'transfer' &&
+                resolveTransferValueMode(op) === 'percent';
+              const opTotalEur =
+                op.kind === 'transfer' && transferMetric
+                  ? transferMetric.totalGrossMovedEur
+                  : getOperationTotalAmountEur(op);
               const isHighlighted = expandedOpId === op.id;
               const paysTax = doesOperationPayTaxes(op, activeTaxDef);
               const isActive = item.resolved.status === 'active';
               const isCompleted = item.resolved.status === 'completed';
               const isInfinite = item.resolved.isOpenEnded;
+              const opSources =
+                op.kind === 'transfer' ? getTransferSourceLines(op) : [];
 
               return (
                 <div
@@ -2785,6 +3566,11 @@ export function OperationsTimelinePanel({
                         <span className="rounded bg-slate-100 px-1.5 py-0 text-[9px] font-semibold text-slate-600 dark:bg-slate-800 dark:text-slate-300">
                           {FREQUENCY_LABELS[op.frequency]}
                         </span>
+                        {op.kind === 'transfer' && (
+                          <span className="rounded bg-cyan-500/15 px-1.5 py-0 text-[9px] font-semibold text-cyan-700 dark:text-cyan-300">
+                            {isTransferPct ? '%' : '€'}
+                          </span>
+                        )}
                         {isInfinite && (
                           <span
                             title="Continúa hasta que añadas una operación posterior (sin limitar el horizonte)"
@@ -2839,6 +3625,7 @@ export function OperationsTimelinePanel({
                               })`}{' '}
                         ·{' '}
                         <strong className="text-slate-800 dark:text-slate-200">
+                          {isTransferPct ? '≈ ' : ''}
                           {formatEur(opTotalEur, privacyMode)}
                           {op.frequency === 'monthly'
                             ? '/mes'
@@ -2940,20 +3727,109 @@ export function OperationsTimelinePanel({
                     </div>
                   )}
 
-                  {/* Resumen multi-activo para Compra o Transferencia */}
-                  {(op.kind === 'buy' || op.kind === 'transfer') &&
-                    op.lines.length > 0 && (
-                      <div className="flex flex-wrap gap-1">
-                        {op.lines.map((l) => (
-                          <span
-                            key={l.id}
-                            className="tabular-nums-pro rounded-md border border-slate-200/80 bg-slate-50 px-1.5 py-0.5 text-[10px] text-slate-600 dark:border-slate-800 dark:bg-slate-950/60 dark:text-slate-300"
-                          >
-                            {l.assetName}: {formatEur(l.amountEur, privacyMode)}
+                  {/* Resumen multi-origen -> multi-destino para Transferencias */}
+                  {op.kind === 'transfer' && (
+                    <div className="space-y-1">
+                      {opSources.length > 0 && (
+                        <div className="flex flex-wrap items-center gap-1">
+                          <span className="text-[9px] font-bold tracking-wide text-cyan-600 uppercase dark:text-cyan-400">
+                            De:
                           </span>
-                        ))}
-                      </div>
-                    )}
+                          {opSources.map((s) => {
+                            const mSrc = transferMetric?.sources.find(
+                              (ms) => ms.assetId === s.assetId,
+                            );
+                            return (
+                              <span
+                                key={s.id}
+                                className="tabular-nums-pro rounded-md border border-cyan-500/25 bg-cyan-500/8 px-1.5 py-0.5 text-[10px] text-slate-700 dark:text-slate-200"
+                              >
+                                {s.assetName}:{' '}
+                                {isTransferPct ? (
+                                  <>
+                                    <strong>
+                                      {formatPercent(s.percent ?? 0, 1)}
+                                    </strong>
+                                    {mSrc
+                                      ? ` (≈ ${formatCompactEur(mSrc.amountEur, privacyMode)})`
+                                      : ''}
+                                  </>
+                                ) : (
+                                  <>
+                                    <strong>
+                                      {formatEur(
+                                        s.amountEur > 0
+                                          ? s.amountEur
+                                          : (mSrc?.amountEur ?? opTotalEur),
+                                        privacyMode,
+                                      )}
+                                    </strong>
+                                    {mSrc && mSrc.percent > 0
+                                      ? ` (≈ ${formatPercent(mSrc.percent, 1)})`
+                                      : ''}
+                                  </>
+                                )}
+                              </span>
+                            );
+                          })}
+                        </div>
+                      )}
+
+                      {op.lines.length > 0 && (
+                        <div className="flex flex-wrap items-center gap-1">
+                          <span className="text-[9px] font-bold tracking-wide text-indigo-600 uppercase dark:text-indigo-400">
+                            A:
+                          </span>
+                          {op.lines.map((l) => {
+                            const mDst = transferMetric?.destinations.find(
+                              (md) => md.assetId === l.assetId,
+                            );
+                            return (
+                              <span
+                                key={l.id}
+                                className="tabular-nums-pro rounded-md border border-slate-200/80 bg-slate-50 px-1.5 py-0.5 text-[10px] text-slate-600 dark:border-slate-800 dark:bg-slate-950/60 dark:text-slate-300"
+                              >
+                                {l.assetName}:{' '}
+                                {isTransferPct ? (
+                                  <>
+                                    <strong>
+                                      {formatPercent(l.percent ?? 0, 1)}
+                                    </strong>
+                                    {mDst
+                                      ? ` (≈ ${formatCompactEur(mDst.amountEur, privacyMode)})`
+                                      : ''}
+                                  </>
+                                ) : (
+                                  formatEur(l.amountEur, privacyMode)
+                                )}
+                              </span>
+                            );
+                          })}
+                        </div>
+                      )}
+
+                      {transferMetric && transferMetric.totalTaxPaidEur > 0 && (
+                        <p className="tabular-nums-pro text-[10px] font-medium text-rose-600 dark:text-rose-400">
+                          Impuestos estimados del traspaso:{' '}
+                          {formatEur(transferMetric.totalTaxPaidEur, privacyMode)}
+                        </p>
+                      )}
+                    </div>
+                  )}
+
+                  {/* Resumen multi-activo para Compras */}
+                  {op.kind === 'buy' && op.lines.length > 0 && (
+                    <div className="flex flex-wrap gap-1">
+                      {op.lines.map((l) => (
+                        <span
+                          key={l.id}
+                          className="tabular-nums-pro rounded-md border border-slate-200/80 bg-slate-50 px-1.5 py-0.5 text-[10px] text-slate-600 dark:border-slate-800 dark:bg-slate-950/60 dark:text-slate-300"
+                        >
+                          {l.assetName}: {formatEur(l.amountEur, privacyMode)}
+                        </span>
+                      ))}
+                    </div>
+                  )}
                 </div>
               );
             })}

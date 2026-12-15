@@ -39,6 +39,7 @@ import {
   type SellAllocationMode,
   type SellAmountBasis,
   type SimulationPlan,
+  type TransferValueMode,
 } from '../../domain/models/simulation';
 import {
   isValidDateKey,
@@ -258,6 +259,13 @@ function sanitizeOperationAssetLine(raw: unknown): OperationAssetLine | null {
       ? (raw.taxTreatment as TaxTreatment)
       : undefined;
 
+  const percent =
+    typeof raw.percent === 'number' &&
+    Number.isFinite(raw.percent) &&
+    raw.percent >= 0
+      ? Math.min(100, raw.percent)
+      : undefined;
+
   const customAnnualReturnPct =
     typeof raw.customAnnualReturnPct === 'number' &&
     Number.isFinite(raw.customAnnualReturnPct) &&
@@ -281,6 +289,7 @@ function sanitizeOperationAssetLine(raw: unknown): OperationAssetLine | null {
       : {}),
     ...(taxTreatment ? { taxTreatment } : {}),
     amountEur: asNonNegativeNumber(raw.amountEur, 0),
+    ...(percent !== undefined ? { percent } : {}),
     ...(customAnnualReturnPct !== undefined ? { customAnnualReturnPct } : {}),
     ...(ter !== undefined ? { ter } : {}),
   };
@@ -343,6 +352,12 @@ function sanitizeFutureOperation(raw: unknown): FutureOperation | null {
         .filter((l): l is OperationAssetLine => l !== null)
     : [];
 
+  const sourceAssets = Array.isArray(raw.sourceAssets)
+    ? raw.sourceAssets
+        .map(sanitizeOperationAssetLine)
+        .filter((l): l is OperationAssetLine => l !== null)
+    : undefined;
+
   const sourceAsset = raw.sourceAsset
     ? sanitizeOperationAssetLine(raw.sourceAsset) ?? undefined
     : undefined;
@@ -374,6 +389,13 @@ function sanitizeFutureOperation(raw: unknown): FutureOperation | null {
       ? 'net'
       : raw.amountBasis === 'gross'
         ? 'gross'
+        : undefined;
+
+  const transferValueMode: TransferValueMode | undefined =
+    raw.transferValueMode === 'percent'
+      ? 'percent'
+      : raw.transferValueMode === 'eur'
+        ? 'eur'
         : undefined;
 
   const taxOverride: OperationTaxOverride | undefined =
@@ -421,7 +443,9 @@ function sanitizeFutureOperation(raw: unknown): FutureOperation | null {
     ...(sellAllocationMode !== undefined ? { sellAllocationMode } : {}),
     ...(amountBasis !== undefined ? { amountBasis } : {}),
     ...(totalAmountEur !== undefined ? { totalAmountEur } : {}),
+    ...(transferValueMode !== undefined ? { transferValueMode } : {}),
     lines,
+    ...(sourceAssets && sourceAssets.length > 0 ? { sourceAssets } : {}),
     ...(sourceAsset ? { sourceAsset } : {}),
     ...(cashAccount ? { cashAccount } : {}),
     ...(expenseAmountEur !== undefined ? { expenseAmountEur } : {}),

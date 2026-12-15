@@ -205,6 +205,7 @@ function buildLineFromHoldingOrFallback(
   holding: PortfolioHolding | undefined,
   fallback: AssetFallbackSpec,
   amountEur: number,
+  percent?: number,
 ): OperationAssetLine {
   if (holding) {
     return {
@@ -217,6 +218,7 @@ function buildLineFromHoldingOrFallback(
         ? { catalogProductId: holding.catalogProductId }
         : {}),
       amountEur,
+      ...(percent !== undefined ? { percent } : {}),
       ...(typeof holding.expectedAnnualReturnPct === 'number'
         ? { customAnnualReturnPct: holding.expectedAnnualReturnPct }
         : {}),
@@ -234,6 +236,7 @@ function buildLineFromHoldingOrFallback(
       ? { catalogProductId: fallback.catalogProductId }
       : {}),
     amountEur,
+    ...(percent !== undefined ? { percent } : {}),
     ...(fallback.ter !== undefined ? { ter: fallback.ter } : {}),
     ...(fallback.customAnnualReturnPct !== undefined
       ? { customAnnualReturnPct: fallback.customAnnualReturnPct }
@@ -269,9 +272,8 @@ function matchHoldingByIsinOrKeywords(
 }
 
 /**
- * Plan Maestro por defecto (3 Etapas · 50 años) con FECHAS EXACTAS congeladas:
- * - Con el paso de los años, al añadir checkpoints te acercas a cada fecha en lugar de alejarse.
- * - Etapa 3 usa fin "Próxima operación" (∞) para continuar indefinidamente sin bloquear el horizonte.
+ * Plan Maestro por defecto (3 Etapas · 50 años) con FECHAS EXACTAS congeladas
+ * y transferencias configuradas en modo porcentaje (%).
  */
 function buildMasterStrategyPlan(
   holdings: readonly PortfolioHolding[],
@@ -422,48 +424,60 @@ function buildMasterStrategyPlan(
       name: 'Traspaso Nasdaq → ACWI',
       frequency: 'once',
       kind: 'transfer',
+      transferValueMode: 'percent',
       start: { mode: 'exact', exactDate: dateY22 },
       adjustForInflation: false,
       taxOverride: 'auto',
-      sourceAsset: buildLineFromHoldingOrFallback(
-        'm-tr1-src',
-        nasdaqHolding,
-        NASDAQ_FALLBACK,
-        25000,
-      ),
+      sourceAssets: [
+        buildLineFromHoldingOrFallback(
+          'm-tr1-src',
+          nasdaqHolding,
+          NASDAQ_FALLBACK,
+          0,
+          50,
+        ),
+      ],
       lines: [
         buildLineFromHoldingOrFallback(
           'm-tr1-dst',
           acwiHolding,
           ACWI_FALLBACK,
-          25000,
+          0,
+          100,
         ),
       ],
-      notes: 'Reducción programada de volatilidad tecnológica (traspaso exento entre fondos en España)',
+      notes:
+        'Traspaso del 50% de Nasdaq 100 a MSCI ACWI IMI para reducir volatilidad tecnológica (exento entre fondos en España)',
     },
     {
       id: 'master-op-traspaso-rf',
       name: 'Escudo RF (ACWI → Bonos)',
       frequency: 'once',
       kind: 'transfer',
+      transferValueMode: 'percent',
       start: { mode: 'exact', exactDate: dateY25 },
       adjustForInflation: false,
       taxOverride: 'auto',
-      sourceAsset: buildLineFromHoldingOrFallback(
-        'm-tr2-src',
-        acwiHolding,
-        ACWI_FALLBACK,
-        60000,
-      ),
+      sourceAssets: [
+        buildLineFromHoldingOrFallback(
+          'm-tr2-src',
+          acwiHolding,
+          ACWI_FALLBACK,
+          0,
+          20,
+        ),
+      ],
       lines: [
         buildLineFromHoldingOrFallback(
           'm-tr2-dst',
           rfHolding,
           RF_FALLBACK,
-          60000,
+          0,
+          100,
         ),
       ],
-      notes: 'Construcción del cubo de 3–5 años de gastos en Renta Fija Corto Plazo',
+      notes:
+        'Traspaso del 20% de MSCI ACWI IMI a Renta Fija Corto Plazo para construir el escudo previo a jubilación',
     },
     {
       id: 'master-op-stage3',
