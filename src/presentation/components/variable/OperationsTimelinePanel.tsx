@@ -160,6 +160,8 @@ interface OperationEditorState {
   readonly endExactDate: string;
   readonly endRelativeYears: string;
   readonly adjustForInflation: boolean;
+  readonly expenseAnnualChangeEnabled: boolean;
+  readonly expenseAnnualChangePctText: string;
   readonly taxOverride: OperationTaxOverride;
   readonly taxMode: OperationTaxMode;
   readonly customTaxRateText: string;
@@ -199,6 +201,7 @@ interface HorizonSummaryData {
   readonly baseTotalEur: number;
   readonly nominalTotalEur: number;
   readonly showsIpc: boolean;
+  readonly adjustedLabel?: string;
   readonly isApprox: boolean;
   readonly footnote?: string;
   readonly primaryRowsTitle?: string;
@@ -267,6 +270,14 @@ function parseOptionalNumber(raw: string): number | undefined {
   return Number.isFinite(parsed) ? roundTo2(parsed) : undefined;
 }
 
+function formatSignedRatePct(value: number): string {
+  const sign = value > 0 ? '+' : '';
+  return `${sign}${value.toLocaleString('es-ES', {
+    minimumFractionDigits: 0,
+    maximumFractionDigits: 2,
+  })}%`;
+}
+
 function formatDateShort(dateKey: string): string {
   const [y, m, d] = dateKey.split('-').map(Number);
   if (!y || !m || !d) return dateKey;
@@ -317,6 +328,11 @@ function computeScheduleMultipliers(
   endDate: string | null,
   todayKey: string,
   inflationRatePct: number,
+  expenseOptions?: {
+    readonly adjustForInflation: boolean;
+    readonly annualChangeEnabled: boolean;
+    readonly annualChangePct: number;
+  },
 ): {
   readonly executions: number;
   readonly baseMultiplier: number;
@@ -359,8 +375,24 @@ function computeScheduleMultipliers(
   }
 
   let ipcSum = 0;
-  for (const m of offsets) {
-    ipcSum += inflRate > 0 ? Math.pow(1 + inflRate, m / 12) : 1;
+  if (expenseOptions) {
+    const clampedStartM = Math.max(0, startM);
+    const startMult =
+      expenseOptions.adjustForInflation && inflRate > 0
+        ? Math.pow(1 + inflRate, clampedStartM / 12)
+        : 1;
+    const annualFactor = Math.max(0.01, 1 + expenseOptions.annualChangePct / 100);
+
+    for (const m of offsets) {
+      const ongoingMult = expenseOptions.annualChangeEnabled
+        ? Math.pow(annualFactor, Math.max(0, m - clampedStartM) / 12)
+        : 1;
+      ipcSum += startMult * ongoingMult;
+    }
+  } else {
+    for (const m of offsets) {
+      ipcSum += inflRate > 0 ? Math.pow(1 + inflRate, m / 12) : 1;
+    }
   }
 
   const count = offsets.length;
@@ -661,6 +693,8 @@ export function OperationsTimelinePanel({
       endExactDate: addMonthsToDateKey(todayKey, 120),
       endRelativeYears: '10',
       adjustForInflation: true,
+      expenseAnnualChangeEnabled: false,
+      expenseAnnualChangePctText: String(activeInflationPct),
       taxOverride: 'auto',
       taxMode: 'spain_brackets',
       customTaxRateText: String(DEFAULT_CUSTOM_TAX_RATE_PCT),
@@ -964,6 +998,10 @@ export function OperationsTimelinePanel({
       endExactDate: exactEndDate,
       endRelativeYears: '10',
       adjustForInflation: op.adjustForInflation,
+      expenseAnnualChangeEnabled: Boolean(op.expenseAnnualChangeEnabled),
+      expenseAnnualChangePctText: String(
+        op.expenseAnnualChangePct ?? activeInflationPct,
+      ),
       taxOverride: inferredTaxOverride,
       taxMode: op.taxMode ?? 'spain_brackets',
       customTaxRateText: String(
@@ -1274,12 +1312,28 @@ export function OperationsTimelinePanel({
       return null;
     }
 
+    const parsedExpenseAnnualChange = Math.max(
+      -50,
+      Math.min(
+        100,
+        parseOptionalNumber(editor.expenseAnnualChangePctText) ??
+          activeInflationPct,
+      ),
+    );
+
     const sched = computeScheduleMultipliers(
       editor.frequency,
       previewStartDate,
       editor.frequency === 'once' ? previewStartDate : previewEndDate,
       todayKey,
       activeInflationPct,
+      editor.kind === 'expense' && editor.frequency !== 'once'
+        ? {
+            adjustForInflation: editor.adjustForInflation,
+            annualChangeEnabled: editor.expenseAnnualChangeEnabled,
+            annualChangePct: parsedExpenseAnnualChange,
+          }
+        : undefined,
     );
     if (!sched) return null;
 
@@ -1346,31 +1400,48 @@ export function OperationsTimelinePanel({
 
     const ipcRateLabel = `+IPC ${activeInflationPct.toLocaleString('es-ES')}%`;
 
-    // 1. GASTO
+    // 1. GASTO (cuota fija tras el inicio por defecto, o variable ±X%/año)
     if (editor.kind === 'expense') {
       const perExec = parsePositiveNumber(editor.expenseAmountText);
       if (perExec <= 0) return null;
       const baseTotal = roundTo2(perExec * sched.baseMultiplier);
-      const showsIpc =
-        editor.adjustForInflation &&
-        activeInflationPct > 0 &&
-        Math.abs(sched.ipcMultiplier - sched.baseMultiplier) > 0.001;
-      const nominalTotal = showsIpc
-        ? roundTo2(perExec * sched.ipcMultiplier)
-        : baseTotal;
+      const nominalTotal = roundTo2(perExec * sched.ipcMultiplier);
+      const showsAdjusted = Math.abs(nominalTotal - baseTotal) > 0.05;
+
+      const badgeParts = [sched.periodLabel];
+      if (editor.adjustForInflation && activeInflationPct > 0) {
+        badgeParts.push(
+          editor.frequency === 'once'
+            ? ipcRateLabel
+            : `${ipcRateLabel} al inicio`,
+        );
+      }
+      if (editor.frequency !== 'once') {
+        badgeParts.push(
+          editor.expenseAnnualChangeEnabled
+            ? `cuota ${formatSignedRatePct(parsedExpenseAnnualChange)}/a`
+            : 'cuota fija',
+        );
+      }
+
+      const adjustedLabel =
+        editor.frequency !== 'once' && editor.expenseAnnualChangeEnabled
+          ? editor.adjustForInflation
+            ? 'con +IPC y variación'
+            : `con ${formatSignedRatePct(parsedExpenseAnnualChange)}/a`
+          : 'con +IPC';
 
       return {
         title:
           editor.frequency === 'once'
             ? `Resumen del gasto (${targetDateLabel})`
             : `Resumen a fecha de fin (${targetDateLabel})`,
-        periodBadge: showsIpc
-          ? `${sched.periodLabel} · ${ipcRateLabel}`
-          : sched.periodLabel,
+        periodBadge: badgeParts.join(' · '),
         totalLabel: 'Total gastado',
         baseTotalEur: baseTotal,
         nominalTotalEur: nominalTotal,
-        showsIpc,
+        showsIpc: showsAdjusted,
+        adjustedLabel,
         isApprox: false,
         primaryRows: [],
       };
@@ -2641,6 +2712,17 @@ export function OperationsTimelinePanel({
       parsePositiveNumber(editor.customTaxRateText),
     );
 
+    const isPeriodicExpense =
+      editor.kind === 'expense' && editor.frequency !== 'once';
+    const parsedExpenseAnnualChange = Math.max(
+      -50,
+      Math.min(
+        100,
+        parseOptionalNumber(editor.expenseAnnualChangePctText) ??
+          activeInflationPct,
+      ),
+    );
+
     const isPercentageScaledOp =
       (isTransfer && sourceMode === 'percent') ||
       (isBuyOrSell && opValueMode === 'percent');
@@ -2656,6 +2738,14 @@ export function OperationsTimelinePanel({
       adjustForInflation: isPercentageScaledOp
         ? false
         : editor.adjustForInflation,
+      ...(isPeriodicExpense
+        ? {
+            expenseAnnualChangeEnabled: editor.expenseAnnualChangeEnabled,
+            ...(editor.expenseAnnualChangeEnabled
+              ? { expenseAnnualChangePct: parsedExpenseAnnualChange }
+              : {}),
+          }
+        : {}),
       ...(supportsTax
         ? {
             taxOverride: editor.taxOverride,
@@ -2878,7 +2968,7 @@ export function OperationsTimelinePanel({
                     maxLength={60}
                     placeholder={
                       editor.kind === 'expense'
-                        ? 'Ej: Compra coche, Hipoteca, Reforma...'
+                        ? 'Ej: Hipoteca casa, Compra coche, Reforma...'
                         : editor.kind === 'sell'
                           ? 'Ej: Vivir de rentas, Retirada parcial...'
                           : editor.kind === 'transfer'
@@ -4364,7 +4454,8 @@ export function OperationsTimelinePanel({
                         </span>
                         {editorHorizonSummary.showsIpc && (
                           <span className="ml-1.5 text-[10px] font-semibold text-amber-600 dark:text-amber-300">
-                            (con +IPC: ≈{' '}
+                            ({editorHorizonSummary.adjustedLabel ?? 'con +IPC'}:
+                            ≈{' '}
                             {formatEur(
                               editorHorizonSummary.nominalTotalEur,
                               privacyMode,
@@ -4595,8 +4686,79 @@ export function OperationsTimelinePanel({
                       className="h-3.5 w-3.5 rounded accent-indigo-600"
                     />
                     <Flame className="h-3.5 w-3.5 shrink-0 text-amber-500" />
-                    <span>Ajustar importe con la inflación cada año</span>
+                    <span>
+                      {editor.kind === 'expense' && editor.frequency !== 'once'
+                        ? 'Ajustar cuota inicial con la inflación hasta la fecha de inicio'
+                        : 'Ajustar importe con la inflación cada año'}
+                    </span>
                   </label>
+                )}
+
+                {/* 10.5 Solo en gastos periódicos: variar cuota cada año ±X% (default desactivado = cuota fija) */}
+                {editor.kind === 'expense' && editor.frequency !== 'once' && (
+                  <div className="space-y-1.5 rounded-xl border border-slate-200/80 bg-slate-50/70 px-3 py-2 dark:border-slate-800 dark:bg-slate-950/60">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <label className="flex cursor-pointer items-center gap-2 text-xs font-medium text-slate-700 select-none dark:text-slate-200">
+                        <input
+                          type="checkbox"
+                          checked={editor.expenseAnnualChangeEnabled}
+                          onChange={(e) =>
+                            setEditor((prev) =>
+                              prev
+                                ? {
+                                    ...prev,
+                                    expenseAnnualChangeEnabled:
+                                      e.target.checked,
+                                  }
+                                : null,
+                            )
+                          }
+                          className="h-3.5 w-3.5 rounded accent-indigo-600"
+                        />
+                        <span>
+                          Variar la cuota{' '}
+                          {editor.frequency === 'monthly'
+                            ? 'mensual'
+                            : 'anual'}{' '}
+                          cada año
+                        </span>
+                      </label>
+
+                      <div className="relative w-22 shrink-0">
+                        <input
+                          type="text"
+                          inputMode="decimal"
+                          disabled={!editor.expenseAnnualChangeEnabled}
+                          value={editor.expenseAnnualChangePctText}
+                          aria-label="Porcentaje anual de variación de la cuota"
+                          onChange={(e) =>
+                            setEditor((prev) =>
+                              prev
+                                ? {
+                                    ...prev,
+                                    expenseAnnualChangePctText: e.target.value,
+                                  }
+                                : null,
+                            )
+                          }
+                          className={`tabular-nums-pro w-full rounded-md border py-1 pr-5 pl-2 text-right text-xs font-semibold focus:border-indigo-500 focus:outline-none ${
+                            editor.expenseAnnualChangeEnabled
+                              ? 'border-indigo-500/50 bg-white text-slate-900 dark:bg-slate-900 dark:text-white'
+                              : 'cursor-not-allowed border-slate-200 bg-slate-100 text-slate-400 dark:border-slate-800 dark:bg-slate-900/50 dark:text-slate-500'
+                          }`}
+                        />
+                        <span className="pointer-events-none absolute top-1/2 right-1.5 -translate-y-1/2 text-[10px] text-slate-400">
+                          %
+                        </span>
+                      </div>
+                    </div>
+
+                    <p className="text-[10px] text-slate-500 dark:text-slate-400">
+                      {editor.expenseAnnualChangeEnabled
+                        ? 'La cuota cambiará ese % cada año tras el inicio (admite negativos como -0,65% para tipo variable).'
+                        : 'Desactivado: pagarás una cuota fija en euros cada año (ideal para hipotecas o préstamos a tipo fijo).'}
+                    </p>
+                  </div>
                 )}
 
                 {formError && (
@@ -4984,6 +5146,9 @@ export function OperationsTimelinePanel({
               const opSources =
                 op.kind === 'transfer' ? getTransferSourceLines(op) : [];
 
+              const expenseVarPct =
+                op.expenseAnnualChangePct ?? activeInflationPct;
+
               // Acumulado total a fecha de fin para operaciones finitas (nunca si van a ∞)
               const rowSched =
                 !isInfinite && op.kind !== 'transfer'
@@ -4995,20 +5160,30 @@ export function OperationsTimelinePanel({
                         : item.resolved.endDate,
                       todayKey,
                       activeInflationPct,
+                      op.kind === 'expense' && op.frequency !== 'once'
+                        ? {
+                            adjustForInflation: op.adjustForInflation,
+                            annualChangeEnabled: Boolean(
+                              op.expenseAnnualChangeEnabled,
+                            ),
+                            annualChangePct: expenseVarPct,
+                          }
+                        : undefined,
                     )
                   : null;
 
               const rowTracksIpc =
-                op.kind === 'buy' && isOpPct
-                  ? op.frequency !== 'once' &&
-                    simulationPlan.cashflow.salaryTracksInflation &&
-                    simulationPlan.cashflow.expensesTrackInflation
-                  : op.adjustForInflation && !isOpPct;
+                op.kind === 'expense' && op.frequency !== 'once'
+                  ? op.adjustForInflation || Boolean(op.expenseAnnualChangeEnabled)
+                  : op.kind === 'buy' && isOpPct
+                    ? op.frequency !== 'once' &&
+                      simulationPlan.cashflow.salaryTracksInflation &&
+                      simulationPlan.cashflow.expensesTrackInflation
+                    : op.adjustForInflation && !isOpPct;
 
               const rowShowsIpc =
                 Boolean(rowSched) &&
                 rowTracksIpc &&
-                activeInflationPct > 0 &&
                 rowSched !== null &&
                 Math.abs(rowSched.ipcMultiplier - rowSched.baseMultiplier) >
                   0.001;
@@ -5019,7 +5194,9 @@ export function OperationsTimelinePanel({
                 (op.frequency !== 'once' || rowShowsIpc);
 
               const rowBaseAccumEur =
-                rowSched !== null ? roundTo2(opTotalEur * rowSched.baseMultiplier) : 0;
+                rowSched !== null
+                  ? roundTo2(opTotalEur * rowSched.baseMultiplier)
+                  : 0;
               const rowNominalAccumEur =
                 rowSched !== null && rowShowsIpc
                   ? roundTo2(opTotalEur * rowSched.ipcMultiplier)
@@ -5104,12 +5281,26 @@ export function OperationsTimelinePanel({
                           )}
                         {op.adjustForInflation && (
                           <span
-                            title="Ajustado con inflación anual"
+                            title={
+                              op.kind === 'expense' && op.frequency !== 'once'
+                                ? 'Cuota inicial ajustada con inflación hasta la fecha de inicio'
+                                : 'Ajustado con inflación anual'
+                            }
                             className="rounded bg-amber-500/15 px-1 py-0 text-[9px] font-semibold text-amber-700 dark:text-amber-300"
                           >
                             +IPC
                           </span>
                         )}
+                        {op.kind === 'expense' &&
+                          op.frequency !== 'once' &&
+                          op.expenseAnnualChangeEnabled && (
+                            <span
+                              title="Variación anual de la cuota durante el periodo de pago"
+                              className="tabular-nums-pro rounded bg-rose-500/15 px-1.5 py-0 text-[9px] font-semibold text-rose-700 dark:text-rose-300"
+                            >
+                              Cuota {formatSignedRatePct(expenseVarPct)}/a
+                            </span>
+                          )}
                         {(op.kind === 'sell' || op.kind === 'transfer') && (
                           <span
                             className={`rounded px-1.5 py-0 text-[9px] font-semibold ${
@@ -5165,7 +5356,13 @@ export function OperationsTimelinePanel({
                           </strong>
                           {rowShowsIpc && (
                             <span className="ml-1 text-amber-600 dark:text-amber-300">
-                              · con +IPC ({activeInflationPct.toLocaleString('es-ES')}%): ≈{' '}
+                              ·{' '}
+                              {op.kind === 'expense' &&
+                              op.frequency !== 'once' &&
+                              op.expenseAnnualChangeEnabled
+                                ? `ajustado (${formatSignedRatePct(expenseVarPct)}/a)`
+                                : `con +IPC (${activeInflationPct.toLocaleString('es-ES')}%)`}
+                              : ≈{' '}
                               <strong>
                                 {formatCompactEur(rowNominalAccumEur, privacyMode)}
                               </strong>

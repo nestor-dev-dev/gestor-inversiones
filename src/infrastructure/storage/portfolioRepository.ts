@@ -375,6 +375,19 @@ function sanitizeFutureOperation(raw: unknown): FutureOperation | null {
       ? raw.expenseAmountEur
       : undefined;
 
+  const expenseAnnualChangeEnabled =
+    typeof raw.expenseAnnualChangeEnabled === 'boolean'
+      ? raw.expenseAnnualChangeEnabled
+      : undefined;
+
+  const expenseAnnualChangePct =
+    typeof raw.expenseAnnualChangePct === 'number' &&
+    Number.isFinite(raw.expenseAnnualChangePct) &&
+    raw.expenseAnnualChangePct >= -50 &&
+    raw.expenseAnnualChangePct <= 100
+      ? raw.expenseAnnualChangePct
+      : undefined;
+
   const totalAmountEur =
     typeof raw.totalAmountEur === 'number' &&
     Number.isFinite(raw.totalAmountEur) &&
@@ -446,6 +459,10 @@ function sanitizeFutureOperation(raw: unknown): FutureOperation | null {
       typeof raw.adjustForInflation === 'boolean'
         ? raw.adjustForInflation
         : true,
+    ...(expenseAnnualChangeEnabled !== undefined
+      ? { expenseAnnualChangeEnabled }
+      : {}),
+    ...(expenseAnnualChangePct !== undefined ? { expenseAnnualChangePct } : {}),
     ...(taxOverride !== undefined ? { taxOverride } : {}),
     ...(applyTaxes !== undefined ? { applyTaxes } : {}),
     ...(taxMode !== undefined ? { taxMode } : {}),

@@ -116,8 +116,16 @@ export interface FutureOperation {
   readonly start: OperationDateSpec;
   /** Solo para monthly / annual */
   readonly end?: OperationDateSpec;
-  /** Si es true, el importe crece con la inflación anual configurada */
+  /** Si es true, el importe crece con la inflación anual configurada (en gastos periódicos, hasta la fecha de inicio) */
   readonly adjustForInflation: boolean;
+  /**
+   * Solo para gastos periódicos (monthly / annual):
+   * - false (por defecto): la cuota queda fija en euros una vez iniciada la operación (tipo fijo).
+   * - true: la cuota varía cada año según `expenseAnnualChangePct` (positivo o negativo).
+   */
+  readonly expenseAnnualChangeEnabled?: boolean;
+  /** Variación anual % de la cuota en gastos periódicos (ej. 2.5 o -0.65). Por defecto usa el IPC. */
+  readonly expenseAnnualChangePct?: number;
   /**
    * Control fiscal de la operación:
    * - 'auto' (por defecto): el motor detecta automáticamente si tributa según país y activos.

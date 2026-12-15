@@ -897,7 +897,7 @@ export function buildTimelineLayoutLanes(
 }
 
 // =============================================================================
-// 6. MOTOR CONTINUO MENSUAL (COMPRAS, VENTAS Y TRASPASOS EN € O %)
+// 6. MOTOR CONTINUO MENSUAL (COMPRAS, VENTAS, TRASPASOS Y GASTOS FIJOS/VARIABLES)
 // =============================================================================
 
 interface SimAssetState {
@@ -2134,12 +2134,35 @@ export function buildSimulatedTimelineProjection(params: {
         };
       }
 
-      // ----- GASTO EXTRA -----
+      // ----- GASTO EXTRA (cuota fija tras el inicio por defecto, o variable ±X%/año) -----
       else if (op.kind === 'expense') {
         const fundingId = op.cashAccount?.accountId ?? SALARY_CASH_ID;
         const fundingAsset = assetsMap.get(fundingId) ?? salaryCashAsset;
-        const expenseAmt =
-          sanitizeNonNegative(op.expenseAmountEur ?? 0) * opInflationMult;
+        const baseExpense = sanitizeNonNegative(op.expenseAmountEur ?? 0);
+
+        let expenseAmt = 0;
+        if (op.frequency === 'once') {
+          expenseAmt = baseExpense * opInflationMult;
+        } else {
+          const startM = Math.max(0, w.rawStartMonthOffset);
+          const startMult = op.adjustForInflation
+            ? Math.pow(monthlyInflationFactor, startM)
+            : 1;
+          let ongoingMult = 1;
+          if (op.expenseAnnualChangeEnabled) {
+            const annualPct =
+              typeof op.expenseAnnualChangePct === 'number' &&
+              Number.isFinite(op.expenseAnnualChangePct)
+                ? op.expenseAnnualChangePct
+                : inflationPct;
+            const yearsSinceStart = Math.max(0, m - startM) / 12;
+            ongoingMult = Math.pow(
+              Math.max(0.01, 1 + annualPct / 100),
+              yearsSinceStart,
+            );
+          }
+          expenseAmt = baseExpense * startMult * ongoingMult;
+        }
 
         const { unmetShortfallEur } = withdrawFromCashPool(
           fundingAsset,
