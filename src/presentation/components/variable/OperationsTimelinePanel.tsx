@@ -32,6 +32,7 @@ import {
   type CatalogProviderVariant,
   type TaxTreatment,
 } from '../../../domain/models/asset';
+import { DEFAULT_INFLATION_RATE_PCT } from '../../../domain/models/historical';
 import {
   DEFAULT_CHAIN_OFFSET_YEARS,
   DEFAULT_CUSTOM_TAX_RATE_PCT,
@@ -80,6 +81,7 @@ import {
   detectOperationTaxability,
   resolveTaxDefinition,
 } from '../../../domain/services/taxEngine';
+import { loadWorkspaceUiState } from '../../../infrastructure/storage/workspaceUiRepository';
 import {
   formatCompactEur,
   formatEur,
@@ -105,6 +107,7 @@ interface OperationsTimelinePanelProps {
     Record<string, Readonly<Record<string, number>>>
   >;
   readonly projectedBalancesTimeline?: readonly ProjectedBalanceSnapshot[];
+  readonly inflationRatePct?: number;
   readonly onOpenTaxSettings?: () => void;
   readonly onNotify?: (
     message: string,
@@ -180,6 +183,28 @@ interface CatalogPickerTarget {
   readonly initialCategory: AssetCategoryId;
   readonly previousSelectionKey: string;
   readonly removeLineOnCancel: boolean;
+}
+
+interface HorizonSummaryRow {
+  readonly id: string;
+  readonly label: string;
+  readonly baseEur: number;
+  readonly nominalEur: number;
+}
+
+interface HorizonSummaryData {
+  readonly title: string;
+  readonly periodBadge: string;
+  readonly totalLabel: string;
+  readonly baseTotalEur: number;
+  readonly nominalTotalEur: number;
+  readonly showsIpc: boolean;
+  readonly isApprox: boolean;
+  readonly footnote?: string;
+  readonly primaryRowsTitle?: string;
+  readonly primaryRows: readonly HorizonSummaryRow[];
+  readonly secondaryRowsTitle?: string;
+  readonly secondaryRows?: readonly HorizonSummaryRow[];
 }
 
 const KIND_META: Record<
@@ -282,6 +307,76 @@ function rgbToRgba(rgb: string, alpha: number): string {
   return `rgba(${match[0]}, ${match[1]}, ${match[2]}, ${alpha})`;
 }
 
+/**
+ * Calcula el número de ejecuciones y el factor acumulado de inflación (+IPC)
+ * para una operación finita entre `startDate` y `endDate`. Devuelve `null` si es infinita.
+ */
+function computeScheduleMultipliers(
+  frequency: OperationFrequency,
+  startDate: string,
+  endDate: string | null,
+  todayKey: string,
+  inflationRatePct: number,
+): {
+  readonly executions: number;
+  readonly baseMultiplier: number;
+  readonly ipcMultiplier: number;
+  readonly periodLabel: string;
+} | null {
+  if (!isValidDateKey(startDate)) return null;
+
+  const inflRate = Math.max(0, inflationRatePct) / 100;
+
+  if (frequency === 'once') {
+    const m = Math.max(0, signedMonthsBetweenDateKeys(todayKey, startDate));
+    const ipcFactor = inflRate > 0 ? Math.pow(1 + inflRate, m / 12) : 1;
+    return {
+      executions: 1,
+      baseMultiplier: 1,
+      ipcMultiplier: ipcFactor,
+      periodLabel: '1 ejecución',
+    };
+  }
+
+  if (!endDate || !isValidDateKey(endDate) || endDate < startDate) {
+    return null;
+  }
+
+  const startM = signedMonthsBetweenDateKeys(todayKey, startDate);
+  const endM = signedMonthsBetweenDateKeys(todayKey, endDate);
+  const step = frequency === 'annual' ? 12 : 1;
+
+  const offsets: number[] = [];
+  if (endM <= startM) {
+    offsets.push(Math.max(0, startM));
+  } else {
+    for (let m = startM + 1; m <= endM; m += step) {
+      offsets.push(Math.max(0, m));
+    }
+    if (offsets.length === 0) {
+      offsets.push(Math.max(0, startM));
+    }
+  }
+
+  let ipcSum = 0;
+  for (const m of offsets) {
+    ipcSum += inflRate > 0 ? Math.pow(1 + inflRate, m / 12) : 1;
+  }
+
+  const count = offsets.length;
+  const periodLabel =
+    frequency === 'monthly'
+      ? `${count} ${count === 1 ? 'mes' : 'meses'}`
+      : `${count} ${count === 1 ? 'año' : 'años'}`;
+
+  return {
+    executions: count,
+    baseMultiplier: count,
+    ipcMultiplier: ipcSum,
+    periodLabel,
+  };
+}
+
 export function OperationsTimelinePanel({
   privacyMode,
   isDesktop = false,
@@ -292,6 +387,7 @@ export function OperationsTimelinePanel({
   transferMetricsByOpId = {},
   preTransferBalancesByOpId = {},
   projectedBalancesTimeline = [],
+  inflationRatePct: inflationRatePctProp,
   onOpenTaxSettings,
   onNotify,
 }: OperationsTimelinePanelProps) {
@@ -322,6 +418,21 @@ export function OperationsTimelinePanel({
   const [expandedOpId, setExpandedOpId] = useState<string | null>(null);
   const detailRowRefs = useRef<Record<string, HTMLDivElement | null>>({});
   const ignoreScrollUntilRef = useRef<number>(0);
+
+  // Sincroniza el % de inflación con el configurado por el usuario en el panel del gráfico
+  const activeInflationPct = useMemo(() => {
+    if (
+      typeof inflationRatePctProp === 'number' &&
+      Number.isFinite(inflationRatePctProp) &&
+      inflationRatePctProp >= 0
+    ) {
+      return inflationRatePctProp;
+    }
+    return (
+      loadWorkspaceUiState().variable.inflationRatePct ??
+      DEFAULT_INFLATION_RATE_PCT
+    );
+  }, [editor, inflationRatePctProp, projectedBalancesTimeline]);
 
   useEffect(() => {
     if (!editor || catalogPicker !== null) return;
@@ -1154,6 +1265,323 @@ export function OperationsTimelinePanel({
     editor,
     estimatedBalancesAtOpDate,
     estimatedInvestedPoolAtOpDate,
+  ]);
+
+  // Resumen acumulado a fecha de fin (Compras, Ventas, Transferencias y Gastos finitos; excluido si va a ∞)
+  const editorHorizonSummary = useMemo<HorizonSummaryData | null>(() => {
+    if (!editor) return null;
+    if (editor.frequency !== 'once' && editor.endMode === 'next_operation') {
+      return null;
+    }
+
+    const sched = computeScheduleMultipliers(
+      editor.frequency,
+      previewStartDate,
+      editor.frequency === 'once' ? previewStartDate : previewEndDate,
+      todayKey,
+      activeInflationPct,
+    );
+    if (!sched) return null;
+
+    const getLineLabel = (draft: DraftLine): string => {
+      if (draft.selectionKey === SALARY_CASH_ID) return SALARY_CASH_NAME;
+      const h = state.holdings.find((x) => x.id === draft.selectionKey);
+      if (h) return h.name;
+      const planned = plannedSimAssets.find(
+        (a) => a.assetId === draft.selectionKey,
+      );
+      if (planned) return planned.assetName;
+      if (
+        draft.selectionKey === CATALOG_SELECTION_KEY &&
+        draft.catalogSelection
+      ) {
+        return draft.catalogSelection.assetName;
+      }
+      return (
+        draft.customName.trim() ||
+        `Nuevo ${CATEGORY_METADATA[draft.customCategory].shortLabel}`
+      );
+    };
+
+    const aggregateRows = (
+      entries: readonly {
+        readonly key: string;
+        readonly label: string;
+        readonly baseEur: number;
+        readonly nominalEur: number;
+      }[],
+    ): HorizonSummaryRow[] => {
+      const map = new Map<
+        string,
+        { label: string; baseEur: number; nominalEur: number }
+      >();
+      for (const e of entries) {
+        if (e.baseEur <= 0 && e.nominalEur <= 0) continue;
+        const prev = map.get(e.key);
+        if (prev) {
+          prev.baseEur = roundTo2(prev.baseEur + e.baseEur);
+          prev.nominalEur = roundTo2(prev.nominalEur + e.nominalEur);
+        } else {
+          map.set(e.key, {
+            label: e.label,
+            baseEur: roundTo2(e.baseEur),
+            nominalEur: roundTo2(e.nominalEur),
+          });
+        }
+      }
+      return [...map.entries()].map(([id, v]) => ({
+        id,
+        label: v.label,
+        baseEur: v.baseEur,
+        nominalEur: v.nominalEur,
+      }));
+    };
+
+    const targetDateLabel =
+      editor.frequency === 'once'
+        ? formatDateFull(previewStartDate)
+        : previewEndDate
+          ? formatDateFull(previewEndDate)
+          : '';
+
+    const ipcRateLabel = `+IPC ${activeInflationPct.toLocaleString('es-ES')}%`;
+
+    // 1. GASTO
+    if (editor.kind === 'expense') {
+      const perExec = parsePositiveNumber(editor.expenseAmountText);
+      if (perExec <= 0) return null;
+      const baseTotal = roundTo2(perExec * sched.baseMultiplier);
+      const showsIpc =
+        editor.adjustForInflation &&
+        activeInflationPct > 0 &&
+        Math.abs(sched.ipcMultiplier - sched.baseMultiplier) > 0.001;
+      const nominalTotal = showsIpc
+        ? roundTo2(perExec * sched.ipcMultiplier)
+        : baseTotal;
+
+      return {
+        title:
+          editor.frequency === 'once'
+            ? `Resumen del gasto (${targetDateLabel})`
+            : `Resumen a fecha de fin (${targetDateLabel})`,
+        periodBadge: showsIpc
+          ? `${sched.periodLabel} · ${ipcRateLabel}`
+          : sched.periodLabel,
+        totalLabel: 'Total gastado',
+        baseTotalEur: baseTotal,
+        nominalTotalEur: nominalTotal,
+        showsIpc,
+        isApprox: false,
+        primaryRows: [],
+      };
+    }
+
+    // 2. TRANSFERENCIA (siempre única)
+    if (editor.kind === 'transfer' && transferPreview) {
+      const isSrcPct = editor.transferSourceMode === 'percent';
+      const showsIpc =
+        !isSrcPct &&
+        editor.adjustForInflation &&
+        activeInflationPct > 0 &&
+        Math.abs(sched.ipcMultiplier - 1) > 0.001;
+      const mult = showsIpc ? sched.ipcMultiplier : 1;
+
+      const srcRows = aggregateRows(
+        editor.sourceLines.map((line) => {
+          const base = transferPreview.sourceById.get(line.id)?.estimatedEur ?? 0;
+          return {
+            key: `src-${line.selectionKey}-${getLineLabel(line)}`,
+            label: getLineLabel(line),
+            baseEur: base,
+            nominalEur: roundTo2(base * mult),
+          };
+        }),
+      );
+
+      const dstRows = aggregateRows(
+        editor.lines.map((line) => {
+          const base = transferPreview.destById.get(line.id)?.estimatedEur ?? 0;
+          return {
+            key: `dst-${line.selectionKey}-${getLineLabel(line)}`,
+            label: getLineLabel(line),
+            baseEur: base,
+            nominalEur: roundTo2(base * mult),
+          };
+        }),
+      );
+
+      const baseTotal = transferPreview.totalSourceEur;
+      if (baseTotal <= 0 && srcRows.length === 0 && dstRows.length === 0) {
+        return null;
+      }
+
+      return {
+        title: `Resumen de la transferencia (${targetDateLabel})`,
+        periodBadge: showsIpc ? `Única · ${ipcRateLabel}` : 'Única',
+        totalLabel: 'Total transferido (bruto)',
+        baseTotalEur: baseTotal,
+        nominalTotalEur: roundTo2(baseTotal * mult),
+        showsIpc,
+        isApprox: isSrcPct,
+        primaryRowsTitle: 'Retirado de orígenes',
+        primaryRows: srcRows,
+        secondaryRowsTitle: 'Ingresado en destinos (bruto)',
+        secondaryRows: dstRows,
+      };
+    }
+
+    // 3. COMPRA
+    if (editor.kind === 'buy' && buySellPreview) {
+      const isPct = editor.opValueMode === 'percent';
+      const cashflowTracksIpc =
+        simulationPlan.cashflow.salaryTracksInflation &&
+        simulationPlan.cashflow.expensesTrackInflation;
+      const tracksIpc = isPct
+        ? editor.frequency !== 'once' && cashflowTracksIpc
+        : editor.adjustForInflation;
+      const showsIpc =
+        tracksIpc &&
+        activeInflationPct > 0 &&
+        Math.abs(sched.ipcMultiplier - sched.baseMultiplier) > 0.001;
+
+      const assetRows = aggregateRows(
+        editor.lines.map((line) => {
+          const perExec = buySellPreview.byId.get(line.id)?.estimatedEur ?? 0;
+          const base = roundTo2(perExec * sched.baseMultiplier);
+          const nom = showsIpc ? roundTo2(perExec * sched.ipcMultiplier) : base;
+          return {
+            key: `buy-${line.selectionKey}-${getLineLabel(line)}`,
+            label: getLineLabel(line),
+            baseEur: base,
+            nominalEur: nom,
+          };
+        }),
+      );
+
+      const baseTotal = roundTo2(
+        assetRows.reduce((sum, r) => sum + r.baseEur, 0),
+      );
+      const nominalTotal = roundTo2(
+        assetRows.reduce((sum, r) => sum + r.nominalEur, 0),
+      );
+      if (baseTotal <= 0) return null;
+
+      return {
+        title:
+          editor.frequency === 'once'
+            ? `Resumen de la compra (${targetDateLabel})`
+            : `Resumen a fecha de fin (${targetDateLabel})`,
+        periodBadge: showsIpc
+          ? `${sched.periodLabel} · ${ipcRateLabel}`
+          : sched.periodLabel,
+        totalLabel: 'Total invertido (aportaciones)',
+        baseTotalEur: baseTotal,
+        nominalTotalEur: nominalTotal,
+        showsIpc,
+        isApprox: isPct,
+        primaryRowsTitle: 'Ingresado en cada activo',
+        primaryRows: assetRows,
+        footnote:
+          editor.frequency !== 'once'
+            ? 'Suma de capital aportado (sin contar la rentabilidad futura del activo).'
+            : undefined,
+      };
+    }
+
+    // 4. VENTA / RETIRADA (finita)
+    if (editor.kind === 'sell' && buySellPreview) {
+      const isPct = editor.opValueMode === 'percent';
+      const basisWord = editor.amountBasis === 'net' ? 'netos' : 'brutos';
+      const showsIpc =
+        !isPct &&
+        editor.adjustForInflation &&
+        activeInflationPct > 0 &&
+        Math.abs(sched.ipcMultiplier - sched.baseMultiplier) > 0.001;
+
+      if (editor.sellAllocationMode === 'proportional') {
+        const perExec = buySellPreview.propEstimatedEur;
+        if (perExec <= 0) return null;
+        const baseTotal = roundTo2(perExec * sched.baseMultiplier);
+        const nominalTotal = showsIpc
+          ? roundTo2(perExec * sched.ipcMultiplier)
+          : baseTotal;
+
+        return {
+          title:
+            editor.frequency === 'once'
+              ? `Resumen de la venta (${targetDateLabel})`
+              : `Resumen a fecha de fin (${targetDateLabel})`,
+          periodBadge: showsIpc
+            ? `${sched.periodLabel} · ${ipcRateLabel}`
+            : sched.periodLabel,
+          totalLabel: `Total retirado (${basisWord})`,
+          baseTotalEur: baseTotal,
+          nominalTotalEur: nominalTotal,
+          showsIpc,
+          isApprox: isPct,
+          primaryRows: [],
+          footnote: isPct
+            ? 'Estimación orientativa basada en el patrimonio proyectado al inicio (el importe real variará según evolucione el saldo).'
+            : 'Repartido proporcionalmente entre tus inversiones activas.',
+        };
+      }
+
+      const assetRows = aggregateRows(
+        editor.lines.map((line) => {
+          const perExec = buySellPreview.byId.get(line.id)?.estimatedEur ?? 0;
+          const base = roundTo2(perExec * sched.baseMultiplier);
+          const nom = showsIpc ? roundTo2(perExec * sched.ipcMultiplier) : base;
+          return {
+            key: `sell-${line.selectionKey}-${getLineLabel(line)}`,
+            label: getLineLabel(line),
+            baseEur: base,
+            nominalEur: nom,
+          };
+        }),
+      );
+
+      const baseTotal = roundTo2(
+        assetRows.reduce((sum, r) => sum + r.baseEur, 0),
+      );
+      const nominalTotal = roundTo2(
+        assetRows.reduce((sum, r) => sum + r.nominalEur, 0),
+      );
+      if (baseTotal <= 0) return null;
+
+      return {
+        title:
+          editor.frequency === 'once'
+            ? `Resumen de la venta (${targetDateLabel})`
+            : `Resumen a fecha de fin (${targetDateLabel})`,
+        periodBadge: showsIpc
+          ? `${sched.periodLabel} · ${ipcRateLabel}`
+          : sched.periodLabel,
+        totalLabel: `Total retirado (${basisWord})`,
+        baseTotalEur: baseTotal,
+        nominalTotalEur: nominalTotal,
+        showsIpc,
+        isApprox: isPct,
+        primaryRowsTitle: `Retirado de cada activo (${basisWord})`,
+        primaryRows: assetRows,
+        footnote: isPct
+          ? 'Estimación orientativa según el saldo proyectado al inicio (el % real se aplica al saldo de cada periodo).'
+          : undefined,
+      };
+    }
+
+    return null;
+  }, [
+    activeInflationPct,
+    buySellPreview,
+    editor,
+    plannedSimAssets,
+    previewEndDate,
+    previewStartDate,
+    simulationPlan.cashflow.expensesTrackInflation,
+    simulationPlan.cashflow.salaryTracksInflation,
+    state.holdings,
+    todayKey,
+    transferPreview,
   ]);
 
   const handleSelectGanttBlock = (opId: string) => {
@@ -2455,7 +2883,7 @@ export function OperationsTimelinePanel({
                           ? 'Ej: Vivir de rentas, Retirada parcial...'
                           : editor.kind === 'transfer'
                             ? 'Ej: Escudo RF (20% ACWI → Bonos)...'
-                            : 'Ej: Aporte mensual, Rebalanceo...'
+                            : 'Ej: Aporte mensual, Colchón remunerado...'
                     }
                     value={editor.name}
                     onChange={(e) =>
@@ -3910,6 +4338,128 @@ export function OperationsTimelinePanel({
                   </div>
                 )}
 
+                {/* 8.5 Resumen acumulado a fecha de fin (oculto automáticamente en operaciones hasta ∞) */}
+                {editorHorizonSummary && (
+                  <div className="space-y-2 rounded-xl border border-indigo-500/35 bg-indigo-500/7 p-2.5 dark:bg-indigo-950/35">
+                    <div className="flex flex-wrap items-center justify-between gap-1.5">
+                      <span className="text-[10px] font-bold tracking-wider text-indigo-700 uppercase dark:text-indigo-300">
+                        {editorHorizonSummary.title}
+                      </span>
+                      <span className="tabular-nums-pro rounded-full bg-indigo-500/15 px-2 py-0.5 text-[9px] font-bold text-indigo-700 dark:text-indigo-200">
+                        {editorHorizonSummary.periodBadge}
+                      </span>
+                    </div>
+
+                    <div className="flex flex-wrap items-baseline justify-between gap-2 rounded-lg bg-white/80 px-2.5 py-1.5 dark:bg-slate-900/75">
+                      <span className="text-[11px] font-medium text-slate-600 dark:text-slate-300">
+                        {editorHorizonSummary.totalLabel}
+                      </span>
+                      <div className="tabular-nums-pro text-right">
+                        <span className="text-xs font-bold text-slate-900 dark:text-white">
+                          {editorHorizonSummary.isApprox ? '≈ ' : ''}
+                          {formatEur(
+                            editorHorizonSummary.baseTotalEur,
+                            privacyMode,
+                          )}
+                        </span>
+                        {editorHorizonSummary.showsIpc && (
+                          <span className="ml-1.5 text-[10px] font-semibold text-amber-600 dark:text-amber-300">
+                            (con +IPC: ≈{' '}
+                            {formatEur(
+                              editorHorizonSummary.nominalTotalEur,
+                              privacyMode,
+                            )}
+                            )
+                          </span>
+                        )}
+                      </div>
+                    </div>
+
+                    {editorHorizonSummary.primaryRows.length > 0 && (
+                      <div className="space-y-1">
+                        {editorHorizonSummary.primaryRowsTitle && (
+                          <p className="text-[10px] font-semibold text-slate-500 dark:text-slate-400">
+                            {editorHorizonSummary.primaryRowsTitle}:
+                          </p>
+                        )}
+                        <div className="divide-y divide-slate-200/70 rounded-lg border border-slate-200/80 bg-white/75 dark:divide-slate-800 dark:border-slate-800 dark:bg-slate-900/65">
+                          {editorHorizonSummary.primaryRows.map((row) => (
+                            <div
+                              key={row.id}
+                              className="flex items-center justify-between gap-2 px-2.5 py-1 text-[10px]"
+                            >
+                              <span className="min-w-0 truncate font-medium text-slate-700 dark:text-slate-200">
+                                {row.label}
+                              </span>
+                              <span className="tabular-nums-pro shrink-0 text-right">
+                                <strong className="text-slate-900 dark:text-white">
+                                  {editorHorizonSummary.isApprox ? '≈ ' : ''}
+                                  {formatEur(row.baseEur, privacyMode)}
+                                </strong>
+                                {editorHorizonSummary.showsIpc && (
+                                  <span className="ml-1 font-semibold text-amber-600 dark:text-amber-300">
+                                    (+IPC: ≈{' '}
+                                    {formatCompactEur(
+                                      row.nominalEur,
+                                      privacyMode,
+                                    )}
+                                    )
+                                  </span>
+                                )}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    {editorHorizonSummary.secondaryRows &&
+                      editorHorizonSummary.secondaryRows.length > 0 && (
+                        <div className="space-y-1">
+                          {editorHorizonSummary.secondaryRowsTitle && (
+                            <p className="text-[10px] font-semibold text-slate-500 dark:text-slate-400">
+                              {editorHorizonSummary.secondaryRowsTitle}:
+                            </p>
+                          )}
+                          <div className="divide-y divide-slate-200/70 rounded-lg border border-slate-200/80 bg-white/75 dark:divide-slate-800 dark:border-slate-800 dark:bg-slate-900/65">
+                            {editorHorizonSummary.secondaryRows.map((row) => (
+                              <div
+                                key={row.id}
+                                className="flex items-center justify-between gap-2 px-2.5 py-1 text-[10px]"
+                              >
+                                <span className="min-w-0 truncate font-medium text-slate-700 dark:text-slate-200">
+                                  {row.label}
+                                </span>
+                                <span className="tabular-nums-pro shrink-0 text-right">
+                                  <strong className="text-slate-900 dark:text-white">
+                                    {editorHorizonSummary.isApprox ? '≈ ' : ''}
+                                    {formatEur(row.baseEur, privacyMode)}
+                                  </strong>
+                                  {editorHorizonSummary.showsIpc && (
+                                    <span className="ml-1 font-semibold text-amber-600 dark:text-amber-300">
+                                      (+IPC: ≈{' '}
+                                      {formatCompactEur(
+                                        row.nominalEur,
+                                        privacyMode,
+                                      )}
+                                      )
+                                    </span>
+                                  )}
+                                </span>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+
+                    {editorHorizonSummary.footnote && (
+                      <p className="text-[10px] text-slate-500 dark:text-slate-400">
+                        {editorHorizonSummary.footnote}
+                      </p>
+                    )}
+                  </div>
+                )}
+
                 {/* 9. Impuestos */}
                 {(editor.kind === 'sell' || editor.kind === 'transfer') && (
                   <div className="space-y-2 rounded-xl border border-amber-500/35 bg-amber-500/8 p-2.5">
@@ -4381,7 +4931,7 @@ export function OperationsTimelinePanel({
             </div>
           </div>
 
-          {/* Desglose compacto con estado Activa / Finalizada / ∞ y acciones */}
+          {/* Desglose compacto con estado Activa / Finalizada / ∞, acumulado a fin y acciones */}
           <div className="divide-y divide-slate-100 rounded-xl border border-slate-200/80 dark:divide-slate-800/70 dark:border-slate-800">
             {ganttItems.map((item) => {
               const op = item.operation;
@@ -4433,6 +4983,54 @@ export function OperationsTimelinePanel({
               const isInfinite = item.resolved.isOpenEnded;
               const opSources =
                 op.kind === 'transfer' ? getTransferSourceLines(op) : [];
+
+              // Acumulado total a fecha de fin para operaciones finitas (nunca si van a ∞)
+              const rowSched =
+                !isInfinite && op.kind !== 'transfer'
+                  ? computeScheduleMultipliers(
+                      op.frequency,
+                      item.resolved.startDate,
+                      op.frequency === 'once'
+                        ? item.resolved.startDate
+                        : item.resolved.endDate,
+                      todayKey,
+                      activeInflationPct,
+                    )
+                  : null;
+
+              const rowTracksIpc =
+                op.kind === 'buy' && isOpPct
+                  ? op.frequency !== 'once' &&
+                    simulationPlan.cashflow.salaryTracksInflation &&
+                    simulationPlan.cashflow.expensesTrackInflation
+                  : op.adjustForInflation && !isOpPct;
+
+              const rowShowsIpc =
+                Boolean(rowSched) &&
+                rowTracksIpc &&
+                activeInflationPct > 0 &&
+                rowSched !== null &&
+                Math.abs(rowSched.ipcMultiplier - rowSched.baseMultiplier) >
+                  0.001;
+
+              const showRowAccumulated =
+                rowSched !== null &&
+                opTotalEur > 0 &&
+                (op.frequency !== 'once' || rowShowsIpc);
+
+              const rowBaseAccumEur =
+                rowSched !== null ? roundTo2(opTotalEur * rowSched.baseMultiplier) : 0;
+              const rowNominalAccumEur =
+                rowSched !== null && rowShowsIpc
+                  ? roundTo2(opTotalEur * rowSched.ipcMultiplier)
+                  : rowBaseAccumEur;
+
+              const rowAccumLabel =
+                op.kind === 'buy'
+                  ? 'Total invertido'
+                  : op.kind === 'sell'
+                    ? 'Total retirado'
+                    : 'Total gastado';
 
               return (
                 <div
@@ -4557,6 +5155,24 @@ export function OperationsTimelinePanel({
                             : ''}
                         </strong>
                       </p>
+
+                      {showRowAccumulated && rowSched && (
+                        <p className="tabular-nums-pro mt-0.5 text-[10px] text-indigo-600/90 dark:text-indigo-300/90">
+                          {rowAccumLabel} ({rowSched.periodLabel}):{' '}
+                          <strong>
+                            {isOpPct ? '≈ ' : ''}
+                            {formatCompactEur(rowBaseAccumEur, privacyMode)}
+                          </strong>
+                          {rowShowsIpc && (
+                            <span className="ml-1 text-amber-600 dark:text-amber-300">
+                              · con +IPC ({activeInflationPct.toLocaleString('es-ES')}%): ≈{' '}
+                              <strong>
+                                {formatCompactEur(rowNominalAccumEur, privacyMode)}
+                              </strong>
+                            </span>
+                          )}
+                        </p>
+                      )}
                     </div>
 
                     <div className="flex shrink-0 items-center gap-0.5">
