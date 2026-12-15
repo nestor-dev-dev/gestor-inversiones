@@ -692,6 +692,17 @@ export function VariableWorkspaceView({
     dismissInspector();
   }, [dismissInspector, state.holdings]);
 
+  const handleSelectCashOnly = useCallback(() => {
+    const next: Record<string, boolean> = { [SALARY_CASH_ID]: false };
+    for (const h of state.holdings) {
+      next[h.id] =
+        h.category === 'remunerated_account' ||
+        h.category === 'non_remunerated_account';
+    }
+    setEnabledOverrides(next);
+    dismissInspector();
+  }, [dismissInspector, state.holdings]);
+
   const handleSelectAllHoldings = useCallback(() => {
     const next: Record<string, boolean> = { [SALARY_CASH_ID]: true };
     for (const h of state.holdings) {
@@ -2406,13 +2417,20 @@ export function VariableWorkspaceView({
                 </div>
 
                 {performanceSummary.items.length > 0 && (
-                  <div className="flex items-center gap-1">
+                  <div className="flex flex-wrap items-center gap-1">
                     <button
                       type="button"
                       onClick={handleSelectInvestmentsOnly}
                       className="rounded-lg border border-slate-200 bg-slate-50 px-2 py-0.5 text-[10px] font-semibold text-slate-600 hover:bg-slate-100 sm:py-1 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700"
                     >
                       Solo inversiones
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleSelectCashOnly}
+                      className="rounded-lg border border-slate-200 bg-slate-50 px-2 py-0.5 text-[10px] font-semibold text-slate-600 hover:bg-slate-100 sm:py-1 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700"
+                    >
+                      Solo efectivo
                     </button>
                     <button
                       type="button"
