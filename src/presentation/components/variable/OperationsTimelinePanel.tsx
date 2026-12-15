@@ -176,8 +176,9 @@ const KIND_META: Record<
   },
   sell: {
     label: 'Venta',
-    cardBgClass: 'border-amber-500/40 bg-amber-500/10 hover:bg-amber-500/15',
-    dotColor: '#f59e0b',
+    cardBgClass:
+      'border-orange-500/55 bg-orange-500/10 hover:bg-orange-500/15',
+    dotColor: '#f97316',
   },
   transfer: {
     label: 'Transferencia',
@@ -2616,20 +2617,6 @@ export function OperationsTimelinePanel({
                       Math.round((item.topPct / 100) * timelineHeightPx),
                     );
 
-                    const saleCustomStyle =
-                      op.kind === 'sell' && saleMetric
-                        ? {
-                            borderColor: rgbToRgba(
-                              saleMetric.rateStyle.rgbColor,
-                              0.55,
-                            ),
-                            backgroundColor: rgbToRgba(
-                              saleMetric.rateStyle.rgbColor,
-                              0.12,
-                            ),
-                          }
-                        : undefined;
-
                     return (
                       <button
                         key={op.id}
@@ -2641,7 +2628,6 @@ export function OperationsTimelinePanel({
                           height: isOnce ? 'auto' : `${proportionalPx}px`,
                           left: `calc(${leftPct}% + 2px)`,
                           width: `calc(${widthPct}% - 4px)`,
-                          ...saleCustomStyle,
                         }}
                         title={`Ir a ${op.name} (${formatDateShort(item.resolved.startDate)}${
                           isOnce
@@ -2650,9 +2636,7 @@ export function OperationsTimelinePanel({
                               ? ' → ∞'
                               : ` → ${formatDateShort(item.resolved.endDate)}`
                         })`}
-                        className={`group absolute flex flex-col justify-between overflow-hidden rounded-xl border px-2 py-1 text-left transition-all ${
-                          saleCustomStyle ? '' : meta.cardBgClass
-                        } ${
+                        className={`group absolute flex flex-col justify-between overflow-hidden rounded-xl border px-2 py-1 text-left transition-all ${meta.cardBgClass} ${
                           isExpanded
                             ? 'z-10 ring-2 ring-indigo-500/70'
                             : 'z-0'
@@ -2674,7 +2658,7 @@ export function OperationsTimelinePanel({
                                 className="h-3 w-3 shrink-0"
                                 style={{
                                   color:
-                                    saleMetric?.rateStyle.rgbColor ?? '#f59e0b',
+                                    saleMetric?.rateStyle.rgbColor ?? '#f97316',
                                 }}
                               />
                             )}
