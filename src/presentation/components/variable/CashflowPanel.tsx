@@ -26,6 +26,7 @@ import {
 } from '../../../domain/services/simulationEngine';
 import { addYearsToDateKey } from '../../../domain/services/timelineProjection';
 import { formatEur } from '../../utils/formatters';
+import { TouchSafeRangeSlider } from './TouchSafeRangeSlider';
 
 interface CashflowPanelProps {
   readonly privacyMode: boolean;
@@ -402,7 +403,7 @@ export function CashflowPanel({ privacyMode }: CashflowPanelProps) {
       </div>
 
       {/* Bloque SUELDO */}
-      <div className="space-y-1.5">
+      <div className="space-y-1">
         <div className="flex items-center justify-between gap-2">
           <label
             htmlFor="cashflow-salary-input"
@@ -426,20 +427,19 @@ export function CashflowPanel({ privacyMode }: CashflowPanelProps) {
           </div>
         </div>
 
-        <input
-          type="range"
+        <TouchSafeRangeSlider
           min={0}
           max={salarySliderMaxDisplay}
           step={isAnnual ? 600 : 50}
           value={Math.min(displaySalary, salarySliderMaxDisplay)}
-          aria-label="Deslizador de sueldo neto"
-          onChange={(e) => handleSalaryDisplayChange(Number(e.target.value))}
-          className="h-1.5 w-full cursor-pointer appearance-none rounded-lg bg-slate-200 accent-emerald-500 dark:bg-slate-800"
+          ariaLabel="Deslizador de sueldo neto"
+          tone="emerald"
+          onChange={handleSalaryDisplayChange}
         />
       </div>
 
       {/* Bloque GASTOS (nunca supera el sueldo) */}
-      <div className="space-y-1.5">
+      <div className="space-y-1">
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-1.5">
             <label
@@ -472,18 +472,15 @@ export function CashflowPanel({ privacyMode }: CashflowPanelProps) {
           </div>
         </div>
 
-        <input
-          type="range"
+        <TouchSafeRangeSlider
           min={0}
           max={Math.max(1, displaySalary)}
           step={isAnnual ? 120 : 10}
           disabled={displaySalary <= 0}
           value={Math.min(displayExpenses, displaySalary)}
-          aria-label="Deslizador de gastos totales"
-          onChange={(e) =>
-            handleTotalExpensesDisplayChange(Number(e.target.value))
-          }
-          className="h-1.5 w-full cursor-pointer appearance-none rounded-lg bg-slate-200 accent-amber-500 disabled:opacity-40 dark:bg-slate-800"
+          ariaLabel="Deslizador de gastos totales"
+          tone="amber"
+          onChange={handleTotalExpensesDisplayChange}
         />
 
         <button
@@ -565,21 +562,18 @@ export function CashflowPanel({ privacyMode }: CashflowPanelProps) {
                       </button>
                     </div>
 
-                    <input
-                      type="range"
+                    <TouchSafeRangeSlider
                       min={0}
                       max={Math.max(1, itemMaxDisplay)}
                       step={isAnnual ? 60 : 5}
                       disabled={itemMaxDisplay <= 0}
                       value={Math.min(itemDisplay, itemMaxDisplay)}
-                      aria-label={`Deslizador de ${item.name}`}
-                      onChange={(e) =>
-                        handleExpenseItemAmountChange(
-                          item.id,
-                          Number(e.target.value),
-                        )
+                      ariaLabel={`Deslizador de ${item.name}`}
+                      tone="amber"
+                      size="sm"
+                      onChange={(nextVal) =>
+                        handleExpenseItemAmountChange(item.id, nextVal)
                       }
-                      className="h-1 w-full cursor-pointer appearance-none rounded-lg bg-slate-200 accent-amber-500 disabled:opacity-35 dark:bg-slate-800"
                     />
                   </div>
                 );

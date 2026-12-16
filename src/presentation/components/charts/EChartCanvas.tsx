@@ -32,7 +32,7 @@ interface EChartCanvasProps {
   readonly onZoomChange?: (next: ChartZoomWindow) => void;
   /** Notifica el valor del eje X del punto actualmente inspeccionado (hover/touch) */
   readonly onAxisPointChange?: (axisValue: number | string | null) => void;
-  /** Notifica cuando el usuario hace clic (sin arrastrar) para fijar el punto en el inspector */
+  /** Notifica cuando el usuario hace clic o toque limpio para fijar el punto en el inspector */
   readonly onAxisPointPin?: (axisValue: number | string) => void;
   /**
    * Comparador de rango entre 2 puntos:
@@ -240,6 +240,9 @@ export function EChartCanvas({
   const minZoomSpanRef = useRef(minZoomSpan);
   const zoomRef = useRef<ChartZoomWindow>(zoomWindow ?? { start: 0, end: 100 });
   const lastTouchTimeRef = useRef(0);
+  const lastScrollYRef = useRef(
+    typeof window !== 'undefined' ? window.scrollY : 0,
+  );
   const lastReportedAxisValRef = useRef<number | string | null>(null);
   const lastReportedRangeRef = useRef<readonly [number, number] | null>(null);
   const lastMouseDraggedRef = useRef(false);
@@ -369,12 +372,27 @@ export function EChartCanvas({
     );
   };
 
+  /** Resuelve de forma síncrona el valor del eje X en un toque/clic (evita parpadeos en móvil) */
+  const pinPointAtClientCoords = (clientX: number, clientY: number) => {
+    inspectAtClientPoint(clientX, clientY);
+    const val = pixelToAxisX(clientX, clientY) ?? lastReportedAxisValRef.current;
+    if (val !== null) {
+      lastReportedAxisValRef.current = val;
+      lastReportedRangeRef.current = null;
+      lastScrollYRef.current =
+        typeof window !== 'undefined' ? window.scrollY : 0;
+      axisPointPinHandlerRef.current?.(val);
+    }
+  };
+
   const emitRangeChange = (rawA: number, rawB: number) => {
     const next: readonly [number, number] =
       rawA <= rawB ? [rawA, rawB] : [rawB, rawA];
     const prev = lastReportedRangeRef.current;
     if (prev && prev[0] === next[0] && prev[1] === next[1]) return;
     lastReportedRangeRef.current = next;
+    lastScrollYRef.current =
+      typeof window !== 'undefined' ? window.scrollY : 0;
     axisRangeHandlerRef.current?.(next);
   };
 
@@ -406,6 +424,8 @@ export function EChartCanvas({
     chart.on('legendselectchanged', handleLegendSelectChanged);
 
     const handleAxisPointer = (rawEvent: unknown) => {
+      // En móvil los gestos táctiles resuelven el punto de forma determinista sin ruido asíncrono
+      if (Date.now() - lastTouchTimeRef.current < 900) return;
       const ev = rawEvent as {
         axesInfo?: ReadonlyArray<{ value?: number | string }>;
       };
@@ -420,7 +440,7 @@ export function EChartCanvas({
     chart.on('updateAxisPointer', handleAxisPointer);
 
     const handleGlobalOut = () => {
-      if (Date.now() - lastTouchTimeRef.current < 800) return;
+      if (Date.now() - lastTouchTimeRef.current < 900) return;
       if (lastReportedAxisValRef.current !== null) {
         lastReportedAxisValRef.current = null;
         axisPointHandlerRef.current?.(null);
@@ -436,19 +456,60 @@ export function EChartCanvas({
     };
     zr.on('click', handleZrClick);
 
-    // Limpieza universal en TODOS los gráficos: al picar fuera o al scrollear se ocultan
-    // tooltips, axisPointers y estados de resaltado para evitar artefactos flotantes.
+    // Oculta tooltips/crosshair al tocar limpiamente fuera (no al deslizar para scrollear)
+    let outsideTap: {
+      readonly pointerId: number;
+      readonly startX: number;
+      readonly startY: number;
+    } | null = null;
+
     const handleOutsidePointerDown = (event: PointerEvent) => {
       const target = event.target as Node | null;
-      if (target && container.contains(target)) return;
+      if (target && container.contains(target)) {
+        outsideTap = null;
+        return;
+      }
       if (
         enableZoomRef.current &&
         target instanceof Element &&
         target.closest('[data-chart-inspector="true"]')
       ) {
+        outsideTap = null;
         return;
       }
-      dismissChartVisuals(true);
+      outsideTap = {
+        pointerId: event.pointerId,
+        startX: event.clientX,
+        startY: event.clientY,
+      };
+    };
+
+    const handleOutsidePointerMove = (event: PointerEvent) => {
+      if (!outsideTap || event.pointerId !== outsideTap.pointerId) return;
+      if (
+        Math.hypot(
+          event.clientX - outsideTap.startX,
+          event.clientY - outsideTap.startY,
+        ) > 10
+      ) {
+        outsideTap = null;
+      }
+    };
+
+    const handleOutsidePointerUp = (event: PointerEvent) => {
+      if (!outsideTap || event.pointerId !== outsideTap.pointerId) return;
+      const dist = Math.hypot(
+        event.clientX - outsideTap.startX,
+        event.clientY - outsideTap.startY,
+      );
+      outsideTap = null;
+      if (dist <= 10) {
+        dismissChartVisuals(true);
+      }
+    };
+
+    const handleOutsidePointerCancel = () => {
+      outsideTap = null;
     };
 
     const handleGlobalScroll = (event: Event) => {
@@ -464,6 +525,12 @@ export function EChartCanvas({
         return;
       }
 
+      if (enableZoomRef.current && typeof window !== 'undefined') {
+        const dy = Math.abs(window.scrollY - lastScrollYRef.current);
+        if (dy < 24) return;
+        lastScrollYRef.current = window.scrollY;
+      }
+
       dismissChartVisuals(!enableZoomRef.current);
     };
 
@@ -472,6 +539,13 @@ export function EChartCanvas({
     };
 
     document.addEventListener('pointerdown', handleOutsidePointerDown, true);
+    document.addEventListener('pointermove', handleOutsidePointerMove, true);
+    document.addEventListener('pointerup', handleOutsidePointerUp, true);
+    document.addEventListener(
+      'pointercancel',
+      handleOutsidePointerCancel,
+      true,
+    );
     window.addEventListener('scroll', handleGlobalScroll, {
       capture: true,
       passive: true,
@@ -488,6 +562,17 @@ export function EChartCanvas({
       document.removeEventListener(
         'pointerdown',
         handleOutsidePointerDown,
+        true,
+      );
+      document.removeEventListener(
+        'pointermove',
+        handleOutsidePointerMove,
+        true,
+      );
+      document.removeEventListener('pointerup', handleOutsidePointerUp, true);
+      document.removeEventListener(
+        'pointercancel',
+        handleOutsidePointerCancel,
         true,
       );
       window.removeEventListener('scroll', handleGlobalScroll, {
@@ -729,17 +814,13 @@ export function EChartCanvas({
     };
 
     const handleContainerClick = (event: MouseEvent) => {
-      if (Date.now() - lastTouchTimeRef.current < 600) return;
+      if (Date.now() - lastTouchTimeRef.current < 900) return;
       if (lastMouseDraggedRef.current) {
         lastMouseDraggedRef.current = false;
         return;
       }
 
-      inspectAtClientPoint(event.clientX, event.clientY);
-      if (lastReportedAxisValRef.current !== null) {
-        lastReportedRangeRef.current = null;
-        axisPointPinHandlerRef.current?.(lastReportedAxisValRef.current);
-      }
+      pinPointAtClientCoords(event.clientX, event.clientY);
     };
 
     let pinchState: {
@@ -817,6 +898,8 @@ export function EChartCanvas({
         const span = zoomRef.current.end - zoomRef.current.start;
         const shouldPan = !isPanLockedRef.current && span < 99.5;
 
+        // Esperamos a detectar si el gesto es toque limpio, scroll vertical o arrastre horizontal
+        // para que hacer scroll o apoyar un 2.º dedo no genere parpadeos ni cierres bruscos.
         singleTouch = {
           startX: t.clientX,
           startY: t.clientY,
@@ -825,16 +908,6 @@ export function EChartCanvas({
           mode: shouldPan ? 'pan' : 'scrub',
           didDrag: false,
         };
-
-        if (!shouldPan) {
-          inspectAtClientPoint(t.clientX, t.clientY);
-          if (lastReportedAxisValRef.current !== null) {
-            lastReportedRangeRef.current = null;
-            axisPointPinHandlerRef.current?.(lastReportedAxisValRef.current);
-          }
-        } else {
-          event.stopPropagation();
-        }
       }
     };
 
@@ -918,6 +991,11 @@ export function EChartCanvas({
           singleTouch.axis = Math.abs(dx) >= Math.abs(dy) ? 'x' : 'y';
         }
 
+        if (singleTouch.axis === 'y') {
+          singleTouch.didDrag = true;
+          return;
+        }
+
         if (singleTouch.axis === 'x') {
           singleTouch.didDrag = true;
           event.preventDefault();
@@ -936,11 +1014,7 @@ export function EChartCanvas({
               ),
             );
           } else {
-            inspectAtClientPoint(t.clientX, t.clientY);
-            if (lastReportedAxisValRef.current !== null) {
-              lastReportedRangeRef.current = null;
-              axisPointPinHandlerRef.current?.(lastReportedAxisValRef.current);
-            }
+            pinPointAtClientCoords(t.clientX, t.clientY);
           }
         }
       }
@@ -965,17 +1039,13 @@ export function EChartCanvas({
         dismissChartVisuals(true);
       } else if (
         singleTouch &&
-        singleTouch.mode === 'pan' &&
         !singleTouch.didDrag &&
         event.changedTouches.length > 0 &&
         Date.now() >= suppressInspectUntil
       ) {
+        // Toque limpio con 1 dedo (en ambos estados del candado): fija ese punto exacto
         const t = event.changedTouches[0];
-        inspectAtClientPoint(t.clientX, t.clientY);
-        if (lastReportedAxisValRef.current !== null) {
-          lastReportedRangeRef.current = null;
-          axisPointPinHandlerRef.current?.(lastReportedAxisValRef.current);
-        }
+        pinPointAtClientCoords(t.clientX, t.clientY);
       }
 
       if (event.touches.length < 2) {

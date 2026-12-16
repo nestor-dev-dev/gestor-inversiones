@@ -4,6 +4,7 @@ import {
   AlertTriangle,
   BookmarkCheck,
   CalendarClock,
+  ChevronDown,
   Globe,
   History,
   Info,
@@ -97,6 +98,8 @@ interface ComparedRangeAssetDelta {
   readonly name: string;
   readonly color: string;
   readonly deltaPct: number | null;
+  readonly cagrPct?: number | null;
+  readonly partialRangeLabel?: string;
 }
 
 interface ComparedRangeData {
@@ -110,6 +113,8 @@ interface ComparedRangeData {
   readonly endValueEur: number;
   readonly deltaEur: number;
   readonly deltaPct: number | null;
+  readonly cagrPct?: number | null;
+  readonly effectiveRangeNote?: string;
   readonly isPositive: boolean;
   readonly showAssetBreakdown: boolean;
   readonly assetDeltas: readonly ComparedRangeAssetDelta[];
@@ -372,6 +377,67 @@ function buildAssetColorMap(
   return map;
 }
 
+/** Calcula variación total y media anual (CAGR) usando los años disponibles dentro de [startIdx..endIdx] */
+function computeAvailableYearRangeReturn(
+  values: readonly (number | null)[],
+  years: readonly number[],
+  startIdx: number,
+  endIdx: number,
+): {
+  readonly deltaPct: number | null;
+  readonly cagrPct: number | null;
+  readonly firstIdx: number;
+  readonly lastIdx: number;
+  readonly isPartial: boolean;
+} {
+  let firstIdx = -1;
+  let lastIdx = -1;
+
+  for (let i = startIdx; i <= endIdx; i += 1) {
+    const v = values[i];
+    if (typeof v === 'number' && Number.isFinite(v) && v > 0) {
+      if (firstIdx === -1) firstIdx = i;
+      lastIdx = i;
+    }
+  }
+
+  if (firstIdx === -1 || lastIdx === -1) {
+    return {
+      deltaPct: null,
+      cagrPct: null,
+      firstIdx: -1,
+      lastIdx: -1,
+      isPartial: false,
+    };
+  }
+
+  const vA = values[firstIdx]!;
+  const vB = values[lastIdx]!;
+  const isPartial = firstIdx > startIdx || lastIdx < endIdx;
+
+  if (firstIdx === lastIdx) {
+    return {
+      deltaPct: 0,
+      cagrPct: 0,
+      firstIdx,
+      lastIdx,
+      isPartial,
+    };
+  }
+
+  const deltaPct = ((vB - vA) / vA) * 100;
+  const spanYears = Math.max(1, years[lastIdx] - years[firstIdx]);
+  const cagrPct = (Math.pow(vB / vA, 1 / spanYears) - 1) * 100;
+
+  return {
+    deltaPct,
+    cagrPct,
+    firstIdx,
+    lastIdx,
+    isPartial,
+  };
+}
+
 export function VariableWorkspaceView({
   onOpenAddAsset,
   onNotify,
@@ -391,6 +457,7 @@ export function VariableWorkspaceView({
   );
   const [isSyncing, setIsSyncing] = useState(false);
   const [isTaxModalOpen, setIsTaxModalOpen] = useState(false);
+  const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
 
   const [chartMode, setChartMode] = useState<VariableChartMode>(
     initialVarUi.chartMode,
@@ -447,8 +514,12 @@ export function VariableWorkspaceView({
     typeof window !== 'undefined' ? window.innerHeight : 800,
   );
 
+  const [mobileScrollClamped, setMobileScrollClamped] = useState(0);
+
   const chartStickyWrapperRef = useRef<HTMLDivElement | null>(null);
   const chartCardRef = useRef<HTMLDivElement | null>(null);
+  const mobileMenuRef = useRef<HTMLDivElement | null>(null);
+  const inspectorScrollOriginRef = useRef<number>(0);
   const [stickyChartHeight, setStickyChartHeight] = useState(0);
 
   const minYear = Math.min(HISTORICAL_MIN_YEAR, database.minYear);
@@ -500,9 +571,61 @@ export function VariableWorkspaceView({
     [activeTaxConfig],
   );
 
+  // Altura móvil dinámica: arranca grande tipo TradingView y se encoge suavemente al hacer scroll
+  const compactMobileChartHeight = Math.max(
+    105,
+    Math.min(135, Math.round(viewportHeight * 0.18)),
+  );
+  const expandedMobileChartHeight = Math.max(
+    compactMobileChartHeight + 130,
+    Math.min(430, Math.round(viewportHeight - 335)),
+  );
+  const mobileShrinkScrollRange = Math.max(
+    180,
+    Math.round((expandedMobileChartHeight - compactMobileChartHeight) * 1.15),
+  );
+
+  useEffect(() => {
+    if (isDesktop || typeof window === 'undefined') {
+      setMobileScrollClamped(0);
+      return;
+    }
+
+    let rafId = 0;
+    const syncScroll = () => {
+      rafId = 0;
+      const clamped = Math.min(
+        mobileShrinkScrollRange,
+        Math.max(0, Math.round(window.scrollY)),
+      );
+      setMobileScrollClamped((prev) => (prev === clamped ? prev : clamped));
+    };
+
+    const handleScroll = () => {
+      if (rafId !== 0) return;
+      rafId = window.requestAnimationFrame(syncScroll);
+    };
+
+    syncScroll();
+    window.addEventListener('scroll', handleScroll, { passive: true });
+    return () => {
+      window.removeEventListener('scroll', handleScroll);
+      if (rafId !== 0) window.cancelAnimationFrame(rafId);
+    };
+  }, [isDesktop, mobileShrinkScrollRange]);
+
+  const mobileShrinkProgress =
+    mobileShrinkScrollRange > 0
+      ? Math.min(1, mobileScrollClamped / mobileShrinkScrollRange)
+      : 1;
+
   const chartHeight = isDesktop
     ? 240
-    : Math.max(105, Math.min(135, Math.round(viewportHeight * 0.18)));
+    : Math.round(
+        expandedMobileChartHeight -
+          (expandedMobileChartHeight - compactMobileChartHeight) *
+            mobileShrinkProgress,
+      );
 
   const dismissInspector = useCallback(() => {
     setPinnedAxisValue(null);
@@ -516,6 +639,9 @@ export function VariableWorkspaceView({
   }, []);
 
   const handleAxisPin = useCallback((val: number | string) => {
+    if (typeof window !== 'undefined') {
+      inspectorScrollOriginRef.current = window.scrollY;
+    }
     setCompareRange(null);
     setPinnedAxisValue(val);
     setHoveredAxisValue(val);
@@ -523,6 +649,9 @@ export function VariableWorkspaceView({
 
   const handleAxisRangeChange = useCallback(
     (range: readonly [number, number] | null) => {
+      if (range !== null && typeof window !== 'undefined') {
+        inspectorScrollOriginRef.current = window.scrollY;
+      }
       setCompareRange(range);
       if (range !== null) {
         setPinnedAxisValue(null);
@@ -544,16 +673,90 @@ export function VariableWorkspaceView({
     [onNotify, setTaxConfig],
   );
 
-  // Cierra el inspector o el comparador de rango al picar fuera, al scrollear o con Escape
+  // Cierra el desplegable móvil de accesos rápidos al tocar fuera o pulsar Escape
   useEffect(() => {
-    if (activeAxisValue === null && compareRange === null) return;
+    if (!isMobileMenuOpen) return;
 
     const handleOutsidePointerDown = (event: PointerEvent) => {
       const target = event.target as Node | null;
-      if (target && chartCardRef.current?.contains(target)) {
+      if (target && mobileMenuRef.current?.contains(target)) return;
+      setIsMobileMenuOpen(false);
+    };
+
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setIsMobileMenuOpen(false);
+    };
+
+    document.addEventListener('pointerdown', handleOutsidePointerDown, true);
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener(
+        'pointerdown',
+        handleOutsidePointerDown,
+        true,
+      );
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [isMobileMenuOpen]);
+
+  // Cierra el inspector o comparador SOLO con un toque limpio fuera, scroll real (>28px) o Escape
+  useEffect(() => {
+    if (activeAxisValue === null && compareRange === null) return;
+
+    if (typeof window !== 'undefined') {
+      inspectorScrollOriginRef.current = window.scrollY;
+    }
+
+    let outsideTap: {
+      readonly pointerId: number;
+      readonly startX: number;
+      readonly startY: number;
+    } | null = null;
+
+    const handleOutsidePointerDown = (event: PointerEvent) => {
+      const target = event.target as Node | null;
+      if (
+        target &&
+        (chartCardRef.current?.contains(target) ||
+          (target instanceof Element &&
+            Boolean(target.closest('[data-chart-inspector="true"]'))))
+      ) {
+        outsideTap = null;
         return;
       }
-      dismissInspector();
+      outsideTap = {
+        pointerId: event.pointerId,
+        startX: event.clientX,
+        startY: event.clientY,
+      };
+    };
+
+    const handleOutsidePointerMove = (event: PointerEvent) => {
+      if (!outsideTap || event.pointerId !== outsideTap.pointerId) return;
+      if (
+        Math.hypot(
+          event.clientX - outsideTap.startX,
+          event.clientY - outsideTap.startY,
+        ) > 10
+      ) {
+        outsideTap = null;
+      }
+    };
+
+    const handleOutsidePointerUp = (event: PointerEvent) => {
+      if (!outsideTap || event.pointerId !== outsideTap.pointerId) return;
+      const dist = Math.hypot(
+        event.clientX - outsideTap.startX,
+        event.clientY - outsideTap.startY,
+      );
+      outsideTap = null;
+      if (dist <= 10) {
+        dismissInspector();
+      }
+    };
+
+    const handleOutsidePointerCancel = () => {
+      outsideTap = null;
     };
 
     const handleOutsideScroll = (event: Event) => {
@@ -561,6 +764,12 @@ export function VariableWorkspaceView({
       if (
         target instanceof Element &&
         target.closest('[data-chart-inspector="true"]')
+      ) {
+        return;
+      }
+      if (
+        typeof window !== 'undefined' &&
+        Math.abs(window.scrollY - inspectorScrollOriginRef.current) < 28
       ) {
         return;
       }
@@ -574,6 +783,13 @@ export function VariableWorkspaceView({
     };
 
     document.addEventListener('pointerdown', handleOutsidePointerDown, true);
+    document.addEventListener('pointermove', handleOutsidePointerMove, true);
+    document.addEventListener('pointerup', handleOutsidePointerUp, true);
+    document.addEventListener(
+      'pointercancel',
+      handleOutsidePointerCancel,
+      true,
+    );
     window.addEventListener('scroll', handleOutsideScroll, {
       capture: true,
       passive: true,
@@ -583,6 +799,17 @@ export function VariableWorkspaceView({
       document.removeEventListener(
         'pointerdown',
         handleOutsidePointerDown,
+        true,
+      );
+      document.removeEventListener(
+        'pointermove',
+        handleOutsidePointerMove,
+        true,
+      );
+      document.removeEventListener('pointerup', handleOutsidePointerUp, true);
+      document.removeEventListener(
+        'pointercancel',
+        handleOutsidePointerCancel,
         true,
       );
       window.removeEventListener('scroll', handleOutsideScroll, {
@@ -757,7 +984,7 @@ export function VariableWorkspaceView({
     dismissInspector();
   }, [dismissInspector]);
 
-  // Activa o desactiva un activo directamente desde la pestaña del inspector sin cerrarla
+  // Activa o desactiva un activo directamente desde la pestaña del inspector sin cerrarla ni cambiar el orden
   const handleToggleAssetFromInspector = useCallback(
     (assetId: string) => {
       if (pinnedAxisValue === null && hoveredAxisValue !== null) {
@@ -839,7 +1066,7 @@ export function VariableWorkspaceView({
     setFeeOverrides({});
   }, []);
 
-  // Scroll compensado en móvil para aterrizar siempre debajo del header + gráfico sticky
+  // Scroll compensado en móvil para aterrizar siempre debajo del header + gráfico compacto
   const scrollToElement = useCallback(
     (id: string) => {
       const el = document.getElementById(id);
@@ -852,18 +1079,21 @@ export function VariableWorkspaceView({
         parseFloat(
           getComputedStyle(el).getPropertyValue('--sticky-header-height'),
         ) || 0;
+      const shrinkDelta = Math.max(0, chartHeight - compactMobileChartHeight);
+      const compactStickyEstimate = Math.max(0, stickyChartHeight - shrinkDelta);
       const desiredTop =
         el.getBoundingClientRect().top +
         window.scrollY -
+        shrinkDelta -
         headerHeight -
-        stickyChartHeight -
+        compactStickyEstimate -
         12;
       window.scrollTo({
         top: Math.max(0, desiredTop),
         behavior: 'smooth',
       });
     },
-    [isDesktop, stickyChartHeight],
+    [chartHeight, compactMobileChartHeight, isDesktop, stickyChartHeight],
   );
 
   const freshnessSummary = useMemo(
@@ -973,7 +1203,6 @@ export function VariableWorkspaceView({
       simulatedProjection.pastCheckpointsCount > 0 && todayTs > firstTs;
     const list: ZoomPresetOption[] = [];
 
-    // Botón "Pasado": corta ESTRICTAMENTE en Hoy (0 días posteriores a Hoy)
     list.push({
       id: 'past-today',
       label: 'Pasado',
@@ -1279,9 +1508,17 @@ export function VariableWorkspaceView({
 
       const assetDeltas: ComparedRangeAssetDelta[] = series
         .map((s) => {
-          const vA = s.values[startIdx] ?? 0;
-          const vB = s.values[endIdx] ?? 0;
-          if (vA <= 0 && vB <= 0) return null;
+          let firstIdx = -1;
+          let lastIdx = -1;
+          for (let i = startIdx; i <= endIdx; i += 1) {
+            if ((s.values[i] ?? 0) > 0) {
+              if (firstIdx === -1) firstIdx = i;
+              lastIdx = i;
+            }
+          }
+          if (firstIdx === -1 || lastIdx === -1) return null;
+          const vA = s.values[firstIdx] ?? 0;
+          const vB = s.values[lastIdx] ?? 0;
           return {
             id: s.holdingId,
             name: s.name,
@@ -1316,6 +1553,7 @@ export function VariableWorkspaceView({
       };
     }
 
+    // MODO SECUNDARIO: HISTÓRICO MERCADO — usa los años disponibles si algún activo nació más tarde
     const { years, totalValues, base100Series, stackedSeries } =
       visiblePastWindow;
     if (years.length < 2) return null;
@@ -1328,45 +1566,57 @@ export function VariableWorkspaceView({
 
     const startYear = years[startIdx];
     const endYear = years[endIdx];
-    const startVal = totalValues[startIdx] ?? 0;
-    const endVal = totalValues[endIdx] ?? 0;
+
+    const totalRangeCalc = computeAvailableYearRangeReturn(
+      totalValues,
+      years,
+      startIdx,
+      endIdx,
+    );
+    const effStartIdx =
+      totalRangeCalc.firstIdx !== -1 ? totalRangeCalc.firstIdx : startIdx;
+    const effEndIdx =
+      totalRangeCalc.lastIdx !== -1 ? totalRangeCalc.lastIdx : endIdx;
+
+    const startVal = totalValues[effStartIdx] ?? 0;
+    const endVal = totalValues[effEndIdx] ?? 0;
     const deltaEur = roundTo2(endVal - startVal);
+    let deltaPct = totalRangeCalc.deltaPct;
+    let cagrPct = totalRangeCalc.cagrPct;
+    let effectiveRangeNote = totalRangeCalc.isPartial
+      ? `Datos ${years[effStartIdx]}–${years[effEndIdx]}`
+      : undefined;
 
-    let deltaPct =
-      startVal > 0
-        ? ((endVal - startVal) / startVal) * 100
-        : endVal === 0
-          ? 0
-          : null;
+    const sourceList = !isAccumulated ? base100Series : stackedSeries;
+    const assetDeltas: ComparedRangeAssetDelta[] = sourceList.map((s) => {
+      const res = computeAvailableYearRangeReturn(
+        s.values,
+        years,
+        startIdx,
+        endIdx,
+      );
+      return {
+        id: s.holdingId,
+        name: s.name,
+        color: s.color,
+        deltaPct: res.deltaPct,
+        cagrPct: res.cagrPct,
+        ...(res.isPartial && res.firstIdx !== -1 && res.lastIdx !== -1
+          ? {
+              partialRangeLabel: `${years[res.firstIdx]}–${String(years[res.lastIdx]).slice(-2)}`,
+            }
+          : {}),
+      };
+    });
 
-    const assetDeltas: ComparedRangeAssetDelta[] = !isAccumulated
-      ? base100Series.map((s) => {
-          const vA = s.values[startIdx];
-          const vB = s.values[endIdx];
-          const pct =
-            typeof vA === 'number' && typeof vB === 'number' && vA > 0
-              ? ((vB - vA) / vA) * 100
-              : null;
-          return {
-            id: s.holdingId,
-            name: s.name,
-            color: s.color,
-            deltaPct: pct,
-          };
-        })
-      : stackedSeries.map((s) => {
-          const vA = s.values[startIdx] ?? 0;
-          const vB = s.values[endIdx] ?? 0;
-          return {
-            id: s.holdingId,
-            name: s.name,
-            color: s.color,
-            deltaPct: vA > 0 ? ((vB - vA) / vA) * 100 : null,
-          };
-        });
-
+    // Si en Base 100 hay un único activo seleccionado, el panel central refleja exactamente su tramo disponible
     if (!isAccumulated && assetDeltas.length === 1) {
-      deltaPct = assetDeltas[0].deltaPct;
+      const solo = assetDeltas[0];
+      deltaPct = solo.deltaPct;
+      cagrPct = solo.cagrPct ?? null;
+      if (solo.partialRangeLabel) {
+        effectiveRangeNote = `Datos ${solo.partialRangeLabel}`;
+      }
     }
 
     return {
@@ -1378,6 +1628,8 @@ export function VariableWorkspaceView({
       endValueEur: endVal,
       deltaEur,
       deltaPct,
+      cagrPct,
+      effectiveRangeNote,
       isPositive: deltaPct !== null ? deltaPct >= 0 : deltaEur >= 0,
       showAssetBreakdown: !isAccumulated && assetDeltas.length > 0,
       assetDeltas,
@@ -1571,55 +1823,9 @@ export function VariableWorkspaceView({
     [state.holdings],
   );
 
+  // Orden FIJO de activos en el inspector (no salta ni reordena cuando activas o desactivas)
   const inspectedPoint = useMemo<InspectedPointData | null>(() => {
     if (activeAxisValue === null) return null;
-
-    const appendDisabledRows = (
-      baseRows: InspectorAssetSlice[],
-      includeSalaryBucket: boolean,
-    ): InspectorAssetSlice[] => {
-      const seenIds = new Set(baseRows.map((r) => r.id));
-      const extras: InspectorAssetSlice[] = [];
-
-      for (const item of performanceSummary.items) {
-        if (seenIds.has(item.holding.id)) continue;
-        if (enabledHoldingIds.has(item.holding.id)) continue;
-        seenIds.add(item.holding.id);
-        extras.push({
-          id: item.holding.id,
-          name: item.holding.name,
-          category: item.holding.category,
-          color:
-            holdingColors.get(item.holding.id) ??
-            CATEGORY_METADATA[item.holding.category].color,
-          valueEur: 0,
-          valueText: '—',
-          enabled: false,
-          toggleable: true,
-        });
-      }
-
-      if (
-        includeSalaryBucket &&
-        !isSalaryCashEnabled &&
-        !seenIds.has(SALARY_CASH_ID) &&
-        (simulatedProjection.monthlyInvertibleTodayEur > 0 ||
-          simulationPlan.operations.length > 0)
-      ) {
-        extras.push({
-          id: SALARY_CASH_ID,
-          name: SALARY_CASH_NAME,
-          category: 'non_remunerated_account',
-          color: '#64748b',
-          valueEur: 0,
-          valueText: '—',
-          enabled: false,
-          toggleable: true,
-        });
-      }
-
-      return [...baseRows, ...extras];
-    };
 
     if (chartMode === 'future') {
       const targetTs = Number(activeAxisValue);
@@ -1643,24 +1849,84 @@ export function VariableWorkspaceView({
       const showDay = Boolean(meta && !meta.isFuture) || visibleDays < 2000;
       const totalVal = visibleFutureWindow.totalValues[bestIdx] ?? 0;
 
-      const activeRows: InspectorAssetSlice[] = [...visibleFutureWindow.series]
-        .reverse()
-        .map((s) => {
-          const val = s.values[bestIdx] ?? 0;
-          const canToggle =
-            holdingIdSet.has(s.holdingId) || s.holdingId === SALARY_CASH_ID;
-          return {
-            id: s.holdingId,
-            name: s.name,
-            category: s.category,
-            color: s.color,
-            valueEur: val,
-            valueText: formatEur(val, privacyMode),
-            shareText: formatInspectorSharePct(val, totalVal),
-            enabled: true,
-            toggleable: canToggle,
-          };
+      const activeSeriesById = new Map(
+        visibleFutureWindow.series.map((s) => [s.holdingId, s]),
+      );
+
+      const orderedRows: InspectorAssetSlice[] = [];
+      const seenIds = new Set<string>();
+
+      // 1. Primero todas las posiciones de cartera en su orden estable (activas o desactivadas)
+      for (const item of performanceSummary.items) {
+        const h = item.holding;
+        seenIds.add(h.id);
+        const activeSeries = activeSeriesById.get(h.id);
+        const isEnabled = enabledHoldingIds.has(h.id);
+        const val = isEnabled && activeSeries ? (activeSeries.values[bestIdx] ?? 0) : 0;
+
+        orderedRows.push({
+          id: h.id,
+          name: h.name,
+          category: h.category,
+          color:
+            activeSeries?.color ??
+            holdingColors.get(h.id) ??
+            CATEGORY_METADATA[h.category].color,
+          valueEur: val,
+          valueText: isEnabled ? formatEur(val, privacyMode) : '—',
+          ...(isEnabled
+            ? { shareText: formatInspectorSharePct(val, totalVal) }
+            : {}),
+          enabled: isEnabled,
+          toggleable: true,
         });
+      }
+
+      // 2. Activos extra creados por operaciones futuras (no están en cartera)
+      for (const s of visibleFutureWindow.series) {
+        if (seenIds.has(s.holdingId) || s.holdingId === SALARY_CASH_ID) {
+          continue;
+        }
+        seenIds.add(s.holdingId);
+        const val = s.values[bestIdx] ?? 0;
+        orderedRows.push({
+          id: s.holdingId,
+          name: s.name,
+          category: s.category,
+          color: s.color,
+          valueEur: val,
+          valueText: formatEur(val, privacyMode),
+          shareText: formatInspectorSharePct(val, totalVal),
+          enabled: true,
+          toggleable: false,
+        });
+      }
+
+      // 3. Bolsa de Efectivo del sueldo siempre en su posición fija al final
+      const showSalaryBucket =
+        isSalaryCashEnabled ||
+        simulatedProjection.monthlyInvertibleTodayEur > 0 ||
+        simulationPlan.operations.length > 0;
+      if (showSalaryBucket) {
+        const salarySeries = activeSeriesById.get(SALARY_CASH_ID);
+        const val =
+          isSalaryCashEnabled && salarySeries
+            ? (salarySeries.values[bestIdx] ?? 0)
+            : 0;
+        orderedRows.push({
+          id: SALARY_CASH_ID,
+          name: SALARY_CASH_NAME,
+          category: 'non_remunerated_account',
+          color: '#64748b',
+          valueEur: val,
+          valueText: isSalaryCashEnabled ? formatEur(val, privacyMode) : '—',
+          ...(isSalaryCashEnabled
+            ? { shareText: formatInspectorSharePct(val, totalVal) }
+            : {}),
+          enabled: isSalaryCashEnabled,
+          toggleable: true,
+        });
+      }
 
       const deficitWarning =
         meta?.hasDeficit && meta.deficitLabels && meta.deficitLabels.length > 0
@@ -1687,7 +1953,7 @@ export function VariableWorkspaceView({
         deficitWarning,
         totalEur: totalVal,
         totalText: formatEur(totalVal, privacyMode),
-        rows: appendDisabledRows(activeRows, true),
+        rows: orderedRows,
       };
     }
 
@@ -1704,65 +1970,66 @@ export function VariableWorkspaceView({
     const year = visiblePastWindow.years[idx];
     const pastTotalEur = visiblePastWindow.totalValues[idx] ?? 0;
 
-    if (isAccumulated) {
-      const activeRows: InspectorAssetSlice[] = [
-        ...visiblePastWindow.stackedSeries,
-      ]
-        .reverse()
-        .map((s) => {
-          const val = s.values[idx] ?? 0;
+    const stackedById = new Map(
+      visiblePastWindow.stackedSeries.map((s) => [s.holdingId, s]),
+    );
+    const base100ById = new Map(
+      visiblePastWindow.base100Series.map((s) => [s.holdingId, s]),
+    );
+
+    // Orden fijo basado en performanceSummary.items (igual que la lista inferior)
+    const orderedPastRows: InspectorAssetSlice[] = performanceSummary.items.map(
+      (item) => {
+        const h = item.holding;
+        const isEnabled = enabledHoldingIds.has(h.id);
+        const stacked = stackedById.get(h.id);
+        const b100 = base100ById.get(h.id);
+        const eurVal = isEnabled && stacked ? (stacked.values[idx] ?? 0) : 0;
+        const b100Val = isEnabled && b100 ? b100.values[idx] : null;
+        const color =
+          stacked?.color ??
+          b100?.color ??
+          holdingColors.get(h.id) ??
+          CATEGORY_METADATA[h.category].color;
+
+        if (!isEnabled) {
           return {
-            id: s.holdingId,
-            name: s.name,
-            category: s.category,
-            color: s.color,
-            valueEur: val,
-            valueText: formatEur(val, privacyMode),
-            shareText: formatInspectorSharePct(val, pastTotalEur),
-            enabled: true,
-            toggleable: holdingIdSet.has(s.holdingId),
+            id: h.id,
+            name: h.name,
+            category: h.category,
+            color,
+            valueEur: 0,
+            valueText: '—',
+            enabled: false,
+            toggleable: holdingIdSet.has(h.id),
           };
-        });
+        }
 
-      return {
-        title: `Año ${year}`,
-        totalEur: pastTotalEur,
-        totalText: formatEur(pastTotalEur, privacyMode),
-        rows: appendDisabledRows(activeRows, false),
-      };
-    }
-
-    const pastEurByHoldingId = new Map<string, number>();
-    for (const s of visiblePastWindow.stackedSeries) {
-      pastEurByHoldingId.set(s.holdingId, s.values[idx] ?? 0);
-    }
-
-    const activeRows: InspectorAssetSlice[] = visiblePastWindow.base100Series
-      .map((s) => {
-        const val = s.values[idx];
-        const eurVal = pastEurByHoldingId.get(s.holdingId) ?? 0;
         return {
-          id: s.holdingId,
-          name: s.name,
-          category: s.category,
-          color: s.color,
-          raw: val,
+          id: h.id,
+          name: h.name,
+          category: h.category,
+          color,
           valueEur: eurVal,
-          valueText:
-            typeof val === 'number'
-              ? `${val.toLocaleString('es-ES', { maximumFractionDigits: 1 })} (Base 100)`
+          valueText: isAccumulated
+            ? formatEur(eurVal, privacyMode)
+            : typeof b100Val === 'number'
+              ? `${b100Val.toLocaleString('es-ES', { maximumFractionDigits: 1 })} (Base 100)`
               : '—',
           shareText: formatInspectorSharePct(eurVal, pastTotalEur),
           enabled: true,
-          toggleable: holdingIdSet.has(s.holdingId),
+          toggleable: holdingIdSet.has(h.id),
         };
-      })
-      .sort((a, b) => (b.raw ?? -Infinity) - (a.raw ?? -Infinity));
+      },
+    );
 
     return {
-      title: `Año ${year} · Base 100`,
+      title: isAccumulated ? `Año ${year}` : `Año ${year} · Base 100`,
       totalEur: pastTotalEur,
-      rows: appendDisabledRows(activeRows, false),
+      ...(isAccumulated
+        ? { totalText: formatEur(pastTotalEur, privacyMode) }
+        : {}),
+      rows: orderedPastRows,
     };
   }, [
     activeAxisValue,
@@ -2645,14 +2912,90 @@ export function VariableWorkspaceView({
         } as React.CSSProperties
       }
       aria-label="Espacio de trabajo del Gráfico Variable"
-      className="space-y-3 sm:space-y-3.5"
+      className="space-y-2.5 sm:space-y-3.5"
     >
-      {/* Cabecera de sección + accesos rápidos */}
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div>
-          <h2 className="text-sm font-semibold tracking-tight text-slate-900 sm:text-base dark:text-white">
-            Gráfico Variable · Simulador Completo (EUR)
-          </h2>
+      {/* Cabecera de sección: en móvil lleva desplegable compacto junto a (EUR); en PC se mantiene igual */}
+      <div className="flex items-center justify-between gap-2">
+        <div className="min-w-0">
+          <div className="flex items-center gap-1.5">
+            <h2 className="truncate text-sm font-semibold tracking-tight text-slate-900 sm:text-base dark:text-white">
+              Gráfico Variable · Simulador Completo (EUR)
+            </h2>
+
+            {/* Desplegable móvil junto a (EUR) para Impuestos, Checkpoints y Operaciones */}
+            <div ref={mobileMenuRef} className="relative shrink-0 lg:hidden">
+              <button
+                type="button"
+                aria-expanded={isMobileMenuOpen}
+                aria-label="Abrir accesos rápidos de impuestos, checkpoints y operaciones"
+                onClick={() => setIsMobileMenuOpen((prev) => !prev)}
+                className={`inline-flex h-6 items-center gap-0.5 rounded-lg border px-1.5 text-[10px] font-semibold transition-colors ${
+                  isMobileMenuOpen
+                    ? 'border-indigo-500/60 bg-indigo-500/15 text-indigo-600 dark:text-indigo-300'
+                    : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300'
+                }`}
+              >
+                <ChevronDown
+                  className={`h-3.5 w-3.5 transition-transform duration-150 ${
+                    isMobileMenuOpen ? 'rotate-180' : ''
+                  }`}
+                />
+              </button>
+
+              {isMobileMenuOpen && (
+                <div className="absolute top-full right-0 z-40 mt-1.5 w-60 space-y-1 rounded-xl border border-slate-200 bg-white/98 p-1.5 shadow-xl backdrop-blur-md dark:border-slate-700 dark:bg-slate-900/98">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsMobileMenuOpen(false);
+                      setIsTaxModalOpen(true);
+                    }}
+                    className="flex w-full items-center gap-2 rounded-lg border border-amber-500/35 bg-amber-500/10 px-2.5 py-2 text-left text-[11px] font-semibold text-amber-700 transition-colors hover:bg-amber-500/20 dark:text-amber-300"
+                  >
+                    <Globe className="h-3.5 w-3.5 shrink-0" />
+                    <span className="truncate">
+                      Impuestos: {activeTaxDef.label}
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsMobileMenuOpen(false);
+                      scrollToElement('variable-checkpoints-panel');
+                    }}
+                    className="flex w-full items-center justify-between gap-2 rounded-lg border border-cyan-500/30 bg-cyan-500/10 px-2.5 py-2 text-left text-[11px] font-semibold text-cyan-700 transition-colors hover:bg-cyan-500/20 dark:text-cyan-300"
+                  >
+                    <span className="inline-flex items-center gap-2">
+                      <BookmarkCheck className="h-3.5 w-3.5 shrink-0" />
+                      <span>Checkpoints</span>
+                    </span>
+                    <span className="tabular-nums-pro rounded-full bg-cyan-500/20 px-1.5 py-0 text-[10px]">
+                      {checkpoints.length}
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsMobileMenuOpen(false);
+                      scrollToElement('variable-operations-panel');
+                    }}
+                    className="flex w-full items-center justify-between gap-2 rounded-lg border border-indigo-500/30 bg-indigo-500/10 px-2.5 py-2 text-left text-[11px] font-semibold text-indigo-700 transition-colors hover:bg-indigo-500/20 dark:text-indigo-300"
+                  >
+                    <span className="inline-flex items-center gap-2">
+                      <CalendarClock className="h-3.5 w-3.5 shrink-0" />
+                      <span>Operaciones</span>
+                    </span>
+                    <span className="tabular-nums-pro rounded-full bg-indigo-500/20 px-1.5 py-0 text-[10px]">
+                      {simulationPlan.operations.length}
+                    </span>
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
+
           <p className="hidden text-xs text-slate-500 sm:block dark:text-slate-400">
             Evolución real con checkpoints hasta Hoy, sueldo y gastos,
             operaciones futuras con fechas fijas e impuestos indexados a
@@ -2660,7 +3003,8 @@ export function VariableWorkspaceView({
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-1.5">
+        {/* En PC (lg+): botón directo de impuestos como antes */}
+        <div className="hidden shrink-0 items-center gap-1.5 lg:flex">
           <button
             type="button"
             onClick={() => setIsTaxModalOpen(true)}
@@ -2668,23 +3012,6 @@ export function VariableWorkspaceView({
           >
             <Globe className="h-3.5 w-3.5 shrink-0" />
             <span>Impuestos: {activeTaxDef.label}</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => scrollToElement('variable-checkpoints-panel')}
-            className="inline-flex items-center gap-1 rounded-xl border border-cyan-500/35 bg-cyan-500/10 px-2.5 py-1 text-[11px] font-semibold text-cyan-700 lg:hidden dark:text-cyan-300"
-          >
-            <BookmarkCheck className="h-3 w-3" />
-            <span>Checkpoints ({checkpoints.length})</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => scrollToElement('variable-operations-panel')}
-            className="inline-flex items-center gap-1 rounded-xl border border-indigo-500/35 bg-indigo-500/10 px-2.5 py-1 text-[11px] font-semibold text-indigo-700 lg:hidden dark:text-indigo-300"
-          >
-            <CalendarClock className="h-3 w-3" />
-            <span>Operaciones ({simulationPlan.operations.length})</span>
           </button>
         </div>
       </div>
@@ -2965,7 +3292,18 @@ export function VariableWorkspaceView({
                       </p>
                       <p className="tabular-nums-pro mt-0.5 truncate text-[10px] font-extrabold sm:text-[11px]">
                         {formatSignedPct(comparedRangeData.deltaPct)}
+                        {comparedRangeData.cagrPct !== undefined &&
+                          comparedRangeData.cagrPct !== null && (
+                            <span className="ml-1 text-[9px] font-semibold opacity-85">
+                              ({formatSignedPct(comparedRangeData.cagrPct, 1)}/a)
+                            </span>
+                          )}
                       </p>
+                      {comparedRangeData.effectiveRangeNote && (
+                        <p className="truncate text-[8px] font-medium opacity-80">
+                          {comparedRangeData.effectiveRangeNote}
+                        </p>
+                      )}
                     </div>
 
                     {/* Tarjeta 3: Fin */}
@@ -3020,7 +3358,7 @@ export function VariableWorkspaceView({
                                 className="h-1.5 w-1.5 shrink-0 rounded-full"
                                 style={{ backgroundColor: asset.color }}
                               />
-                              <span className="max-w-[95px] truncate">
+                              <span className="max-w-[90px] truncate">
                                 {asset.name}
                               </span>
                               <span
@@ -3032,7 +3370,11 @@ export function VariableWorkspaceView({
                                       : 'text-rose-600 dark:text-rose-400'
                                 }
                               >
-                                {formatSignedPct(asset.deltaPct, 1)}
+                                {asset.partialRangeLabel &&
+                                asset.cagrPct !== undefined &&
+                                asset.cagrPct !== null
+                                  ? `${formatSignedPct(asset.cagrPct, 1)}/a (${asset.partialRangeLabel})`
+                                  : formatSignedPct(asset.deltaPct, 1)}
                               </span>
                             </span>
                           );
@@ -3163,7 +3505,7 @@ export function VariableWorkspaceView({
                 </>
               )}
 
-              {/* INSPECTOR EXTERNO PERSISTENTE CON TOGGLE DE ACTIVOS Y LAS 2 RUEDAS DE DONUT */}
+              {/* INSPECTOR EXTERNO PERSISTENTE CON TOGGLE DE ACTIVOS EN ORDEN FIJO Y 2 DONUTS */}
               {inspectedPoint && (
                 <TimelinePointInspector
                   data={inspectedPoint}

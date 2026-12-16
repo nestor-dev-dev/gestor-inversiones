@@ -115,30 +115,69 @@ export default function App() {
     return () => window.removeEventListener('resize', updateHeight);
   }, [activeSection]);
 
-  // Al tocar/picar fuera (tanto en clic como al iniciar scroll en móvil) -> limpia el resaltado activo
+  // Limpia el resaltado activo SOLO con un toque limpio fuera (NO al deslizar/scrollear en móvil)
   useEffect(() => {
     if (!isHighlightInteractive || hudHighlight === null || isAssetModalOpen) {
       return;
     }
 
-    const handleOutsidePointerDown = (event: PointerEvent) => {
-      const target = event.target as HTMLElement | null;
-      if (!target) return;
+    let outsideTap: {
+      readonly pointerId: number;
+      readonly startX: number;
+      readonly startY: number;
+    } | null = null;
 
-      if (target.closest('[data-highlight-keep="true"]')) {
+    const handlePointerDown = (event: PointerEvent) => {
+      const target = event.target as HTMLElement | null;
+      if (!target || target.closest('[data-highlight-keep="true"]')) {
+        outsideTap = null;
         return;
       }
-
-      setHudHighlight(null);
+      outsideTap = {
+        pointerId: event.pointerId,
+        startX: event.clientX,
+        startY: event.clientY,
+      };
     };
 
-    document.addEventListener('pointerdown', handleOutsidePointerDown, true);
-    return () =>
-      document.removeEventListener(
-        'pointerdown',
-        handleOutsidePointerDown,
-        true,
+    const handlePointerMove = (event: PointerEvent) => {
+      if (!outsideTap || event.pointerId !== outsideTap.pointerId) return;
+      if (
+        Math.hypot(
+          event.clientX - outsideTap.startX,
+          event.clientY - outsideTap.startY,
+        ) > 10
+      ) {
+        outsideTap = null;
+      }
+    };
+
+    const handlePointerUp = (event: PointerEvent) => {
+      if (!outsideTap || event.pointerId !== outsideTap.pointerId) return;
+      const dist = Math.hypot(
+        event.clientX - outsideTap.startX,
+        event.clientY - outsideTap.startY,
       );
+      outsideTap = null;
+      if (dist <= 10) {
+        setHudHighlight(null);
+      }
+    };
+
+    const handlePointerCancel = () => {
+      outsideTap = null;
+    };
+
+    document.addEventListener('pointerdown', handlePointerDown, true);
+    document.addEventListener('pointermove', handlePointerMove, true);
+    document.addEventListener('pointerup', handlePointerUp, true);
+    document.addEventListener('pointercancel', handlePointerCancel, true);
+    return () => {
+      document.removeEventListener('pointerdown', handlePointerDown, true);
+      document.removeEventListener('pointermove', handlePointerMove, true);
+      document.removeEventListener('pointerup', handlePointerUp, true);
+      document.removeEventListener('pointercancel', handlePointerCancel, true);
+    };
   }, [hudHighlight, isAssetModalOpen, isHighlightInteractive]);
 
   const handleSelectSection = useCallback((section: HudSection) => {

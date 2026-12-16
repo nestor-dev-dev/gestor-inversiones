@@ -52,23 +52,67 @@ export function KpiBar({
   );
   const mobileHudRef = useRef<HTMLDivElement | null>(null);
 
-  // Al tocar fuera del segundo HUD móvil, repliega el botón expandido
+  // Repliega el botón expandido SOLO con un toque limpio fuera (nunca al deslizar/scrollear)
   useEffect(() => {
     if (expandedMobileId === null) return;
 
-    const handleOutsidePointerDown = (event: PointerEvent) => {
+    let outsideTap: {
+      readonly pointerId: number;
+      readonly startX: number;
+      readonly startY: number;
+    } | null = null;
+
+    const handlePointerDown = (event: PointerEvent) => {
       const target = event.target as Node | null;
-      if (target && mobileHudRef.current?.contains(target)) return;
-      setExpandedMobileId(null);
+      if (target && mobileHudRef.current?.contains(target)) {
+        outsideTap = null;
+        return;
+      }
+      outsideTap = {
+        pointerId: event.pointerId,
+        startX: event.clientX,
+        startY: event.clientY,
+      };
     };
 
-    document.addEventListener('pointerdown', handleOutsidePointerDown, true);
-    return () =>
-      document.removeEventListener(
-        'pointerdown',
-        handleOutsidePointerDown,
-        true,
+    const handlePointerMove = (event: PointerEvent) => {
+      if (!outsideTap || event.pointerId !== outsideTap.pointerId) return;
+      if (
+        Math.hypot(
+          event.clientX - outsideTap.startX,
+          event.clientY - outsideTap.startY,
+        ) > 10
+      ) {
+        outsideTap = null;
+      }
+    };
+
+    const handlePointerUp = (event: PointerEvent) => {
+      if (!outsideTap || event.pointerId !== outsideTap.pointerId) return;
+      const dist = Math.hypot(
+        event.clientX - outsideTap.startX,
+        event.clientY - outsideTap.startY,
       );
+      outsideTap = null;
+      if (dist <= 10) {
+        setExpandedMobileId(null);
+      }
+    };
+
+    const handlePointerCancel = () => {
+      outsideTap = null;
+    };
+
+    document.addEventListener('pointerdown', handlePointerDown, true);
+    document.addEventListener('pointermove', handlePointerMove, true);
+    document.addEventListener('pointerup', handlePointerUp, true);
+    document.addEventListener('pointercancel', handlePointerCancel, true);
+    return () => {
+      document.removeEventListener('pointerdown', handlePointerDown, true);
+      document.removeEventListener('pointermove', handlePointerMove, true);
+      document.removeEventListener('pointerup', handlePointerUp, true);
+      document.removeEventListener('pointercancel', handlePointerCancel, true);
+    };
   }, [expandedMobileId]);
 
   // En móvil ya van los 4 en el segundo HUD superior: no se duplican tarjetas abajo

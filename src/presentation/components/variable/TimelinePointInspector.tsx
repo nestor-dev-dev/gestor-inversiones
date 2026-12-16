@@ -346,11 +346,13 @@ export function TimelinePointInspector({
       role="status"
       aria-live="polite"
       data-chart-inspector="true"
+      data-highlight-keep="true"
+      onPointerDown={(e) => e.stopPropagation()}
       style={{ maxHeight: `${containerMaxHeightPx}px` }}
       className="absolute top-full right-0 left-0 z-30 mt-1.5 flex flex-col overflow-hidden rounded-2xl border border-indigo-500/40 bg-white/98 shadow-2xl backdrop-blur-md dark:border-slate-700 dark:bg-slate-900/98"
     >
-      {/* Cabecera fija: la X SIEMPRE anclada arriba a la derecha */}
-      <div className="flex shrink-0 items-start justify-between gap-2 border-b border-slate-100 bg-slate-50/70 px-3 py-2 dark:border-slate-800 dark:bg-slate-950/60">
+      {/* Cabecera fija: touch-none evita que tocar aquí arrastre el scroll de fondo y cierre el panel */}
+      <div className="flex shrink-0 touch-none items-start justify-between gap-2 border-b border-slate-100 bg-slate-50/70 px-3 py-2 select-none dark:border-slate-800 dark:bg-slate-950/60">
         <div className="flex min-w-0 flex-1 flex-wrap items-center justify-between gap-x-3 gap-y-1">
           <div className="flex min-w-0 flex-wrap items-center gap-1.5">
             <span className="tabular-nums-pro text-xs font-bold text-slate-900 dark:text-white">
@@ -405,7 +407,7 @@ export function TimelinePointInspector({
         </button>
       </div>
 
-      {/* Cuerpo deslizable */}
+      {/* Cuerpo deslizable con overscroll-contain para no filtrar scroll al fondo */}
       <div className="min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain touch-pan-y p-3 pb-6">
         {data.deficitWarning && (
           <div className="flex items-center gap-1.5 rounded-lg bg-rose-500/12 px-2.5 py-1.5 text-[10px] font-semibold text-rose-700 dark:text-rose-300">
@@ -414,7 +416,7 @@ export function TimelinePointInspector({
           </div>
         )}
 
-        {/* Desglose por activo (interactivo: pulsa para activar o desactivar) */}
+        {/* Desglose por activo (orden fijo: pulsa para activar o desactivar sin moverlo de sitio) */}
         <div className="space-y-1.5">
           {hasAnyToggleable && (
             <p className="text-[10px] text-slate-400 dark:text-slate-500">
