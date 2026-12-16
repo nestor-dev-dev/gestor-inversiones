@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { memo, useEffect, useRef } from 'react';
 import * as echarts from 'echarts';
 import type { ECElementEvent, ECharts, EChartsOption } from 'echarts';
 
@@ -46,6 +46,13 @@ interface EChartCanvasProps {
   readonly clearPointerToken?: number;
 }
 
+interface CachedBox {
+  readonly left: number;
+  readonly top: number;
+  readonly width: number;
+  readonly height: number;
+}
+
 const TEXT_INPUT_TYPES = new Set([
   'text',
   'number',
@@ -72,7 +79,7 @@ function isTypingInField(el: Element | null): boolean {
   return false;
 }
 
-/** Usa Canvas acelerado en navegadores reales (60 fps fluidos) y SVG como respaldo en entornos sin Canvas 2D */
+/** Usa Canvas acelerado en navegadores reales (120–155 fps fluidos) y SVG como respaldo en entornos sin Canvas 2D */
 function supportsCanvas2D(): boolean {
   if (typeof document === 'undefined') return false;
   try {
@@ -246,7 +253,7 @@ function shiftZoomWindow(
   return clampZoomWindow(nextStart, nextEnd, minSpan);
 }
 
-export function EChartCanvas({
+export const EChartCanvas = memo(function EChartCanvas({
   option,
   className = '',
   height = 320,
@@ -268,6 +275,8 @@ export function EChartCanvas({
   const seriesCountRef = useRef<number>(getSeriesCount(option));
   const lastStructureKeyRef = useRef<string>('');
   const legendSelectedRef = useRef<Record<string, boolean>>({});
+  const cachedBoxRef = useRef<CachedBox | null>(null);
+  const lastResizedDimsRef = useRef<{ w: number; h: number }>({ w: 0, h: 0 });
 
   const clickHandlerRef = useRef(onElementClick);
   const blankClickHandlerRef = useRef(onBlankClick);
@@ -288,6 +297,16 @@ export function EChartCanvas({
   const lastReportedAxisValRef = useRef<number | string | null>(null);
   const lastReportedRangeRef = useRef<readonly [number, number] | null>(null);
   const lastMouseDraggedRef = useRef(false);
+
+  // Slots de rAF para garantizar 1 sola notificación por frame nativo (120–155 Hz)
+  const pendingZoomRafRef = useRef(0);
+  const pendingZoomValRef = useRef<ChartZoomWindow | null>(null);
+  const pendingRangeRafRef = useRef(0);
+  const pendingRangeValRef = useRef<readonly [number, number] | null>(null);
+  const pendingHoverRafRef = useRef(0);
+  const pendingHoverValRef = useRef<number | string | null>(null);
+  const pendingScrubRafRef = useRef(0);
+  const pendingScrubCoordsRef = useRef<{ x: number; y: number } | null>(null);
 
   useEffect(() => {
     clickHandlerRef.current = onElementClick;
@@ -329,6 +348,46 @@ export function EChartCanvas({
     minZoomSpanRef.current = minZoomSpan;
   }, [minZoomSpan]);
 
+  const refreshCachedBox = (): CachedBox | null => {
+    const container = containerRef.current;
+    if (!container) return null;
+    const rect = container.getBoundingClientRect();
+    const box: CachedBox = {
+      left: rect.left,
+      top: rect.top,
+      width: rect.width,
+      height: rect.height,
+    };
+    cachedBoxRef.current = box;
+    return box;
+  };
+
+  const getBox = (): CachedBox | null => {
+    const box = cachedBoxRef.current;
+    if (box && box.width > 0 && box.height > 0) return box;
+    return refreshCachedBox();
+  };
+
+  const cancelPendingGestureFrames = () => {
+    if (typeof window === 'undefined') return;
+    if (pendingZoomRafRef.current !== 0) {
+      window.cancelAnimationFrame(pendingZoomRafRef.current);
+      pendingZoomRafRef.current = 0;
+    }
+    if (pendingRangeRafRef.current !== 0) {
+      window.cancelAnimationFrame(pendingRangeRafRef.current);
+      pendingRangeRafRef.current = 0;
+    }
+    if (pendingHoverRafRef.current !== 0) {
+      window.cancelAnimationFrame(pendingHoverRafRef.current);
+      pendingHoverRafRef.current = 0;
+    }
+    if (pendingScrubRafRef.current !== 0) {
+      window.cancelAnimationFrame(pendingScrubRafRef.current);
+      pendingScrubRafRef.current = 0;
+    }
+  };
+
   const dismissChartVisuals = (notifyNull: boolean) => {
     const chart = chartInstanceRef.current;
     if (chart) {
@@ -352,17 +411,17 @@ export function EChartCanvas({
     }
     if (notifyNull && lastReportedAxisValRef.current !== null) {
       lastReportedAxisValRef.current = null;
+      pendingHoverValRef.current = null;
       axisPointHandlerRef.current?.(null);
     }
   };
 
   const inspectAtClientPoint = (clientX: number, clientY: number) => {
-    const container = containerRef.current;
     const chart = chartInstanceRef.current;
-    if (!container || !chart) return;
-    const rect = container.getBoundingClientRect();
-    const localX = Math.max(0, Math.min(rect.width, clientX - rect.left));
-    const localY = Math.max(0, Math.min(rect.height, clientY - rect.top));
+    const box = getBox();
+    if (!box || !chart) return;
+    const localX = Math.max(0, Math.min(box.width, clientX - box.left));
+    const localY = Math.max(0, Math.min(box.height, clientY - box.top));
 
     try {
       chart.dispatchAction({
@@ -375,18 +434,15 @@ export function EChartCanvas({
     }
   };
 
-  /** Convierte un punto de pantalla (dedo/ratón) a valor del eje X (timestamp ms o índice de categoría) */
+  /** Convierte un punto de pantalla (dedo/ratón) a valor del eje X usando el box cacheado sin reflow */
   const pixelToAxisX = (clientX: number, clientY: number): number | null => {
-    const container = containerRef.current;
     const chart = chartInstanceRef.current;
-    if (!container || !chart) return null;
+    const box = getBox();
+    if (!box || !chart || box.width <= 0 || box.height <= 0) return null;
 
-    const rect = container.getBoundingClientRect();
-    if (rect.width <= 0 || rect.height <= 0) return null;
-
-    const localX = Math.max(0, Math.min(rect.width, clientX - rect.left));
-    const midY = rect.height * 0.5;
-    const localY = Math.max(0, Math.min(rect.height, clientY - rect.top));
+    const localX = Math.max(0, Math.min(box.width, clientX - box.left));
+    const midY = box.height * 0.5;
+    const localY = Math.max(0, Math.min(box.height, clientY - box.top));
 
     const tryConvert = (x: number, y: number): number | null => {
       try {
@@ -410,11 +466,11 @@ export function EChartCanvas({
     return (
       tryConvert(localX, midY) ??
       tryConvert(localX, localY) ??
-      tryConvert(Math.min(rect.width - 12, Math.max(44, localX)), midY)
+      tryConvert(Math.min(box.width - 12, Math.max(44, localX)), midY)
     );
   };
 
-  /** Resuelve de forma síncrona el valor del eje X en un toque/clic (evita parpadeos en móvil) */
+  /** Resuelve el valor del eje X y notifica pin (síncrono en toque/clic, rAF en arrastre continuo) */
   const pinPointAtClientCoords = (clientX: number, clientY: number) => {
     inspectAtClientPoint(clientX, clientY);
     const val = pixelToAxisX(clientX, clientY) ?? lastReportedAxisValRef.current;
@@ -427,7 +483,19 @@ export function EChartCanvas({
     }
   };
 
-  const emitRangeChange = (rawA: number, rawB: number) => {
+  const scheduleScrubPin = (clientX: number, clientY: number) => {
+    pendingScrubCoordsRef.current = { x: clientX, y: clientY };
+    if (pendingScrubRafRef.current !== 0) return;
+    pendingScrubRafRef.current = window.requestAnimationFrame(() => {
+      pendingScrubRafRef.current = 0;
+      const coords = pendingScrubCoordsRef.current;
+      if (coords) {
+        pinPointAtClientCoords(coords.x, coords.y);
+      }
+    });
+  };
+
+  const emitRangeChange = (rawA: number, rawB: number, immediate = false) => {
     const next: readonly [number, number] =
       rawA <= rawB ? [rawA, rawB] : [rawB, rawA];
     const prev = lastReportedRangeRef.current;
@@ -435,13 +503,49 @@ export function EChartCanvas({
     lastReportedRangeRef.current = next;
     lastScrollYRef.current =
       typeof window !== 'undefined' ? window.scrollY : 0;
-    axisRangeHandlerRef.current?.(next);
+
+    if (immediate) {
+      if (pendingRangeRafRef.current !== 0) {
+        window.cancelAnimationFrame(pendingRangeRafRef.current);
+        pendingRangeRafRef.current = 0;
+      }
+      axisRangeHandlerRef.current?.(next);
+      return;
+    }
+
+    pendingRangeValRef.current = next;
+    if (pendingRangeRafRef.current !== 0) return;
+    pendingRangeRafRef.current = window.requestAnimationFrame(() => {
+      pendingRangeRafRef.current = 0;
+      if (pendingRangeValRef.current) {
+        axisRangeHandlerRef.current?.(pendingRangeValRef.current);
+      }
+    });
   };
 
-  const emitZoomChange = (next: ChartZoomWindow) => {
+  const emitZoomChange = (next: ChartZoomWindow, immediate = false) => {
     const clean = clampZoomWindow(next.start, next.end, minZoomSpanRef.current);
+    const prev = zoomRef.current;
+    if (prev.start === clean.start && prev.end === clean.end) return;
     zoomRef.current = clean;
-    zoomChangeHandlerRef.current?.(clean);
+
+    if (immediate) {
+      if (pendingZoomRafRef.current !== 0) {
+        window.cancelAnimationFrame(pendingZoomRafRef.current);
+        pendingZoomRafRef.current = 0;
+      }
+      zoomChangeHandlerRef.current?.(clean);
+      return;
+    }
+
+    pendingZoomValRef.current = clean;
+    if (pendingZoomRafRef.current !== 0) return;
+    pendingZoomRafRef.current = window.requestAnimationFrame(() => {
+      pendingZoomRafRef.current = 0;
+      if (pendingZoomValRef.current) {
+        zoomChangeHandlerRef.current?.(pendingZoomValRef.current);
+      }
+    });
   };
 
   useEffect(() => {
@@ -458,6 +562,7 @@ export function EChartCanvas({
     });
     chartInstanceRef.current = chart;
     lastStructureKeyRef.current = '';
+    refreshCachedBox();
 
     const handleClick = (params: ECElementEvent) => {
       clickHandlerRef.current?.(params);
@@ -473,18 +578,22 @@ export function EChartCanvas({
     };
     chart.on('legendselectchanged', handleLegendSelectChanged);
 
+    // Coalesce del hover a 1 actualización por frame para ir fluido a 155 Hz en PC
     const handleAxisPointer = (rawEvent: unknown) => {
-      // En móvil los gestos táctiles resuelven el punto de forma determinista sin ruido asíncrono
       if (Date.now() - lastTouchTimeRef.current < 900) return;
       const ev = rawEvent as {
         axesInfo?: ReadonlyArray<{ value?: number | string }>;
       };
       const val = ev.axesInfo?.[0]?.value;
       if (typeof val === 'number' || typeof val === 'string') {
-        if (lastReportedAxisValRef.current !== val) {
-          lastReportedAxisValRef.current = val;
-          axisPointHandlerRef.current?.(val);
-        }
+        if (lastReportedAxisValRef.current === val) return;
+        lastReportedAxisValRef.current = val;
+        pendingHoverValRef.current = val;
+        if (pendingHoverRafRef.current !== 0) return;
+        pendingHoverRafRef.current = window.requestAnimationFrame(() => {
+          pendingHoverRafRef.current = 0;
+          axisPointHandlerRef.current?.(pendingHoverValRef.current);
+        });
       }
     };
     chart.on('updateAxisPointer', handleAxisPointer);
@@ -493,6 +602,11 @@ export function EChartCanvas({
       if (Date.now() - lastTouchTimeRef.current < 900) return;
       if (lastReportedAxisValRef.current !== null) {
         lastReportedAxisValRef.current = null;
+        pendingHoverValRef.current = null;
+        if (pendingHoverRafRef.current !== 0) {
+          window.cancelAnimationFrame(pendingHoverRafRef.current);
+          pendingHoverRafRef.current = 0;
+        }
         axisPointHandlerRef.current?.(null);
       }
     };
@@ -602,12 +716,35 @@ export function EChartCanvas({
     });
     window.addEventListener('blur', handleWindowBlur);
 
+    // ResizeObserver sin reflow forzado: lee las medidas del propio entry y solo redimensiona si cambian >= 2px
     let resizeRafId = 0;
-    const observer = new ResizeObserver(() => {
+    let nextW = 0;
+    let nextH = 0;
+    const observer = new ResizeObserver((entries) => {
+      const entry = entries[entries.length - 1];
+      if (!entry) return;
+      nextW = Math.round(entry.contentRect.width);
+      nextH = Math.round(entry.contentRect.height);
+      if (nextW <= 0 || nextH <= 0) return;
+
+      if (
+        Math.abs(nextW - lastResizedDimsRef.current.w) < 2 &&
+        Math.abs(nextH - lastResizedDimsRef.current.h) < 2
+      ) {
+        return;
+      }
+
       if (resizeRafId !== 0) return;
       resizeRafId = window.requestAnimationFrame(() => {
         resizeRafId = 0;
-        chartInstanceRef.current?.resize();
+        if (nextW <= 0 || nextH <= 0) return;
+        lastResizedDimsRef.current = { w: nextW, h: nextH };
+        cachedBoxRef.current = null;
+        chartInstanceRef.current?.resize({
+          width: nextW,
+          height: nextH,
+          silent: true,
+        });
       });
     });
     observer.observe(container);
@@ -616,6 +753,7 @@ export function EChartCanvas({
       if (resizeRafId !== 0) {
         window.cancelAnimationFrame(resizeRafId);
       }
+      cancelPendingGestureFrames();
       observer.disconnect();
       document.removeEventListener(
         'pointerdown',
@@ -661,9 +799,10 @@ export function EChartCanvas({
       legendSelectedRef.current,
     );
 
+    // lazyUpdate: true sincroniza el pintado de ECharts con el vsync nativo sin bloquear React
     chart.setOption(effectiveOption, {
       notMerge: structureChanged,
-      lazyUpdate: false,
+      lazyUpdate: true,
     });
   }, [option]);
 
@@ -692,12 +831,13 @@ export function EChartCanvas({
     const handleWheel = (event: WheelEvent) => {
       if ((!event.ctrlKey && !event.metaKey) || event.altKey) return;
       const target = event.target as Node | null;
-      const rect = container.getBoundingClientRect();
+      const box = refreshCachedBox();
+      if (!box) return;
       const insideRect =
-        event.clientX >= rect.left &&
-        event.clientX <= rect.right &&
-        event.clientY >= rect.top &&
-        event.clientY <= rect.bottom;
+        event.clientX >= box.left &&
+        event.clientX <= box.left + box.width &&
+        event.clientY >= box.top &&
+        event.clientY <= box.top + box.height;
 
       if (!insideRect && (!target || !container.contains(target))) return;
 
@@ -707,8 +847,7 @@ export function EChartCanvas({
       const delta = event.deltaY !== 0 ? event.deltaY : event.deltaX;
       if (delta === 0) return;
 
-      const anchor =
-        rect.width > 0 ? (event.clientX - rect.left) / rect.width : 0.5;
+      const anchor = box.width > 0 ? (event.clientX - box.left) / box.width : 0.5;
       const factor =
         Math.abs(delta) >= 40
           ? delta < 0
@@ -760,6 +899,7 @@ export function EChartCanvas({
               0.5,
               minZoomSpanRef.current,
             ),
+            true,
           );
           return;
         }
@@ -775,6 +915,7 @@ export function EChartCanvas({
               0.5,
               minZoomSpanRef.current,
             ),
+            true,
           );
           return;
         }
@@ -783,7 +924,7 @@ export function EChartCanvas({
           event.preventDefault();
           event.stopPropagation();
           dismissChartVisuals(true);
-          emitZoomChange({ start: 0, end: 100 });
+          emitZoomChange({ start: 0, end: 100 }, true);
           return;
         }
       }
@@ -802,6 +943,7 @@ export function EChartCanvas({
               event.key === 'ArrowLeft' ? -step : step,
               minZoomSpanRef.current,
             ),
+            true,
           );
         }
       }
@@ -818,6 +960,7 @@ export function EChartCanvas({
     const handleMouseDown = (event: MouseEvent) => {
       if (event.button !== 0) return;
       lastMouseDraggedRef.current = false;
+      refreshCachedBox();
 
       // PC: Shift + arrastrar activa el comparador de rango entre 2 puntos
       if (event.shiftKey && axisRangeHandlerRef.current) {
@@ -827,7 +970,7 @@ export function EChartCanvas({
           mouseRangeAnchor = startAxisVal;
           lastMouseDraggedRef.current = true;
           dismissChartVisuals(true);
-          emitRangeChange(startAxisVal, startAxisVal);
+          emitRangeChange(startAxisVal, startAxisVal, true);
           return;
         }
       }
@@ -853,8 +996,8 @@ export function EChartCanvas({
       }
 
       if (!mouseDrag) return;
-      const rect = container.getBoundingClientRect();
-      if (rect.width <= 0) return;
+      const box = getBox();
+      if (!box || box.width <= 0) return;
 
       const dx = event.clientX - mouseDrag.startX;
       if (!mouseDrag.moved && Math.abs(dx) < 5) return;
@@ -863,7 +1006,7 @@ export function EChartCanvas({
       lastMouseDraggedRef.current = true;
       dismissChartVisuals(true);
       const span = mouseDrag.initialWindow.end - mouseDrag.initialWindow.start;
-      const deltaPct = -(dx / rect.width) * span;
+      const deltaPct = -(dx / box.width) * span;
       emitZoomChange(
         shiftZoomWindow(
           mouseDrag.initialWindow,
@@ -887,6 +1030,7 @@ export function EChartCanvas({
         return;
       }
 
+      refreshCachedBox();
       pinPointAtClientCoords(event.clientX, event.clientY);
     };
 
@@ -911,6 +1055,7 @@ export function EChartCanvas({
 
     const handleTouchStart = (event: TouchEvent) => {
       lastTouchTimeRef.current = Date.now();
+      refreshCachedBox();
 
       if (event.touches.length >= 2) {
         event.preventDefault();
@@ -930,7 +1075,7 @@ export function EChartCanvas({
           const x1 = pixelToAxisX(t1.clientX, t1.clientY);
           const x2 = pixelToAxisX(t2.clientX, t2.clientY);
           if (x1 !== null && x2 !== null) {
-            emitRangeChange(x1, x2);
+            emitRangeChange(x1, x2, true);
           }
           return;
         }
@@ -978,8 +1123,8 @@ export function EChartCanvas({
 
     const handleTouchMove = (event: TouchEvent) => {
       lastTouchTimeRef.current = Date.now();
-      const rect = container.getBoundingClientRect();
-      if (rect.width <= 0) return;
+      const box = getBox();
+      if (!box || box.width <= 0) return;
 
       if (event.touches.length >= 2) {
         event.preventDefault();
@@ -1022,7 +1167,7 @@ export function EChartCanvas({
 
         const currentMidX = (t1.clientX + t2.clientX) / 2;
         const scale = pinchState.initialDist / currentDist;
-        const anchor = (pinchState.initialMidX - rect.left) / rect.width;
+        const anchor = (pinchState.initialMidX - box.left) / box.width;
 
         const scaled = scaleZoomAroundAnchor(
           pinchState.initialWindow,
@@ -1032,7 +1177,7 @@ export function EChartCanvas({
         );
         const scaledSpan = scaled.end - scaled.start;
         const panDeltaPct =
-          -((currentMidX - pinchState.initialMidX) / rect.width) * scaledSpan;
+          -((currentMidX - pinchState.initialMidX) / box.width) * scaledSpan;
 
         emitZoomChange(
           shiftZoomWindow(scaled, panDeltaPct, minZoomSpanRef.current),
@@ -1070,7 +1215,7 @@ export function EChartCanvas({
             dismissChartVisuals(true);
             const span =
               singleTouch.initialWindow.end - singleTouch.initialWindow.start;
-            const deltaPct = -(dx / rect.width) * span;
+            const deltaPct = -(dx / box.width) * span;
             emitZoomChange(
               shiftZoomWindow(
                 singleTouch.initialWindow,
@@ -1079,7 +1224,7 @@ export function EChartCanvas({
               ),
             );
           } else {
-            pinPointAtClientCoords(t.clientX, t.clientY);
+            scheduleScrubPin(t.clientX, t.clientY);
           }
         }
       }
@@ -1127,7 +1272,7 @@ export function EChartCanvas({
     window.addEventListener('keydown', handleKeyDown, true);
     container.addEventListener('mousedown', handleMouseDown);
     container.addEventListener('click', handleContainerClick);
-    window.addEventListener('mousemove', handleMouseMove);
+    window.addEventListener('mousemove', handleMouseMove, { passive: true });
     window.addEventListener('mouseup', handleMouseUp);
     container.addEventListener('touchstart', handleTouchStart, {
       capture: true,
@@ -1181,9 +1326,9 @@ export function EChartCanvas({
     <div
       ref={containerRef}
       tabIndex={enableZoomControls ? 0 : undefined}
-      style={{ height }}
+      style={{ height, contain: 'layout style' }}
       data-highlight-keep="true"
       className={`relative isolate w-full select-none focus:outline-none ${cursorClass} ${className}`}
     />
   );
-}
+});

@@ -1,4 +1,11 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  useCallback,
+  useDeferredValue,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import type { EChartsOption } from 'echarts';
 import {
   AlertTriangle,
@@ -465,7 +472,7 @@ export function VariableWorkspaceView({
   );
   const [isHeaderMenuOpen, setIsHeaderMenuOpen] = useState(false);
 
-  // Estado discreto de scroll (con histéresis + animación suave 300ms) para plegar controles y compactar gráfico móvil
+  // Estado discreto de scroll (con dirección + histéresis + animación suave 260ms) sin saltos fantasmas
   const [isScrolledDown, setIsScrolledDown] = useState(false);
   const [controlsManuallyOpen, setControlsManuallyOpen] = useState(false);
   const [lowerControlsOverflowVisible, setLowerControlsOverflowVisible] =
@@ -526,6 +533,7 @@ export function VariableWorkspaceView({
     typeof window !== 'undefined' ? window.innerHeight : 800,
   );
 
+  const sectionRef = useRef<HTMLElement | null>(null);
   const headerRowRef = useRef<HTMLDivElement | null>(null);
   const titleMeasureRef = useRef<HTMLHeadingElement | null>(null);
   const actionsMeasureRef = useRef<HTMLDivElement | null>(null);
@@ -535,7 +543,7 @@ export function VariableWorkspaceView({
   const chartCardRef = useRef<HTMLDivElement | null>(null);
   const inspectorScrollOriginRef = useRef<number>(0);
   const lastScrollFlipTimeRef = useRef<number>(0);
-  const [stickyChartHeight, setStickyChartHeight] = useState(0);
+  const stickyChartHeightRef = useRef<number>(0);
 
   const minYear = Math.min(HISTORICAL_MIN_YEAR, database.minYear);
   const maxYear = Math.max(HISTORICAL_MAX_YEAR, database.maxYear);
@@ -586,14 +594,14 @@ export function VariableWorkspaceView({
     [activeTaxConfig],
   );
 
-  // Altura estable del gráfico: en móvil grande arriba y compacto al hacer scroll (animado suavemente en 300ms)
+  // Altura estable del gráfico: grande arriba en móvil y compacto al bajar (1 sola transición suave)
   const compactMobileChartHeight = Math.max(
     105,
     Math.min(128, Math.round(viewportHeight * 0.16)),
   );
   const heroMobileChartHeight = Math.max(
     190,
-    Math.min(285, Math.round(viewportHeight * 0.34)),
+    Math.min(280, Math.round(viewportHeight * 0.33)),
   );
   const chartHeight = isDesktop
     ? 235
@@ -603,7 +611,7 @@ export function VariableWorkspaceView({
 
   const showUnifiedLowerControls = !isScrolledDown || controlsManuallyOpen;
 
-  // Permite overflow visible cuando los controles terminan de abrirse (para no recortar popovers de comisiones/inflación)
+  // Permite overflow visible al finalizar la apertura (para no recortar popovers de comisiones/inflación)
   useEffect(() => {
     if (!showUnifiedLowerControls) {
       setLowerControlsOverflowVisible(false);
@@ -611,7 +619,7 @@ export function VariableWorkspaceView({
     }
     const timer = window.setTimeout(() => {
       setLowerControlsOverflowVisible(true);
-    }, 320);
+    }, 280);
     return () => window.clearTimeout(timer);
   }, [showUnifiedLowerControls]);
 
@@ -622,7 +630,7 @@ export function VariableWorkspaceView({
     return typeof window !== 'undefined' ? window.scrollY : 0;
   }, [isDesktop]);
 
-  // Detección discreta de scroll con umbral más holgado (155px móvil / 130px PC) y cooldown 520ms
+  // Detección direccional de scroll con cooldown: impide rebotes o bucles al encoger el bloque sticky
   useEffect(() => {
     const target: Window | HTMLDivElement | null = isDesktop
       ? rightColumnRef.current
@@ -631,26 +639,32 @@ export function VariableWorkspaceView({
         : null;
     if (!target) return;
 
-    const collapseThreshold = isDesktop ? 130 : 155;
-    const expandThreshold = 24;
-
+    const collapseThreshold = isDesktop ? 135 : 165;
+    const expandThreshold = isDesktop ? 16 : 4;
+    let prevPos = isDesktop
+      ? (rightColumnRef.current?.scrollTop ?? 0)
+      : window.scrollY;
     let rafId = 0;
+
     const evaluateScroll = () => {
       rafId = 0;
       const now = Date.now();
       const pos = isDesktop
         ? (rightColumnRef.current?.scrollTop ?? 0)
         : window.scrollY;
+      const scrollingDown = pos > prevPos + 1;
+      const scrollingUp = pos < prevPos - 1;
+      prevPos = pos;
 
       setIsScrolledDown((prev) => {
-        if (!prev && pos > collapseThreshold) {
-          if (now - lastScrollFlipTimeRef.current < 520) return prev;
+        if (!prev && pos >= collapseThreshold && scrollingDown) {
+          if (now - lastScrollFlipTimeRef.current < 600) return prev;
           lastScrollFlipTimeRef.current = now;
           setControlsManuallyOpen(false);
           return true;
         }
-        if (prev && pos <= expandThreshold) {
-          if (now - lastScrollFlipTimeRef.current < 520) return prev;
+        if (prev && pos <= expandThreshold && (scrollingUp || pos === 0)) {
+          if (now - lastScrollFlipTimeRef.current < 600) return prev;
           lastScrollFlipTimeRef.current = now;
           setControlsManuallyOpen(false);
           return false;
@@ -664,7 +678,6 @@ export function VariableWorkspaceView({
       rafId = window.requestAnimationFrame(evaluateScroll);
     };
 
-    evaluateScroll();
     target.addEventListener('scroll', handleScroll, { passive: true });
     return () => {
       target.removeEventListener('scroll', handleScroll);
@@ -723,6 +736,51 @@ export function VariableWorkspaceView({
     checkpoints.length,
     simulationPlan.operations.length,
   ]);
+
+  // Sincroniza --sticky-chart-height directamente en el DOM (CERO re-renders de React al animar/redimensionar)
+  useEffect(() => {
+    const stickyEl = chartStickyWrapperRef.current;
+    const secEl = sectionRef.current;
+    if (!stickyEl || !secEl) return;
+
+    const applyHeightVar = (rawHeight: number) => {
+      const nextH = Math.max(0, Math.round(rawHeight));
+      if (Math.abs(stickyChartHeightRef.current - nextH) < 1) return;
+      stickyChartHeightRef.current = nextH;
+      secEl.style.setProperty('--sticky-chart-height', `${nextH}px`);
+    };
+
+    applyHeightVar(stickyEl.getBoundingClientRect().height);
+
+    if (typeof ResizeObserver !== 'undefined') {
+      let rafId = 0;
+      let latestH = stickyChartHeightRef.current;
+      const observer = new ResizeObserver((entries) => {
+        const entry = entries[entries.length - 1];
+        if (!entry) return;
+        const borderBox = entry.borderBoxSize?.[0]?.blockSize;
+        latestH =
+          typeof borderBox === 'number' && borderBox > 0
+            ? borderBox
+            : entry.contentRect.height;
+        if (rafId !== 0) return;
+        rafId = window.requestAnimationFrame(() => {
+          rafId = 0;
+          applyHeightVar(latestH);
+        });
+      });
+      observer.observe(stickyEl);
+      return () => {
+        observer.disconnect();
+        if (rafId !== 0) window.cancelAnimationFrame(rafId);
+      };
+    }
+
+    const onResize = () =>
+      applyHeightVar(stickyEl.getBoundingClientRect().height);
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
 
   const dismissInspector = useCallback(() => {
     setPinnedAxisValue(null);
@@ -974,48 +1032,6 @@ export function VariableWorkspaceView({
   }, []);
 
   useEffect(() => {
-    const el = chartStickyWrapperRef.current;
-    if (!el) return;
-
-    let rafId = 0;
-    const updateHeight = () => {
-      rafId = 0;
-      const nextH = Math.round(el.getBoundingClientRect().height);
-      setStickyChartHeight((prev) =>
-        Math.abs(prev - nextH) >= 2 ? nextH : prev,
-      );
-    };
-
-    const scheduleUpdate = () => {
-      if (rafId !== 0) return;
-      rafId = window.requestAnimationFrame(updateHeight);
-    };
-
-    updateHeight();
-
-    if (typeof ResizeObserver !== 'undefined') {
-      const observer = new ResizeObserver(scheduleUpdate);
-      observer.observe(el);
-      return () => {
-        observer.disconnect();
-        if (rafId !== 0) window.cancelAnimationFrame(rafId);
-      };
-    }
-
-    window.addEventListener('resize', scheduleUpdate);
-    return () => {
-      window.removeEventListener('resize', scheduleUpdate);
-      if (rafId !== 0) window.cancelAnimationFrame(rafId);
-    };
-  }, [
-    isDesktop,
-    chartHeight,
-    showUnifiedLowerControls,
-    chartMode,
-    compareRange,
-  ]);
-
-  useEffect(() => {
     let active = true;
     setIsSyncing(true);
     syncReturnsDatabaseInBackground()
@@ -1174,6 +1190,10 @@ export function VariableWorkspaceView({
     setFeeOverrides({});
   }, []);
 
+  const handleOpenTaxModal = useCallback(() => {
+    setIsTaxModalOpen(true);
+  }, []);
+
   // Scroll compensado para aterrizar exactamente debajo del header + tarjeta compacta
   const scrollToElement = useCallback(
     (id: string) => {
@@ -1192,7 +1212,7 @@ export function VariableWorkspaceView({
       const estimatedCompactCard = compactMobileChartHeight + 135;
       const collapseShift = isScrolledDown
         ? 0
-        : Math.max(0, stickyChartHeight - estimatedCompactCard);
+        : Math.max(0, stickyChartHeightRef.current - estimatedCompactCard);
       const desiredTop =
         el.getBoundingClientRect().top +
         window.scrollY -
@@ -1206,7 +1226,7 @@ export function VariableWorkspaceView({
         behavior: 'smooth',
       });
     },
-    [compactMobileChartHeight, isDesktop, isScrolledDown, stickyChartHeight],
+    [compactMobileChartHeight, isDesktop, isScrolledDown],
   );
 
   const freshnessSummary = useMemo(
@@ -1935,12 +1955,17 @@ export function VariableWorkspaceView({
     [state.holdings],
   );
 
+  // Diferimos el punto para el inspector de donuts para que la gráfica y la barra de tendencia corran a 120–155 FPS
+  const deferredInspectorAxisValue = useDeferredValue(activeAxisValue);
+
   // Orden FIJO de activos en el inspector (no salta ni reordena cuando activas o desactivas)
   const inspectedPoint = useMemo<InspectedPointData | null>(() => {
-    if (activeAxisValue === null) return null;
+    if (deferredInspectorAxisValue === null || compareRange !== null) {
+      return null;
+    }
 
     if (chartMode === 'future') {
-      const targetTs = Number(activeAxisValue);
+      const targetTs = Number(deferredInspectorAxisValue);
       if (
         !Number.isFinite(targetTs) ||
         visibleFutureWindow.timestamps.length === 0
@@ -2068,11 +2093,11 @@ export function VariableWorkspaceView({
     }
 
     let idx = -1;
-    if (typeof activeAxisValue === 'number') {
-      idx = Math.round(activeAxisValue);
+    if (typeof deferredInspectorAxisValue === 'number') {
+      idx = Math.round(deferredInspectorAxisValue);
     } else {
       idx = visiblePastWindow.years.findIndex(
-        (y) => String(y) === activeAxisValue,
+        (y) => String(y) === deferredInspectorAxisValue,
       );
     }
 
@@ -2141,8 +2166,9 @@ export function VariableWorkspaceView({
       rows: orderedPastRows,
     };
   }, [
-    activeAxisValue,
     chartMode,
+    compareRange,
+    deferredInspectorAxisValue,
     enabledHoldingIds,
     holdingColors,
     holdingIdSet,
@@ -2560,12 +2586,8 @@ export function VariableWorkspaceView({
           clip: true,
           z: 20,
           lineStyle: {
-            width: isDenseCurve ? 2 : 3,
+            width: isDenseCurve ? 2 : 2.6,
             color: totalLineColor,
-            shadowBlur: isDenseCurve ? 4 : 8,
-            shadowColor: isDark
-              ? 'rgba(255, 255, 255, 0.25)'
-              : 'rgba(15, 23, 42, 0.16)',
           },
           itemStyle: { color: totalLineColor },
           emphasis: { disabled: true },
@@ -2769,12 +2791,8 @@ export function VariableWorkspaceView({
         showSymbol: false,
         z: 20,
         lineStyle: {
-          width: 3,
+          width: 2.6,
           color: totalLineColor,
-          shadowBlur: 8,
-          shadowColor: isDark
-            ? 'rgba(255, 255, 255, 0.3)'
-            : 'rgba(15, 23, 42, 0.18)',
         },
         itemStyle: { color: totalLineColor },
         emphasis: { disabled: true },
@@ -2968,41 +2986,370 @@ export function VariableWorkspaceView({
     );
   }, [chartMode, enabledHoldingIds, state.holdings, visibleFutureWindow.series]);
 
-  const leftStackPanels = (
-    <div className="space-y-4">
-      <CheckpointsManagerPanel privacyMode={privacyMode} onNotify={onNotify} />
-      <CashflowPanel privacyMode={privacyMode} />
-      <OperationsTimelinePanel
-        privacyMode={privacyMode}
-        isDesktop={isDesktop}
-        effectiveHorizonYears={effectiveHorizonYears}
-        minRequiredHorizonYears={simulatedProjection.minRequiredHorizonYears}
-        resolvedOperations={simulatedProjection.resolvedOperations}
-        saleMetricsByOpId={simulatedProjection.saleMetricsByOpId}
-        transferMetricsByOpId={simulatedProjection.transferMetricsByOpId}
-        preTransferBalancesByOpId={simulatedProjection.preTransferBalancesByOpId}
-        projectedBalancesTimeline={simulatedProjection.projectedBalancesTimeline}
-        inflationRatePct={inflationRatePct}
-        onOpenTaxSettings={() => setIsTaxModalOpen(true)}
-        onNotify={onNotify}
-      />
-    </div>
+  // Memorizado para que mover el ratón, hacer zoom o scrollear NO re-renderice los paneles laterales/inferiores
+  const leftStackPanels = useMemo(
+    () => (
+      <div className="space-y-4">
+        <CheckpointsManagerPanel
+          privacyMode={privacyMode}
+          onNotify={onNotify}
+        />
+        <CashflowPanel privacyMode={privacyMode} />
+        <OperationsTimelinePanel
+          privacyMode={privacyMode}
+          isDesktop={isDesktop}
+          effectiveHorizonYears={effectiveHorizonYears}
+          minRequiredHorizonYears={simulatedProjection.minRequiredHorizonYears}
+          resolvedOperations={simulatedProjection.resolvedOperations}
+          saleMetricsByOpId={simulatedProjection.saleMetricsByOpId}
+          transferMetricsByOpId={simulatedProjection.transferMetricsByOpId}
+          preTransferBalancesByOpId={
+            simulatedProjection.preTransferBalancesByOpId
+          }
+          projectedBalancesTimeline={
+            simulatedProjection.projectedBalancesTimeline
+          }
+          inflationRatePct={inflationRatePct}
+          onOpenTaxSettings={handleOpenTaxModal}
+          onNotify={onNotify}
+        />
+      </div>
+    ),
+    [
+      effectiveHorizonYears,
+      handleOpenTaxModal,
+      inflationRatePct,
+      isDesktop,
+      onNotify,
+      privacyMode,
+      simulatedProjection.minRequiredHorizonYears,
+      simulatedProjection.preTransferBalancesByOpId,
+      simulatedProjection.projectedBalancesTimeline,
+      simulatedProjection.resolvedOperations,
+      simulatedProjection.saleMetricsByOpId,
+      simulatedProjection.transferMetricsByOpId,
+    ],
   );
 
   const chartStickyTop = isDesktop
     ? '0px'
     : 'var(--sticky-header-height, 0px)';
   const assetBannerStickyTop = isDesktop
-    ? `${Math.max(0, stickyChartHeight - 1)}px`
-    : `calc(var(--sticky-header-height, 0px) + ${Math.max(0, stickyChartHeight - 1)}px)`;
+    ? 'calc(var(--sticky-chart-height, 0px) - 1px)'
+    : 'calc(var(--sticky-header-height, 0px) + var(--sticky-chart-height, 0px) - 1px)';
+
+  // Lista de activos memorizada para evitar reconciliaciones durante gestos de la gráfica
+  const assetListSection = useMemo(
+    () => (
+      <div>
+        <div
+          style={{ top: assetBannerStickyTop }}
+          className="sticky z-10 bg-slate-50 dark:bg-slate-950"
+        >
+          <div className="flex flex-col gap-1.5 rounded-t-2xl border border-slate-200/90 bg-white px-3 py-2 shadow-xs sm:flex-row sm:flex-wrap sm:items-center sm:justify-between sm:gap-2 sm:px-4 sm:py-3 dark:border-slate-800/90 dark:bg-slate-900">
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+                <h3 className="text-xs font-semibold text-slate-900 sm:text-sm dark:text-white">
+                  <span className="sm:hidden">
+                    Activos ({yearRange.startYear}–{yearRange.endYear})
+                  </span>
+                  <span className="hidden sm:inline">
+                    Activos en los Gráficos y Rentabilidad Media (
+                    {yearRange.startYear}–{yearRange.endYear})
+                  </span>
+                </h3>
+
+                {performanceSummary.items.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-1 sm:gap-1.5">
+                    <span
+                      title="Media anual ponderada (CAGR) de los activos marcados"
+                      className={`tabular-nums-pro inline-flex items-center gap-0.5 rounded-full border px-1.5 py-0 text-[10px] font-bold sm:gap-1 sm:px-2 sm:py-0.5 sm:text-[11px] ${selectionCagrBadgeTone}`}
+                    >
+                      {activeSelectionWeightedCagr !== null &&
+                        activeSelectionWeightedCagr > 0.05 && (
+                          <TrendingUp className="h-2.5 w-2.5 shrink-0 sm:h-3 sm:w-3" />
+                        )}
+                      {activeSelectionWeightedCagr !== null &&
+                        activeSelectionWeightedCagr < -0.05 && (
+                          <TrendingDown className="h-2.5 w-2.5 shrink-0 sm:h-3 sm:w-3" />
+                        )}
+                      <span>
+                        <span className="hidden sm:inline">Media: </span>
+                        {activeSelectionWeightedCagr !== null
+                          ? `${formatSignedPct(activeSelectionWeightedCagr)}/a`
+                          : '—'}
+                      </span>
+                    </span>
+
+                    <span
+                      title={`${formatEur(selectedAmountEur, privacyMode)} de ${formatEur(performanceSummary.totalAmountEur, privacyMode)}`}
+                      className={`tabular-nums-pro inline-flex items-center rounded-full border px-1.5 py-0 text-[10px] font-semibold sm:px-2 sm:py-0.5 sm:text-[11px] ${
+                        selectedShareOfTotalPct > 0
+                          ? 'border-indigo-500/35 bg-indigo-500/12 text-indigo-700 dark:text-indigo-300'
+                          : 'border-slate-200 bg-slate-100 text-slate-500 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-400'
+                      }`}
+                    >
+                      {formatPercent(selectedShareOfTotalPct, 1)}
+                      <span className="hidden sm:inline">
+                        &nbsp;del total
+                      </span>
+                    </span>
+                  </div>
+                )}
+              </div>
+
+              <p className="mt-0.5 hidden text-[11px] text-slate-500 sm:block dark:text-slate-400">
+                Marca o desmarca cada activo para incluirlo en ambos gráficos
+                (efectivo desactivado por defecto)
+              </p>
+            </div>
+
+            {performanceSummary.items.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1">
+                <button
+                  type="button"
+                  onClick={handleSelectInvestmentsOnly}
+                  className="rounded-lg border border-slate-200 bg-slate-50 px-2 py-0.5 text-[10px] font-semibold text-slate-600 hover:bg-slate-100 sm:py-1 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700"
+                >
+                  Solo inversiones
+                </button>
+                <button
+                  type="button"
+                  onClick={handleSelectCashOnly}
+                  className="rounded-lg border border-slate-200 bg-slate-50 px-2 py-0.5 text-[10px] font-semibold text-slate-600 hover:bg-slate-100 sm:py-1 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700"
+                >
+                  Solo efectivo
+                </button>
+                <button
+                  type="button"
+                  onClick={handleSelectAllHoldings}
+                  className="rounded-lg border border-slate-200 bg-slate-50 px-2 py-0.5 text-[10px] font-semibold text-slate-600 hover:bg-slate-100 sm:py-1 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700"
+                >
+                  Todos
+                </button>
+                <button
+                  type="button"
+                  onClick={handleClearAllHoldings}
+                  className="rounded-lg border border-slate-200 bg-slate-50 px-2 py-0.5 text-[10px] font-semibold text-slate-600 hover:bg-slate-100 sm:py-1 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700"
+                >
+                  Ninguno
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+
+        {performanceSummary.items.length === 0 ? (
+          <div className="rounded-b-2xl border-x border-b border-slate-200/90 bg-white p-6 text-center text-xs text-slate-500 shadow-sm dark:border-slate-800/90 dark:bg-slate-900/75 dark:text-slate-400">
+            Aún no tienes posiciones en tu cartera.
+          </div>
+        ) : (
+          <div className="divide-y divide-slate-100 overflow-hidden rounded-b-2xl border-x border-b border-slate-200/90 bg-white shadow-sm dark:divide-slate-800/70 dark:border-slate-800/90 dark:bg-slate-900/75">
+            {performanceSummary.items.map((item) => {
+              const catMeta = CATEGORY_METADATA[item.holding.category];
+              const lineColor =
+                holdingColors.get(item.holding.id) ?? catMeta.color;
+              const checked = enabledHoldingIds.has(item.holding.id);
+              const cagr = item.result.cagrPct;
+              const weightPct =
+                performanceSummary.totalAmountEur > 0
+                  ? (item.holding.amountEur /
+                      performanceSummary.totalAmountEur) *
+                    100
+                  : 0;
+
+              const cagrToneClass =
+                cagr === null
+                  ? 'text-slate-400 dark:text-slate-500'
+                  : cagr > 0.05
+                    ? 'text-emerald-600 dark:text-emerald-400'
+                    : cagr < -0.05
+                      ? 'text-rose-600 dark:text-rose-400'
+                      : 'text-slate-600 dark:text-slate-300';
+
+              return (
+                <label
+                  key={item.holding.id}
+                  className={`flex cursor-pointer items-center justify-between gap-2.5 px-3 py-2.5 transition-colors select-none sm:gap-3 sm:px-4 sm:py-3 ${
+                    checked
+                      ? 'bg-white hover:bg-slate-50/90 dark:bg-transparent dark:hover:bg-slate-800/40'
+                      : 'bg-slate-50/50 opacity-55 hover:opacity-80 dark:bg-slate-950/35'
+                  }`}
+                >
+                  <div className="flex min-w-0 items-start gap-2 sm:gap-2.5">
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      onChange={() => handleToggleHolding(item.holding)}
+                      aria-label={`Mostrar ${item.holding.name} en los gráficos`}
+                      className="mt-1 h-4 w-4 shrink-0 rounded border-slate-300 accent-indigo-600"
+                    />
+
+                    <span
+                      className="mt-1.5 h-2.5 w-2.5 shrink-0 rounded-full"
+                      style={{ backgroundColor: lineColor }}
+                    />
+
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <p className="truncate text-xs font-semibold text-slate-900 sm:text-sm dark:text-white">
+                          {item.holding.name}
+                        </p>
+                        {item.usesCustomReturn && (
+                          <span className="rounded bg-indigo-500/15 px-1.5 py-0.5 text-[9px] font-semibold text-indigo-600 dark:text-indigo-300">
+                            Manual
+                          </span>
+                        )}
+                      </div>
+
+                      <p className="mt-0.5 truncate text-[11px] text-slate-500 dark:text-slate-400">
+                        {catMeta.shortLabel} · {item.holding.platform} ·{' '}
+                        {formatEur(item.holding.amountEur, privacyMode)} (
+                        {formatPercent(weightPct, 1)})
+                      </p>
+
+                      <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[10px] text-slate-400 dark:text-slate-500">
+                        <span className="truncate">{item.seriesLabel}</span>
+                        {applyFees && item.terAppliedPct > 0 && (
+                          <span className="tabular-nums-pro rounded bg-amber-500/15 px-1.5 py-0.5 font-medium text-amber-700 dark:text-amber-300">
+                            Com. -{formatTer(item.terAppliedPct)}
+                          </span>
+                        )}
+                        {applyInflation && item.inflationAppliedPct > 0 && (
+                          <span className="tabular-nums-pro rounded bg-rose-500/15 px-1.5 py-0.5 font-medium text-rose-700 dark:text-rose-300">
+                            Infl. -{item.inflationAppliedPct}%
+                          </span>
+                        )}
+                        {item.result.isPartialRange &&
+                          item.result.effectiveStartYear !== null && (
+                            <span
+                              title="Este activo nació después del año de inicio seleccionado"
+                              className="inline-flex items-center gap-0.5 rounded bg-amber-500/15 px-1.5 py-0.5 font-medium text-amber-700 dark:text-amber-300"
+                            >
+                              <Info className="h-2.5 w-2.5" />
+                              Desde {item.result.effectiveStartYear} (
+                              {item.result.yearsCount}a)
+                            </span>
+                          )}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="shrink-0 text-right">
+                    <div
+                      className={`tabular-nums-pro flex items-center justify-end gap-1 text-sm font-bold sm:text-base ${cagrToneClass}`}
+                    >
+                      {cagr !== null && cagr > 0.05 && (
+                        <TrendingUp className="h-3.5 w-3.5 shrink-0" />
+                      )}
+                      {cagr !== null && cagr < -0.05 && (
+                        <TrendingDown className="h-3.5 w-3.5 shrink-0" />
+                      )}
+                      <span>{formatSignedPct(cagr)}</span>
+                    </div>
+                    <p className="tabular-nums-pro text-[10px] text-slate-500 dark:text-slate-400">
+                      {cagr !== null ? 'media / año' : 'sin histórico'}
+                    </p>
+                    {item.result.totalReturnPct !== null && (
+                      <p className="tabular-nums-pro text-[10px] text-slate-400 dark:text-slate-500">
+                        Acum.{' '}
+                        {formatSignedPct(item.result.totalReturnPct, 1)}
+                      </p>
+                    )}
+                  </div>
+                </label>
+              );
+            })}
+
+            {(simulatedProjection.monthlyInvertibleTodayEur > 0 ||
+              simulationPlan.operations.length > 0) && (
+              <label
+                className={`flex cursor-pointer items-center justify-between gap-2.5 px-3 py-2.5 transition-colors select-none sm:gap-3 sm:px-4 sm:py-3 ${
+                  isSalaryCashEnabled
+                    ? 'bg-white hover:bg-slate-50/90 dark:bg-transparent dark:hover:bg-slate-800/40'
+                    : 'bg-slate-50/50 opacity-55 hover:opacity-80 dark:bg-slate-950/35'
+                }`}
+              >
+                <div className="flex min-w-0 items-start gap-2 sm:gap-2.5">
+                  <input
+                    type="checkbox"
+                    checked={isSalaryCashEnabled}
+                    onChange={handleToggleSalaryCash}
+                    aria-label={`Mostrar ${SALARY_CASH_NAME} en los gráficos`}
+                    className="mt-1 h-4 w-4 shrink-0 rounded border-slate-300 accent-indigo-600"
+                  />
+                  <span className="mt-1.5 h-2.5 w-2.5 shrink-0 rounded-full bg-slate-500" />
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <p className="truncate text-xs font-semibold text-slate-900 sm:text-sm dark:text-white">
+                        {SALARY_CASH_NAME}
+                      </p>
+                      <span className="inline-flex items-center gap-0.5 rounded bg-slate-200/80 px-1.5 py-0.5 text-[9px] font-semibold text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+                        <Wallet className="h-2.5 w-2.5" />
+                        Sueldo
+                      </span>
+                    </div>
+                    <p className="mt-0.5 truncate text-[11px] text-slate-500 dark:text-slate-400">
+                      Bolsa de efectivo del sueldo no desviado ni invertido (
+                      {formatEur(
+                        simulatedProjection.monthlyInvertibleTodayEur,
+                        privacyMode,
+                      )}
+                      /mes invertible)
+                    </p>
+                  </div>
+                </div>
+
+                <div className="shrink-0 text-right">
+                  <div className="tabular-nums-pro text-sm font-bold text-slate-600 sm:text-base dark:text-slate-300">
+                    {applyInflation
+                      ? formatSignedPct(
+                          (1 / (1 + inflationRatePct / 100) - 1) * 100,
+                        )
+                      : '0,00%'}
+                  </div>
+                  <p className="text-[10px] text-slate-500 dark:text-slate-400">
+                    sin remuneración
+                  </p>
+                </div>
+              </label>
+            )}
+          </div>
+        )}
+      </div>
+    ),
+    [
+      activeSelectionWeightedCagr,
+      applyFees,
+      applyInflation,
+      assetBannerStickyTop,
+      enabledHoldingIds,
+      handleClearAllHoldings,
+      handleSelectAllHoldings,
+      handleSelectCashOnly,
+      handleSelectInvestmentsOnly,
+      handleToggleHolding,
+      handleToggleSalaryCash,
+      holdingColors,
+      inflationRatePct,
+      isSalaryCashEnabled,
+      performanceSummary.items,
+      performanceSummary.totalAmountEur,
+      privacyMode,
+      selectedAmountEur,
+      selectedShareOfTotalPct,
+      selectionCagrBadgeTone,
+      simulatedProjection.monthlyInvertibleTodayEur,
+      simulationPlan.operations.length,
+      yearRange.endYear,
+      yearRange.startYear,
+    ],
+  );
 
   return (
     <section
-      style={
-        {
-          '--sticky-chart-height': `${stickyChartHeight}px`,
-        } as React.CSSProperties
-      }
+      ref={sectionRef}
+      style={{ overflowAnchor: 'none' }}
       aria-label="Espacio de trabajo del Gráfico Variable"
       className="space-y-2.5 sm:space-y-3.5"
     >
@@ -3011,7 +3358,7 @@ export function VariableWorkspaceView({
         ref={headerRowRef}
         className="relative flex items-center justify-between gap-2"
       >
-        {/* Medidor invisible de ancho exacto de los 3 botones en 1 línea (sin duplicar roles interactivos) */}
+        {/* Medidor invisible de ancho exacto de los 3 botones en 1 línea */}
         <div
           ref={actionsMeasureRef}
           aria-hidden="true"
@@ -3062,7 +3409,7 @@ export function VariableWorkspaceView({
                 </button>
 
                 {isHeaderMenuOpen && (
-                  <div className="absolute top-full right-0 z-40 mt-1.5 w-60 space-y-1 rounded-xl border border-slate-200 bg-white/98 p-1.5 shadow-xl backdrop-blur-md dark:border-slate-700 dark:bg-slate-900/98">
+                  <div className="absolute top-full right-0 z-40 mt-1.5 w-60 space-y-1 rounded-xl border border-slate-200 bg-white p-1.5 shadow-xl dark:border-slate-700 dark:bg-slate-900">
                     <button
                       type="button"
                       onClick={() => {
@@ -3165,6 +3512,7 @@ export function VariableWorkspaceView({
               ? {
                   height:
                     'calc(100dvh - var(--sticky-header-height, 120px) - 5.25rem)',
+                  overflowAnchor: 'none',
                 }
               : undefined
           }
@@ -3181,8 +3529,9 @@ export function VariableWorkspaceView({
               ? {
                   height:
                     'calc(100dvh - var(--sticky-header-height, 120px) - 5.25rem)',
+                  overflowAnchor: 'none',
                 }
-              : undefined
+              : { overflowAnchor: 'none' }
           }
           className="space-y-3 sm:space-y-4 lg:col-span-8 lg:overflow-y-auto lg:overscroll-contain lg:pr-1.5 lg:pb-6"
         >
@@ -3208,7 +3557,7 @@ export function VariableWorkspaceView({
                     role="tab"
                     aria-selected={chartMode === 'future'}
                     onClick={() => handleSelectChartMode('future')}
-                    className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-semibold whitespace-nowrap transition-all sm:gap-1.5 sm:px-3 sm:text-xs ${
+                    className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-semibold whitespace-nowrap transition-colors sm:gap-1.5 sm:px-3 sm:text-xs ${
                       chartMode === 'future'
                         ? 'bg-white text-indigo-600 shadow-sm dark:bg-slate-800 dark:text-indigo-300'
                         : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
@@ -3230,7 +3579,7 @@ export function VariableWorkspaceView({
                     role="tab"
                     aria-selected={chartMode === 'past'}
                     onClick={() => handleSelectChartMode('past')}
-                    className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-semibold whitespace-nowrap transition-all sm:gap-1.5 sm:px-3 sm:text-xs ${
+                    className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-semibold whitespace-nowrap transition-colors sm:gap-1.5 sm:px-3 sm:text-xs ${
                       chartMode === 'past'
                         ? 'bg-white text-indigo-600 shadow-sm dark:bg-slate-800 dark:text-indigo-300'
                         : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
@@ -3266,7 +3615,7 @@ export function VariableWorkspaceView({
                         ? 'Posición bloqueada: 1 dedo recorre puntos y 2 dedos miden variación % (pulsa para volver a zoom y mover)'
                         : 'Desplazamiento libre: 2 dedos hacen zoom (pulsa el candado para recorrer puntos y medir % con 2 dedos)'
                     }
-                    className={`inline-flex h-7 items-center gap-1 rounded-full border px-2 text-[11px] font-semibold transition-all ${
+                    className={`inline-flex h-7 items-center gap-1 rounded-full border px-2 text-[11px] font-semibold transition-colors ${
                       isPanLocked
                         ? 'border-indigo-500/60 bg-indigo-500/15 text-indigo-600 shadow-xs dark:border-indigo-400/60 dark:text-indigo-300'
                         : 'border-slate-200 bg-slate-50/90 text-slate-500 hover:border-slate-300 hover:text-slate-800 dark:border-slate-700/80 dark:bg-slate-800/80 dark:text-slate-300 dark:hover:text-white'
@@ -3574,7 +3923,7 @@ export function VariableWorkspaceView({
               simulationPlan.operations.length === 0 ? (
                 <div
                   style={{ height: chartHeight }}
-                  className="flex flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-slate-200 bg-slate-50/60 px-4 text-center transition-[height] duration-300 ease-out dark:border-slate-800 dark:bg-slate-950/40"
+                  className="flex flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-slate-200 bg-slate-50/60 px-4 text-center transition-[height] duration-250 ease-out dark:border-slate-800 dark:bg-slate-950/40"
                 >
                   <Sparkles className="h-5 w-5 text-indigo-400 sm:h-6 sm:w-6" />
                   <p className="text-xs font-semibold text-slate-700 dark:text-slate-200">
@@ -3595,7 +3944,7 @@ export function VariableWorkspaceView({
               ) : !hasEnabledAssets ? (
                 <div
                   style={{ height: chartHeight }}
-                  className="flex flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-slate-200 bg-slate-50/60 px-4 text-center transition-[height] duration-300 ease-out dark:border-slate-800 dark:bg-slate-950/40"
+                  className="flex flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-slate-200 bg-slate-50/60 px-4 text-center transition-[height] duration-250 ease-out dark:border-slate-800 dark:bg-slate-950/40"
                 >
                   <p className="text-xs font-semibold text-slate-700 dark:text-slate-200">
                     Activa al menos un activo en la lista inferior para verlo en
@@ -3614,7 +3963,7 @@ export function VariableWorkspaceView({
                   <EChartCanvas
                     option={chartOption}
                     height={chartHeight}
-                    className="transition-[height] duration-300 ease-out"
+                    className="transition-[height] duration-250 ease-out"
                     enableZoomControls
                     isPanLocked={isPanLocked}
                     zoomWindow={activeZoom}
@@ -3646,10 +3995,10 @@ export function VariableWorkspaceView({
                 </>
               )}
 
-              {/* SECCIONES 2 Y 3 UNIFICADAS: animación suave 300ms en 1 paso al bajar/subir */}
+              {/* SECCIONES 2 Y 3 UNIFICADAS: animación suave 260ms en 1 paso al bajar/subir */}
               <div className="mt-2 border-t border-slate-200/80 pt-2 dark:border-slate-800/80">
                 <div
-                  className={`grid transition-[grid-template-rows,opacity] duration-300 ease-out ${
+                  className={`grid transition-[grid-template-rows,opacity] duration-250 ease-out ${
                     isScrolledDown
                       ? 'grid-rows-[1fr] opacity-100'
                       : 'pointer-events-none grid-rows-[0fr] opacity-0'
@@ -3704,7 +4053,7 @@ export function VariableWorkspaceView({
 
                 <div
                   aria-hidden={!showUnifiedLowerControls}
-                  className={`grid transition-[grid-template-rows,opacity] duration-300 ease-out ${
+                  className={`grid transition-[grid-template-rows,opacity] duration-250 ease-out ${
                     showUnifiedLowerControls
                       ? 'grid-rows-[1fr] opacity-100'
                       : 'pointer-events-none grid-rows-[0fr] opacity-0'
@@ -3767,286 +4116,8 @@ export function VariableWorkspaceView({
             </div>
           </div>
 
-          {/* ZONA INFERIOR: LISTA DE ACTIVOS CON BANNER CONGELADO */}
-          <div>
-            <div
-              style={{ top: assetBannerStickyTop }}
-              className="sticky z-10 bg-slate-50 dark:bg-slate-950"
-            >
-              <div className="flex flex-col gap-1.5 rounded-t-2xl border border-slate-200/90 bg-white px-3 py-2 shadow-xs sm:flex-row sm:flex-wrap sm:items-center sm:justify-between sm:gap-2 sm:px-4 sm:py-3 dark:border-slate-800/90 dark:bg-slate-900">
-                <div className="min-w-0">
-                  <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
-                    <h3 className="text-xs font-semibold text-slate-900 sm:text-sm dark:text-white">
-                      <span className="sm:hidden">
-                        Activos ({yearRange.startYear}–{yearRange.endYear})
-                      </span>
-                      <span className="hidden sm:inline">
-                        Activos en los Gráficos y Rentabilidad Media (
-                        {yearRange.startYear}–{yearRange.endYear})
-                      </span>
-                    </h3>
-
-                    {performanceSummary.items.length > 0 && (
-                      <div className="flex flex-wrap items-center gap-1 sm:gap-1.5">
-                        <span
-                          title="Media anual ponderada (CAGR) de los activos marcados"
-                          className={`tabular-nums-pro inline-flex items-center gap-0.5 rounded-full border px-1.5 py-0 text-[10px] font-bold sm:gap-1 sm:px-2 sm:py-0.5 sm:text-[11px] ${selectionCagrBadgeTone}`}
-                        >
-                          {activeSelectionWeightedCagr !== null &&
-                            activeSelectionWeightedCagr > 0.05 && (
-                              <TrendingUp className="h-2.5 w-2.5 shrink-0 sm:h-3 sm:w-3" />
-                            )}
-                          {activeSelectionWeightedCagr !== null &&
-                            activeSelectionWeightedCagr < -0.05 && (
-                              <TrendingDown className="h-2.5 w-2.5 shrink-0 sm:h-3 sm:w-3" />
-                            )}
-                          <span>
-                            <span className="hidden sm:inline">Media: </span>
-                            {activeSelectionWeightedCagr !== null
-                              ? `${formatSignedPct(activeSelectionWeightedCagr)}/a`
-                              : '—'}
-                          </span>
-                        </span>
-
-                        <span
-                          title={`${formatEur(selectedAmountEur, privacyMode)} de ${formatEur(performanceSummary.totalAmountEur, privacyMode)}`}
-                          className={`tabular-nums-pro inline-flex items-center rounded-full border px-1.5 py-0 text-[10px] font-semibold sm:px-2 sm:py-0.5 sm:text-[11px] ${
-                            selectedShareOfTotalPct > 0
-                              ? 'border-indigo-500/35 bg-indigo-500/12 text-indigo-700 dark:text-indigo-300'
-                              : 'border-slate-200 bg-slate-100 text-slate-500 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-400'
-                          }`}
-                        >
-                          {formatPercent(selectedShareOfTotalPct, 1)}
-                          <span className="hidden sm:inline">
-                            &nbsp;del total
-                          </span>
-                        </span>
-                      </div>
-                    )}
-                  </div>
-
-                  <p className="mt-0.5 hidden text-[11px] text-slate-500 sm:block dark:text-slate-400">
-                    Marca o desmarca cada activo para incluirlo en ambos
-                    gráficos (efectivo desactivado por defecto)
-                  </p>
-                </div>
-
-                {performanceSummary.items.length > 0 && (
-                  <div className="flex flex-wrap items-center gap-1">
-                    <button
-                      type="button"
-                      onClick={handleSelectInvestmentsOnly}
-                      className="rounded-lg border border-slate-200 bg-slate-50 px-2 py-0.5 text-[10px] font-semibold text-slate-600 hover:bg-slate-100 sm:py-1 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700"
-                    >
-                      Solo inversiones
-                    </button>
-                    <button
-                      type="button"
-                      onClick={handleSelectCashOnly}
-                      className="rounded-lg border border-slate-200 bg-slate-50 px-2 py-0.5 text-[10px] font-semibold text-slate-600 hover:bg-slate-100 sm:py-1 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700"
-                    >
-                      Solo efectivo
-                    </button>
-                    <button
-                      type="button"
-                      onClick={handleSelectAllHoldings}
-                      className="rounded-lg border border-slate-200 bg-slate-50 px-2 py-0.5 text-[10px] font-semibold text-slate-600 hover:bg-slate-100 sm:py-1 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700"
-                    >
-                      Todos
-                    </button>
-                    <button
-                      type="button"
-                      onClick={handleClearAllHoldings}
-                      className="rounded-lg border border-slate-200 bg-slate-50 px-2 py-0.5 text-[10px] font-semibold text-slate-600 hover:bg-slate-100 sm:py-1 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700"
-                    >
-                      Ninguno
-                    </button>
-                  </div>
-                )}
-              </div>
-            </div>
-
-            {performanceSummary.items.length === 0 ? (
-              <div className="rounded-b-2xl border-x border-b border-slate-200/90 bg-white p-6 text-center text-xs text-slate-500 shadow-sm dark:border-slate-800/90 dark:bg-slate-900/75 dark:text-slate-400">
-                Aún no tienes posiciones en tu cartera.
-              </div>
-            ) : (
-              <div className="divide-y divide-slate-100 overflow-hidden rounded-b-2xl border-x border-b border-slate-200/90 bg-white shadow-sm dark:divide-slate-800/70 dark:border-slate-800/90 dark:bg-slate-900/75">
-                {performanceSummary.items.map((item) => {
-                  const catMeta = CATEGORY_METADATA[item.holding.category];
-                  const lineColor =
-                    holdingColors.get(item.holding.id) ?? catMeta.color;
-                  const checked = enabledHoldingIds.has(item.holding.id);
-                  const cagr = item.result.cagrPct;
-                  const weightPct =
-                    performanceSummary.totalAmountEur > 0
-                      ? (item.holding.amountEur /
-                          performanceSummary.totalAmountEur) *
-                        100
-                      : 0;
-
-                  const cagrToneClass =
-                    cagr === null
-                      ? 'text-slate-400 dark:text-slate-500'
-                      : cagr > 0.05
-                        ? 'text-emerald-600 dark:text-emerald-400'
-                        : cagr < -0.05
-                          ? 'text-rose-600 dark:text-rose-400'
-                          : 'text-slate-600 dark:text-slate-300';
-
-                  return (
-                    <label
-                      key={item.holding.id}
-                      className={`flex cursor-pointer items-center justify-between gap-2.5 px-3 py-2.5 transition-all select-none sm:gap-3 sm:px-4 sm:py-3 ${
-                        checked
-                          ? 'bg-white hover:bg-slate-50/90 dark:bg-transparent dark:hover:bg-slate-800/40'
-                          : 'bg-slate-50/50 opacity-55 hover:opacity-80 dark:bg-slate-950/35'
-                      }`}
-                    >
-                      <div className="flex min-w-0 items-start gap-2 sm:gap-2.5">
-                        <input
-                          type="checkbox"
-                          checked={checked}
-                          onChange={() => handleToggleHolding(item.holding)}
-                          aria-label={`Mostrar ${item.holding.name} en los gráficos`}
-                          className="mt-1 h-4 w-4 shrink-0 rounded border-slate-300 accent-indigo-600"
-                        />
-
-                        <span
-                          className="mt-1.5 h-2.5 w-2.5 shrink-0 rounded-full"
-                          style={{ backgroundColor: lineColor }}
-                        />
-
-                        <div className="min-w-0">
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            <p className="truncate text-xs font-semibold text-slate-900 sm:text-sm dark:text-white">
-                              {item.holding.name}
-                            </p>
-                            {item.usesCustomReturn && (
-                              <span className="rounded bg-indigo-500/15 px-1.5 py-0.5 text-[9px] font-semibold text-indigo-600 dark:text-indigo-300">
-                                Manual
-                              </span>
-                            )}
-                          </div>
-
-                          <p className="mt-0.5 truncate text-[11px] text-slate-500 dark:text-slate-400">
-                            {catMeta.shortLabel} · {item.holding.platform} ·{' '}
-                            {formatEur(item.holding.amountEur, privacyMode)} (
-                            {formatPercent(weightPct, 1)})
-                          </p>
-
-                          <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[10px] text-slate-400 dark:text-slate-500">
-                            <span className="truncate">{item.seriesLabel}</span>
-                            {applyFees && item.terAppliedPct > 0 && (
-                              <span className="tabular-nums-pro rounded bg-amber-500/15 px-1.5 py-0.5 font-medium text-amber-700 dark:text-amber-300">
-                                Com. -{formatTer(item.terAppliedPct)}
-                              </span>
-                            )}
-                            {applyInflation && item.inflationAppliedPct > 0 && (
-                              <span className="tabular-nums-pro rounded bg-rose-500/15 px-1.5 py-0.5 font-medium text-rose-700 dark:text-rose-300">
-                                Infl. -{item.inflationAppliedPct}%
-                              </span>
-                            )}
-                            {item.result.isPartialRange &&
-                              item.result.effectiveStartYear !== null && (
-                                <span
-                                  title="Este activo nació después del año de inicio seleccionado"
-                                  className="inline-flex items-center gap-0.5 rounded bg-amber-500/15 px-1.5 py-0.5 font-medium text-amber-700 dark:text-amber-300"
-                                >
-                                  <Info className="h-2.5 w-2.5" />
-                                  Desde {item.result.effectiveStartYear} (
-                                  {item.result.yearsCount}a)
-                                </span>
-                              )}
-                          </div>
-                        </div>
-                      </div>
-
-                      {/* Rentabilidad anual media (CAGR) + Acumulada */}
-                      <div className="shrink-0 text-right">
-                        <div
-                          className={`tabular-nums-pro flex items-center justify-end gap-1 text-sm font-bold sm:text-base ${cagrToneClass}`}
-                        >
-                          {cagr !== null && cagr > 0.05 && (
-                            <TrendingUp className="h-3.5 w-3.5 shrink-0" />
-                          )}
-                          {cagr !== null && cagr < -0.05 && (
-                            <TrendingDown className="h-3.5 w-3.5 shrink-0" />
-                          )}
-                          <span>{formatSignedPct(cagr)}</span>
-                        </div>
-                        <p className="tabular-nums-pro text-[10px] text-slate-500 dark:text-slate-400">
-                          {cagr !== null ? 'media / año' : 'sin histórico'}
-                        </p>
-                        {item.result.totalReturnPct !== null && (
-                          <p className="tabular-nums-pro text-[10px] text-slate-400 dark:text-slate-500">
-                            Acum.{' '}
-                            {formatSignedPct(item.result.totalReturnPct, 1)}
-                          </p>
-                        )}
-                      </div>
-                    </label>
-                  );
-                })}
-
-                {/* Fila de la bolsa de Efectivo del sueldo (0% · desactivada por defecto) */}
-                {(simulatedProjection.monthlyInvertibleTodayEur > 0 ||
-                  simulationPlan.operations.length > 0) && (
-                  <label
-                    className={`flex cursor-pointer items-center justify-between gap-2.5 px-3 py-2.5 transition-all select-none sm:gap-3 sm:px-4 sm:py-3 ${
-                      isSalaryCashEnabled
-                        ? 'bg-white hover:bg-slate-50/90 dark:bg-transparent dark:hover:bg-slate-800/40'
-                        : 'bg-slate-50/50 opacity-55 hover:opacity-80 dark:bg-slate-950/35'
-                    }`}
-                  >
-                    <div className="flex min-w-0 items-start gap-2 sm:gap-2.5">
-                      <input
-                        type="checkbox"
-                        checked={isSalaryCashEnabled}
-                        onChange={handleToggleSalaryCash}
-                        aria-label={`Mostrar ${SALARY_CASH_NAME} en los gráficos`}
-                        className="mt-1 h-4 w-4 shrink-0 rounded border-slate-300 accent-indigo-600"
-                      />
-                      <span className="mt-1.5 h-2.5 w-2.5 shrink-0 rounded-full bg-slate-500" />
-                      <div className="min-w-0">
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <p className="truncate text-xs font-semibold text-slate-900 sm:text-sm dark:text-white">
-                            {SALARY_CASH_NAME}
-                          </p>
-                          <span className="inline-flex items-center gap-0.5 rounded bg-slate-200/80 px-1.5 py-0.5 text-[9px] font-semibold text-slate-600 dark:bg-slate-800 dark:text-slate-300">
-                            <Wallet className="h-2.5 w-2.5" />
-                            Sueldo
-                          </span>
-                        </div>
-                        <p className="mt-0.5 truncate text-[11px] text-slate-500 dark:text-slate-400">
-                          Bolsa de efectivo del sueldo no desviado ni invertido
-                          (
-                          {formatEur(
-                            simulatedProjection.monthlyInvertibleTodayEur,
-                            privacyMode,
-                          )}
-                          /mes invertible)
-                        </p>
-                      </div>
-                    </div>
-
-                    <div className="shrink-0 text-right">
-                      <div className="tabular-nums-pro text-sm font-bold text-slate-600 sm:text-base dark:text-slate-300">
-                        {applyInflation
-                          ? formatSignedPct(
-                              (1 / (1 + inflationRatePct / 100) - 1) * 100,
-                            )
-                          : '0,00%'}
-                      </div>
-                      <p className="text-[10px] text-slate-500 dark:text-slate-400">
-                        sin remuneración
-                      </p>
-                    </div>
-                  </label>
-                )}
-              </div>
-            )}
-          </div>
+          {/* ZONA INFERIOR: LISTA DE ACTIVOS CON BANNER CONGELADO (memorizada) */}
+          {assetListSection}
 
           {/* En móvil (<lg): Checkpoints -> Sueldo y Gastos -> Operaciones debajo de la lista */}
           <div className="lg:hidden">{leftStackPanels}</div>

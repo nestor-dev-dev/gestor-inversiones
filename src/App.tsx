@@ -89,6 +89,19 @@ export default function App() {
     return () => window.clearTimeout(timer);
   }, [toast]);
 
+  // Desactiva el scroll-anchoring automático del navegador para evitar saltos fantasmas al plegar secciones
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    const prevHtml = document.documentElement.style.overflowAnchor;
+    const prevBody = document.body.style.overflowAnchor;
+    document.documentElement.style.overflowAnchor = 'none';
+    document.body.style.overflowAnchor = 'none';
+    return () => {
+      document.documentElement.style.overflowAnchor = prevHtml;
+      document.body.style.overflowAnchor = prevBody;
+    };
+  }, []);
+
   // Cada sección arranca siempre arriba del todo
   useEffect(() => {
     scrollPageToTop();
@@ -99,20 +112,34 @@ export default function App() {
     const el = stickyHeaderRef.current;
     if (!el) return;
 
+    let rafId = 0;
     const updateHeight = () => {
-      setStickyHeaderHeight(Math.round(el.getBoundingClientRect().height));
+      rafId = 0;
+      const next = Math.round(el.getBoundingClientRect().height);
+      setStickyHeaderHeight((prev) => (prev === next ? prev : next));
+    };
+
+    const scheduleUpdate = () => {
+      if (rafId !== 0) return;
+      rafId = window.requestAnimationFrame(updateHeight);
     };
 
     updateHeight();
 
     if (typeof ResizeObserver !== 'undefined') {
-      const observer = new ResizeObserver(updateHeight);
+      const observer = new ResizeObserver(scheduleUpdate);
       observer.observe(el);
-      return () => observer.disconnect();
+      return () => {
+        observer.disconnect();
+        if (rafId !== 0) window.cancelAnimationFrame(rafId);
+      };
     }
 
-    window.addEventListener('resize', updateHeight);
-    return () => window.removeEventListener('resize', updateHeight);
+    window.addEventListener('resize', scheduleUpdate);
+    return () => {
+      window.removeEventListener('resize', scheduleUpdate);
+      if (rafId !== 0) window.cancelAnimationFrame(rafId);
+    };
   }, [activeSection]);
 
   // Limpia el resaltado activo SOLO con un toque limpio fuera (NO al deslizar/scrollear en móvil)
@@ -279,14 +306,15 @@ export default function App() {
       style={
         {
           '--sticky-header-height': `${stickyHeaderHeight}px`,
+          overflowAnchor: 'none',
         } as React.CSSProperties
       }
       className="min-h-screen bg-slate-50 text-slate-900 transition-colors dark:bg-slate-950 dark:text-slate-100"
     >
-      {/* Cabecera fija unificada: Navbar + Segundo HUD compacto de 4 KPIs */}
+      {/* Cabecera fija sin backdrop-blur para mantener 120–155 FPS constantes al hacer scroll */}
       <div
         ref={stickyHeaderRef}
-        className="sticky top-0 z-30 border-b border-slate-200/80 bg-slate-50/92 backdrop-blur-md dark:border-slate-800/80 dark:bg-slate-950/92"
+        className="sticky top-0 z-30 border-b border-slate-200/80 bg-slate-50/98 dark:border-slate-800/80 dark:bg-slate-950/98"
       >
         <TopNavbar
           activeSection={activeSection}
@@ -310,12 +338,12 @@ export default function App() {
       {toast && (
         <div className="fixed right-3 bottom-3 left-3 z-50 sm:right-4 sm:bottom-4 sm:left-auto sm:max-w-md">
           <div
-            className={`flex items-center gap-2.5 rounded-xl border px-4 py-3 text-xs font-medium shadow-xl backdrop-blur-md ${
+            className={`flex items-center gap-2.5 rounded-xl border px-4 py-3 text-xs font-medium shadow-xl ${
               toast.tone === 'success'
-                ? 'border-emerald-500/40 bg-emerald-950/90 text-emerald-200'
+                ? 'border-emerald-500/40 bg-emerald-950/95 text-emerald-200'
                 : toast.tone === 'error'
-                  ? 'border-rose-500/40 bg-rose-950/90 text-rose-200'
-                  : 'border-indigo-500/40 bg-slate-900/95 text-slate-100'
+                  ? 'border-rose-500/40 bg-rose-950/95 text-rose-200'
+                  : 'border-indigo-500/40 bg-slate-900/98 text-slate-100'
             }`}
           >
             {toast.tone === 'success' && (

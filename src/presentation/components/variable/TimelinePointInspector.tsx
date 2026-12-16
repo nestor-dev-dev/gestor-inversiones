@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import type { EChartsOption } from 'echarts';
 import { AlertTriangle, Eye, EyeOff, Pin, X } from 'lucide-react';
 import {
@@ -52,7 +52,7 @@ interface TimelinePointInspectorProps {
   readonly onClose: () => void;
 }
 
-export function TimelinePointInspector({
+export const TimelinePointInspector = memo(function TimelinePointInspector({
   data,
   isPinned,
   isDark,
@@ -66,8 +66,12 @@ export function TimelinePointInspector({
   const wrapperRef = useRef<HTMLDivElement | null>(null);
   const [containerMaxHeightPx, setContainerMaxHeightPx] = useState<number>(420);
 
+  // Calcula la altura máxima solo en resize/cambio de layout (sin reflows en cada scroll)
   useEffect(() => {
+    let rafId = 0;
+
     const updateMaxHeight = () => {
+      rafId = 0;
       const el = wrapperRef.current;
       if (!el || typeof window === 'undefined') return;
 
@@ -104,36 +108,36 @@ export function TimelinePointInspector({
         110,
         Math.min(isDesktop ? 620 : 560, available),
       );
-      setContainerMaxHeightPx(safeMax);
+      setContainerMaxHeightPx((prev) =>
+        Math.abs(prev - safeMax) >= 4 ? safeMax : prev,
+      );
     };
 
-    const rafId = window.requestAnimationFrame(updateMaxHeight);
-    window.addEventListener('resize', updateMaxHeight);
-    window.addEventListener('scroll', updateMaxHeight, {
-      passive: true,
-      capture: true,
-    });
-    window.visualViewport?.addEventListener('resize', updateMaxHeight);
-    window.visualViewport?.addEventListener('scroll', updateMaxHeight);
+    const scheduleUpdate = () => {
+      if (rafId !== 0) return;
+      rafId = window.requestAnimationFrame(updateMaxHeight);
+    };
+
+    scheduleUpdate();
+    window.addEventListener('resize', scheduleUpdate);
+    window.visualViewport?.addEventListener('resize', scheduleUpdate);
 
     let observer: ResizeObserver | undefined;
     if (
       typeof ResizeObserver !== 'undefined' &&
       wrapperRef.current?.parentElement
     ) {
-      observer = new ResizeObserver(updateMaxHeight);
+      observer = new ResizeObserver(scheduleUpdate);
       observer.observe(wrapperRef.current.parentElement);
     }
 
     return () => {
-      window.cancelAnimationFrame(rafId);
-      window.removeEventListener('resize', updateMaxHeight);
-      window.removeEventListener('scroll', updateMaxHeight, { capture: true });
-      window.visualViewport?.removeEventListener('resize', updateMaxHeight);
-      window.visualViewport?.removeEventListener('scroll', updateMaxHeight);
+      if (rafId !== 0) window.cancelAnimationFrame(rafId);
+      window.removeEventListener('resize', scheduleUpdate);
+      window.visualViewport?.removeEventListener('resize', scheduleUpdate);
       observer?.disconnect();
     };
-  }, [isDesktop, data.title, data.rows.length]);
+  }, [isDesktop]);
 
   const categoryBreakdown = useMemo(() => {
     const totals = new Map<AssetCategoryId, number>();
@@ -349,10 +353,10 @@ export function TimelinePointInspector({
       data-highlight-keep="true"
       onPointerDown={(e) => e.stopPropagation()}
       style={{ maxHeight: `${containerMaxHeightPx}px` }}
-      className="absolute top-full right-0 left-0 z-30 mt-1.5 flex flex-col overflow-hidden rounded-2xl border border-indigo-500/40 bg-white/98 shadow-2xl backdrop-blur-md dark:border-slate-700 dark:bg-slate-900/98"
+      className="absolute top-full right-0 left-0 z-30 mt-1.5 flex flex-col overflow-hidden rounded-2xl border border-indigo-500/40 bg-white/98 shadow-2xl dark:border-slate-700 dark:bg-slate-900/98"
     >
       {/* Cabecera fija: touch-none evita que tocar aquí arrastre el scroll de fondo y cierre el panel */}
-      <div className="flex shrink-0 touch-none items-start justify-between gap-2 border-b border-slate-100 bg-slate-50/70 px-3 py-2 select-none dark:border-slate-800 dark:bg-slate-950/60">
+      <div className="flex shrink-0 touch-none items-start justify-between gap-2 border-b border-slate-100 bg-slate-50/90 px-3 py-2 select-none dark:border-slate-800 dark:bg-slate-950/85">
         <div className="flex min-w-0 flex-1 flex-wrap items-center justify-between gap-x-3 gap-y-1">
           <div className="flex min-w-0 flex-wrap items-center gap-1.5">
             <span className="tabular-nums-pro text-xs font-bold text-slate-900 dark:text-white">
@@ -491,7 +495,7 @@ export function TimelinePointInspector({
                         : `Mostrar ${row.name} en el gráfico`
                     }
                     onClick={() => onToggleAsset?.(row.id)}
-                    className={`flex w-full items-center justify-between gap-2 rounded-lg border px-2 py-1 text-left text-[11px] transition-all active:scale-[0.99] ${
+                    className={`flex w-full items-center justify-between gap-2 rounded-lg border px-2 py-1 text-left text-[11px] transition-colors active:scale-[0.99] ${
                       isEnabled
                         ? 'border-slate-200/80 bg-slate-50/70 hover:border-indigo-400/60 hover:bg-indigo-500/8 dark:border-slate-800 dark:bg-slate-950/50 dark:hover:border-indigo-500/50 dark:hover:bg-indigo-500/10'
                         : 'border-dashed border-slate-200/70 bg-transparent opacity-65 hover:border-slate-300 hover:opacity-100 dark:border-slate-800/80 dark:hover:border-slate-700'
@@ -631,4 +635,4 @@ export function TimelinePointInspector({
       </div>
     </div>
   );
-}
+});
