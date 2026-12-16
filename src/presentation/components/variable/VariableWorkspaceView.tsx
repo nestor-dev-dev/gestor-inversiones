@@ -115,6 +115,18 @@ interface ComparedRangeData {
   readonly assetDeltas: readonly ComparedRangeAssetDelta[];
 }
 
+interface SinglePointTrendData {
+  readonly dateLabel: string;
+  readonly tag?: string;
+  readonly valueText: string;
+  readonly compactValueText: string;
+  readonly deltaText: string | null;
+  readonly compactDeltaText: string | null;
+  readonly deltaPct: number | null;
+  readonly isPositive: boolean;
+  readonly hasPrevious: boolean;
+}
+
 const SECONDARY_SERIES_PALETTE = [
   '#6366f1',
   '#0ea5e9',
@@ -1356,6 +1368,184 @@ export function VariableWorkspaceView({
     visiblePastWindow,
   ]);
 
+  // Variación estilo TradingView para selección simple (1 solo punto vs. punto inmediatamente anterior)
+  const computeSinglePointTrend = useCallback(
+    (axisVal: number | string | null): SinglePointTrendData | null => {
+      if (axisVal === null) return null;
+
+      if (chartMode === 'future') {
+        const targetTs = Number(axisVal);
+        if (
+          !Number.isFinite(targetTs) ||
+          visibleFutureWindow.timestamps.length === 0
+        ) {
+          return null;
+        }
+
+        const bestIdx = findNearestTimestampIndex(
+          visibleFutureWindow.timestamps,
+          targetTs,
+        );
+        const ts = visibleFutureWindow.timestamps[bestIdx];
+        const meta = timelineMetaByTs.get(ts);
+        const visibleDays =
+          (visibleFutureWindow.winEndTs - visibleFutureWindow.winStartTs) /
+          (24 * 60 * 60 * 1000);
+        const showDay = Boolean(meta && !meta.isFuture) || visibleDays < 2000;
+        const currVal = visibleFutureWindow.totalValues[bestIdx] ?? 0;
+
+        let prevVal: number | null = null;
+        if (bestIdx > 0) {
+          prevVal = visibleFutureWindow.totalValues[bestIdx - 1] ?? null;
+        } else {
+          // Si estamos en el borde izquierdo de una ventana con zoom, busca el punto anterior real
+          const fullPts = simulatedProjection.totalPoints;
+          if (fullPts.length > 1) {
+            for (let i = fullPts.length - 1; i >= 0; i -= 1) {
+              if (fullPts[i][0] < ts - 1000) {
+                prevVal = fullPts[i][1];
+                break;
+              }
+            }
+          }
+        }
+
+        const hasPrevious = prevVal !== null;
+        const deltaEur = hasPrevious ? roundTo2(currVal - prevVal!) : 0;
+        const deltaPct =
+          hasPrevious && prevVal! > 0
+            ? ((currVal - prevVal!) / prevVal!) * 100
+            : hasPrevious && currVal === 0
+              ? 0
+              : null;
+
+        return {
+          dateLabel: formatTimestampShortEs(ts, showDay),
+          tag: meta?.isToday
+            ? 'Hoy'
+            : meta?.isCheckpoint
+              ? 'Cp.'
+              : undefined,
+          valueText: formatEur(currVal, privacyMode),
+          compactValueText: formatCompactEur(currVal, privacyMode),
+          deltaText: hasPrevious ? formatSignedEur(deltaEur, privacyMode) : null,
+          compactDeltaText: hasPrevious
+            ? formatSignedCompactEur(deltaEur, privacyMode)
+            : null,
+          deltaPct,
+          isPositive: deltaEur >= 0,
+          hasPrevious,
+        };
+      }
+
+      let idx = -1;
+      if (typeof axisVal === 'number') {
+        idx = Math.round(axisVal);
+      } else {
+        idx = visiblePastWindow.years.findIndex((y) => String(y) === axisVal);
+      }
+
+      if (idx < 0 || idx >= visiblePastWindow.years.length) return null;
+      const year = visiblePastWindow.years[idx];
+
+      // Si estamos en Histórico Mercado Base 100 con 1 solo activo, mostramos su variación exacta Base 100
+      if (!isAccumulated && visiblePastWindow.base100Series.length === 1) {
+        const solo = visiblePastWindow.base100Series[0];
+        const currIdxVal = solo.values[idx];
+        const prevIdxVal = idx > 0 ? solo.values[idx - 1] : null;
+        if (typeof currIdxVal !== 'number') {
+          return {
+            dateLabel: `Año ${year}`,
+            valueText: 'Sin datos',
+            compactValueText: 'Sin datos',
+            deltaText: null,
+            compactDeltaText: null,
+            deltaPct: null,
+            isPositive: true,
+            hasPrevious: false,
+          };
+        }
+
+        const hasPrevious = typeof prevIdxVal === 'number' && prevIdxVal > 0;
+        const deltaIdx = hasPrevious ? roundTo2(currIdxVal - prevIdxVal!) : 0;
+        const deltaPct = hasPrevious
+          ? ((currIdxVal - prevIdxVal!) / prevIdxVal!) * 100
+          : null;
+        const fmtIdx = (v: number) =>
+          v.toLocaleString('es-ES', { maximumFractionDigits: 1 });
+        const signedDeltaIdx = `${deltaIdx > 0 ? '+' : ''}${fmtIdx(deltaIdx)}`;
+
+        return {
+          dateLabel: `Año ${year}`,
+          valueText: `${fmtIdx(currIdxVal)} (Base 100)`,
+          compactValueText: fmtIdx(currIdxVal),
+          deltaText: hasPrevious ? signedDeltaIdx : null,
+          compactDeltaText: hasPrevious ? signedDeltaIdx : null,
+          deltaPct,
+          isPositive: deltaIdx >= 0,
+          hasPrevious,
+        };
+      }
+
+      const currVal = visiblePastWindow.totalValues[idx] ?? 0;
+      let prevVal: number | null = null;
+      if (idx > 0) {
+        prevVal = visiblePastWindow.totalValues[idx - 1] ?? null;
+      } else {
+        const fullIdx = year - yearRange.startYear;
+        if (fullIdx > 0) {
+          prevVal = pastStackedProjection.totalValuesEur[fullIdx - 1] ?? null;
+        }
+      }
+
+      const hasPrevious = prevVal !== null;
+      const deltaEur = hasPrevious ? roundTo2(currVal - prevVal!) : 0;
+      const deltaPct =
+        hasPrevious && prevVal! > 0
+          ? ((currVal - prevVal!) / prevVal!) * 100
+          : hasPrevious && currVal === 0
+            ? 0
+            : null;
+
+      return {
+        dateLabel: `Año ${year}`,
+        valueText: formatEur(currVal, privacyMode),
+        compactValueText: formatCompactEur(currVal, privacyMode),
+        deltaText: hasPrevious ? formatSignedEur(deltaEur, privacyMode) : null,
+        compactDeltaText: hasPrevious
+          ? formatSignedCompactEur(deltaEur, privacyMode)
+          : null,
+        deltaPct,
+        isPositive: deltaEur >= 0,
+        hasPrevious,
+      };
+    },
+    [
+      chartMode,
+      isAccumulated,
+      pastStackedProjection.totalValuesEur,
+      privacyMode,
+      simulatedProjection.totalPoints,
+      timelineMetaByTs,
+      visibleFutureWindow,
+      visiblePastWindow,
+      yearRange.startYear,
+    ],
+  );
+
+  const singlePointTrend = useMemo<SinglePointTrendData | null>(
+    () =>
+      compareRange !== null ? null : computeSinglePointTrend(activeAxisValue),
+    [activeAxisValue, compareRange, computeSinglePointTrend],
+  );
+
+  // Tendencia calculada solo a partir del punto fijado para teñir la línea/punto sin re-renderizar en hover
+  const pinnedPointTrend = useMemo<SinglePointTrendData | null>(
+    () =>
+      compareRange !== null ? null : computeSinglePointTrend(pinnedAxisValue),
+    [compareRange, computeSinglePointTrend, pinnedAxisValue],
+  );
+
   const inspectedPoint = useMemo<InspectedPointData | null>(() => {
     if (activeAxisValue === null) return null;
 
@@ -1509,6 +1699,14 @@ export function VariableWorkspaceView({
       : 'rgba(15, 23, 42, 0.08)';
     const totalLineColor = isDark ? '#ffffff' : '#0f172a';
     const todayAccentColor = isDark ? '#38bdf8' : '#4f46e5';
+
+    const pinnedLineColor = pinnedPointTrend?.hasPrevious
+      ? pinnedPointTrend.isPositive
+        ? '#10b981'
+        : '#f43f5e'
+      : isDark
+        ? '#818cf8'
+        : '#4f46e5';
 
     const headlessAxisTooltip = {
       trigger: 'axis' as const,
@@ -1674,34 +1872,43 @@ export function VariableWorkspaceView({
         });
       }
 
-      // 3. Línea de referencia fija cuando el usuario ha clicado 1 punto
+      // 3. Línea de referencia fija cuando el usuario ha clicado 1 punto (verde si sube, rojo si baja)
+      let pinnedSnappedTs: number | null = null;
       if (pinnedAxisValue !== null && comparedRangeData === null) {
-        const pinnedTs = Number(pinnedAxisValue);
+        const rawPinnedTs = Number(pinnedAxisValue);
         if (
-          Number.isFinite(pinnedTs) &&
-          pinnedTs >= winStartTs - 1000 &&
-          pinnedTs <= winEndTs + 1000
+          Number.isFinite(rawPinnedTs) &&
+          visibleFutureWindow.timestamps.length > 0 &&
+          rawPinnedTs >= winStartTs - 1000 &&
+          rawPinnedTs <= winEndTs + 1000
         ) {
-          markLineEntries.push({
-            xAxis: pinnedTs,
-            lineStyle: {
-              type: 'solid',
-              color: isDark ? '#818cf8' : '#4f46e5',
-              width: 1.8,
-              opacity: 0.9,
-            },
-            label: {
-              show: false,
-              formatter: '',
-              position: 'insideEndTop',
-              rotate: 0,
-              distance: 0,
-              align: 'center',
-              color: '#818cf8',
-              fontSize: 9,
-              fontWeight: 600,
-            },
-          });
+          const snappedIdx = findNearestTimestampIndex(
+            visibleFutureWindow.timestamps,
+            rawPinnedTs,
+          );
+          pinnedSnappedTs = visibleFutureWindow.timestamps[snappedIdx] ?? null;
+          if (pinnedSnappedTs !== null) {
+            markLineEntries.push({
+              xAxis: pinnedSnappedTs,
+              lineStyle: {
+                type: 'solid',
+                color: pinnedLineColor,
+                width: 1.6,
+                opacity: 0.85,
+              },
+              label: {
+                show: false,
+                formatter: '',
+                position: 'insideEndTop',
+                rotate: 0,
+                distance: 0,
+                align: 'center',
+                color: pinnedLineColor,
+                fontSize: 9,
+                fontWeight: 600,
+              },
+            });
+          }
         }
       }
 
@@ -1835,11 +2042,13 @@ export function VariableWorkspaceView({
           const meta = timelineMetaByTs.get(ts);
           const isCompareEndpoint =
             ts === compareStartTs || ts === compareEndTs;
+          const isPinnedSingle = ts === pinnedSnappedTs;
           const isDeficit = Boolean(meta?.hasDeficit);
           const isCp = Boolean(meta?.isCheckpoint);
           const isToday = Boolean(meta?.isToday);
           const showDot =
             isCompareEndpoint ||
+            isPinnedSingle ||
             isDeficit ||
             isToday ||
             (showCheckpointDots && isCp);
@@ -1847,32 +2056,39 @@ export function VariableWorkspaceView({
           return {
             value: [ts, val] as [number, number],
             symbol: showDot ? 'circle' : 'none',
-            symbolSize: isCompareEndpoint
-              ? 8
-              : isDeficit
+            symbolSize:
+              isCompareEndpoint || isPinnedSingle
                 ? 8
-                : isToday
-                  ? 7
-                  : 5,
+                : isDeficit
+                  ? 8
+                  : isToday
+                    ? 7
+                    : 5,
             itemStyle: isCompareEndpoint
               ? {
                   color: compareDotColor,
                   borderColor: '#ffffff',
                   borderWidth: 2,
                 }
-              : isDeficit
+              : isPinnedSingle
                 ? {
-                    color: '#ef4444',
+                    color: pinnedLineColor,
                     borderColor: '#ffffff',
-                    borderWidth: 1.5,
+                    borderWidth: 2,
                   }
-                : isToday
+                : isDeficit
                   ? {
-                      color: todayAccentColor,
-                      borderColor: totalLineColor,
-                      borderWidth: 2,
+                      color: '#ef4444',
+                      borderColor: '#ffffff',
+                      borderWidth: 1.5,
                     }
-                  : { color: totalLineColor },
+                  : isToday
+                    ? {
+                        color: todayAccentColor,
+                        borderColor: totalLineColor,
+                        borderWidth: 2,
+                      }
+                    : { color: totalLineColor },
           };
         });
 
@@ -2021,8 +2237,8 @@ export function VariableWorkspaceView({
         xAxis: pinnedPastYearLabel,
         lineStyle: {
           type: 'solid',
-          color: isDark ? '#818cf8' : '#4f46e5',
-          width: 1.8,
+          color: pinnedLineColor,
+          width: 1.6,
         },
       });
     }
@@ -2223,6 +2439,7 @@ export function VariableWorkspaceView({
     isDark,
     isDesktop,
     pinnedAxisValue,
+    pinnedPointTrend,
     privacyMode,
     simulatedProjection.resolvedOperations,
     simulatedProjection.saleMetricsByOpId,
@@ -2509,8 +2726,8 @@ export function VariableWorkspaceView({
                     aria-pressed={isPanLocked}
                     title={
                       isPanLocked
-                        ? 'Posición bloqueada: desliza para ver puntos del gráfico (pulsa para volver a desplazar)'
-                        : 'Desplazamiento libre: pulsa el candado para recorrer puntos deslizando el dedo'
+                        ? 'Posición bloqueada: 1 dedo recorre puntos y 2 dedos miden variación % (pulsa para volver a zoom y mover)'
+                        : 'Desplazamiento libre: 2 dedos hacen zoom (pulsa el candado para recorrer puntos y medir % con 2 dedos)'
                     }
                     className={`inline-flex h-7 items-center gap-1 rounded-full border px-2 text-[11px] font-semibold transition-all ${
                       isPanLocked
@@ -2536,26 +2753,95 @@ export function VariableWorkspaceView({
                 </div>
               </div>
 
-              <p className="mb-1.5 hidden text-[11px] text-slate-500 sm:block dark:text-slate-400">
-                {chartMode === 'future'
-                  ? isAccumulated
-                    ? `${simulatedProjection.pastCheckpointsCount > 0 ? `${simulatedProjection.pastCheckpointsCount} checkpoints → ` : ''}Hoy → ${futureStartYear + effectiveHorizonYears} · ${simulationPlan.operations.length} operaciones`
-                    : `Evolución individual en EUR (${simulatedProjection.pastCheckpointsCount > 0 ? 'checkpoints → ' : ''}Hoy → ${futureStartYear + effectiveHorizonYears})`
-                  : isAccumulated
-                    ? `Simulación acumulada en EUR sobre tu capital actual (${yearRange.startYear}–${yearRange.endYear})`
-                    : `Comparativa histórica Base 100 (${yearRange.startYear}–${yearRange.endYear})`}
-                {chartMode === 'future' &&
-                simulatedProjection.totalTaxesPaidEur > 0
-                  ? ` · Impuestos (${activeTaxDef.name}): ${formatCompactEur(simulatedProjection.totalTaxesPaidEur, privacyMode)}`
-                  : ''}
-                {applyFees ? ' · Netas de comisiones' : ''}
-                {applyInflation
-                  ? ` · Inflación (${inflationRatePct}%)`
-                  : ''}
-                {' · Shift + arrastrar para medir %'}
-              </p>
+              {/* Hueco superior en línea única: en selección simple muestra valor + variación verde/rojo vs. punto anterior */}
+              {singlePointTrend ? (
+                <div
+                  data-chart-inspector="true"
+                  className="mb-1.5 flex min-h-[18px] items-center justify-between gap-2 text-[11px]"
+                >
+                  <div className="flex min-w-0 items-center gap-1.5">
+                    <span
+                      className={`h-2 w-2 shrink-0 rounded-full ${
+                        singlePointTrend.hasPrevious
+                          ? singlePointTrend.isPositive
+                            ? 'bg-emerald-500'
+                            : 'bg-rose-500'
+                          : 'bg-indigo-500'
+                      }`}
+                    />
+                    <span className="tabular-nums-pro truncate font-bold text-slate-900 dark:text-white">
+                      <span className="sm:hidden">
+                        {singlePointTrend.compactValueText}
+                      </span>
+                      <span className="hidden sm:inline">
+                        {singlePointTrend.valueText}
+                      </span>
+                    </span>
 
-              {/* HUD del Comparador entre 2 puntos (2 dedos en móvil / Shift + arrastrar en PC) */}
+                    {singlePointTrend.hasPrevious ? (
+                      <span
+                        className={`tabular-nums-pro inline-flex shrink-0 items-center gap-1 font-bold ${
+                          singlePointTrend.isPositive
+                            ? 'text-emerald-600 dark:text-emerald-400'
+                            : 'text-rose-600 dark:text-rose-400'
+                        }`}
+                      >
+                        {singlePointTrend.compactDeltaText && (
+                          <span className="sm:hidden">
+                            {singlePointTrend.compactDeltaText}
+                          </span>
+                        )}
+                        {singlePointTrend.deltaText && (
+                          <span className="hidden sm:inline">
+                            {singlePointTrend.deltaText}
+                          </span>
+                        )}
+                        {singlePointTrend.deltaPct !== null && (
+                          <span>
+                            {formatSignedPct(singlePointTrend.deltaPct)}
+                          </span>
+                        )}
+                      </span>
+                    ) : (
+                      <span className="shrink-0 text-[10px] font-medium text-slate-400 dark:text-slate-500">
+                        Inicio
+                      </span>
+                    )}
+                  </div>
+
+                  <span className="tabular-nums-pro shrink-0 text-[10px] font-medium text-slate-500 dark:text-slate-400">
+                    {singlePointTrend.dateLabel}
+                    {singlePointTrend.tag ? ` · ${singlePointTrend.tag}` : ''}
+                    {singlePointTrend.hasPrevious && (
+                      <span className="hidden sm:inline">
+                        {' '}
+                        · vs. anterior
+                      </span>
+                    )}
+                  </span>
+                </div>
+              ) : (
+                <p className="mb-1.5 hidden text-[11px] text-slate-500 sm:block dark:text-slate-400">
+                  {chartMode === 'future'
+                    ? isAccumulated
+                      ? `${simulatedProjection.pastCheckpointsCount > 0 ? `${simulatedProjection.pastCheckpointsCount} checkpoints → ` : ''}Hoy → ${futureStartYear + effectiveHorizonYears} · ${simulationPlan.operations.length} operaciones`
+                      : `Evolución individual en EUR (${simulatedProjection.pastCheckpointsCount > 0 ? 'checkpoints → ' : ''}Hoy → ${futureStartYear + effectiveHorizonYears})`
+                    : isAccumulated
+                      ? `Simulación acumulada en EUR sobre tu capital actual (${yearRange.startYear}–${yearRange.endYear})`
+                      : `Comparativa histórica Base 100 (${yearRange.startYear}–${yearRange.endYear})`}
+                  {chartMode === 'future' &&
+                  simulatedProjection.totalTaxesPaidEur > 0
+                    ? ` · Impuestos (${activeTaxDef.name}): ${formatCompactEur(simulatedProjection.totalTaxesPaidEur, privacyMode)}`
+                    : ''}
+                  {applyFees ? ' · Netas de comisiones' : ''}
+                  {applyInflation
+                    ? ` · Inflación (${inflationRatePct}%)`
+                    : ''}
+                  {' · Shift + arrastrar para medir %'}
+                </p>
+              )}
+
+              {/* HUD del Comparador entre 2 puntos (solo selección múltiple: 2 dedos con candado / Shift+arrastrar) */}
               {comparedRangeData && (
                 <div
                   data-chart-inspector="true"
