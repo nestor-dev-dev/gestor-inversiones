@@ -562,7 +562,13 @@ export const EChartCanvas = memo(function EChartCanvas({
     });
     chartInstanceRef.current = chart;
     lastStructureKeyRef.current = '';
-    refreshCachedBox();
+    const initialBox = refreshCachedBox();
+    if (initialBox) {
+      lastResizedDimsRef.current = {
+        w: Math.round(initialBox.width),
+        h: Math.round(initialBox.height),
+      };
+    }
 
     const handleClick = (params: ECElementEvent) => {
       clickHandlerRef.current?.(params);
@@ -716,10 +722,31 @@ export const EChartCanvas = memo(function EChartCanvas({
     });
     window.addEventListener('blur', handleWindowBlur);
 
-    // ResizeObserver sin reflow forzado: lee las medidas del propio entry y solo redimensiona si cambian >= 2px
+    // ResizeObserver anti-tormenta: ancho inmediato en rAF; altura limitada a ~20Hz + ajuste final limpio
     let resizeRafId = 0;
-    let nextW = 0;
-    let nextH = 0;
+    let settleTimerId = 0;
+    let lastResizeAt = 0;
+    let nextW = lastResizedDimsRef.current.w;
+    let nextH = lastResizedDimsRef.current.h;
+
+    const commitResize = () => {
+      if (nextW <= 0 || nextH <= 0) return;
+      if (
+        Math.abs(nextW - lastResizedDimsRef.current.w) < 2 &&
+        Math.abs(nextH - lastResizedDimsRef.current.h) < 2
+      ) {
+        return;
+      }
+      lastResizeAt = performance.now();
+      lastResizedDimsRef.current = { w: nextW, h: nextH };
+      cachedBoxRef.current = null;
+      chartInstanceRef.current?.resize({
+        width: nextW,
+        height: nextH,
+        silent: true,
+      });
+    };
+
     const observer = new ResizeObserver((entries) => {
       const entry = entries[entries.length - 1];
       if (!entry) return;
@@ -727,31 +754,37 @@ export const EChartCanvas = memo(function EChartCanvas({
       nextH = Math.round(entry.contentRect.height);
       if (nextW <= 0 || nextH <= 0) return;
 
-      if (
-        Math.abs(nextW - lastResizedDimsRef.current.w) < 2 &&
-        Math.abs(nextH - lastResizedDimsRef.current.h) < 2
-      ) {
-        return;
+      const widthChanged = Math.abs(nextW - lastResizedDimsRef.current.w) >= 2;
+      const heightChanged = Math.abs(nextH - lastResizedDimsRef.current.h) >= 2;
+      if (!widthChanged && !heightChanged) return;
+
+      if (settleTimerId !== 0) {
+        window.clearTimeout(settleTimerId);
+        settleTimerId = 0;
       }
 
-      if (resizeRafId !== 0) return;
-      resizeRafId = window.requestAnimationFrame(() => {
-        resizeRafId = 0;
-        if (nextW <= 0 || nextH <= 0) return;
-        lastResizedDimsRef.current = { w: nextW, h: nextH };
-        cachedBoxRef.current = null;
-        chartInstanceRef.current?.resize({
-          width: nextW,
-          height: nextH,
-          silent: true,
-        });
-      });
+      if (widthChanged || performance.now() - lastResizeAt >= 48) {
+        if (resizeRafId === 0) {
+          resizeRafId = window.requestAnimationFrame(() => {
+            resizeRafId = 0;
+            commitResize();
+          });
+        }
+      }
+
+      settleTimerId = window.setTimeout(() => {
+        settleTimerId = 0;
+        commitResize();
+      }, 45);
     });
     observer.observe(container);
 
     return () => {
       if (resizeRafId !== 0) {
         window.cancelAnimationFrame(resizeRafId);
+      }
+      if (settleTimerId !== 0) {
+        window.clearTimeout(settleTimerId);
       }
       cancelPendingGestureFrames();
       observer.disconnect();
@@ -799,7 +832,6 @@ export const EChartCanvas = memo(function EChartCanvas({
       legendSelectedRef.current,
     );
 
-    // lazyUpdate: true sincroniza el pintado de ECharts con el vsync nativo sin bloquear React
     chart.setOption(effectiveOption, {
       notMerge: structureChanged,
       lazyUpdate: true,
@@ -1328,7 +1360,7 @@ export const EChartCanvas = memo(function EChartCanvas({
       tabIndex={enableZoomControls ? 0 : undefined}
       style={{ height, contain: 'layout style' }}
       data-highlight-keep="true"
-      className={`relative isolate w-full select-none focus:outline-none ${cursorClass} ${className}`}
+      className={`relative isolate w-full overflow-hidden select-none focus:outline-none ${cursorClass} ${className}`}
     />
   );
 });

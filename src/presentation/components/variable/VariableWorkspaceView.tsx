@@ -99,6 +99,8 @@ interface VariableWorkspaceViewProps {
     message: string,
     tone?: 'success' | 'error' | 'info',
   ) => void;
+  /** Notifica a App.tsx cuándo la vista móvil de Variable está plegada tras hacer scroll */
+  readonly onMobileCompactChange?: (isCompact: boolean) => void;
 }
 
 interface ComparedRangeAssetDelta {
@@ -449,6 +451,7 @@ function computeAvailableYearRangeReturn(
 export function VariableWorkspaceView({
   onOpenAddAsset,
   onNotify,
+  onMobileCompactChange,
 }: VariableWorkspaceViewProps) {
   const {
     state,
@@ -472,7 +475,7 @@ export function VariableWorkspaceView({
   );
   const [isHeaderMenuOpen, setIsHeaderMenuOpen] = useState(false);
 
-  // Estado discreto de scroll (con dirección + histéresis + animación suave 260ms) sin saltos fantasmas
+  // Estado discreto de scroll (con dirección + histéresis + animación rápida 150ms) sin saltos fantasmas
   const [isScrolledDown, setIsScrolledDown] = useState(false);
   const [controlsManuallyOpen, setControlsManuallyOpen] = useState(false);
   const [lowerControlsOverflowVisible, setLowerControlsOverflowVisible] =
@@ -581,6 +584,17 @@ export function VariableWorkspaceView({
     yearRange,
   ]);
 
+  // Sincroniza el modo compacto del header móvil de App.tsx en el mismo frame
+  useEffect(() => {
+    onMobileCompactChange?.(!isDesktop && isScrolledDown);
+  }, [isDesktop, isScrolledDown, onMobileCompactChange]);
+
+  useEffect(() => {
+    return () => {
+      onMobileCompactChange?.(false);
+    };
+  }, [onMobileCompactChange]);
+
   const isDark = state.uiPreferences.theme === 'dark';
   const privacyMode = state.uiPreferences.privacyMode;
   const isAccumulated =
@@ -594,10 +608,10 @@ export function VariableWorkspaceView({
     [activeTaxConfig],
   );
 
-  // Altura estable del gráfico: grande arriba en móvil y compacto al bajar (1 sola transición suave)
+  // Altura estable del gráfico: grande arriba en móvil y compacto al bajar (1 sola transición rápida 150ms)
   const compactMobileChartHeight = Math.max(
-    105,
-    Math.min(128, Math.round(viewportHeight * 0.16)),
+    108,
+    Math.min(130, Math.round(viewportHeight * 0.16)),
   );
   const heroMobileChartHeight = Math.max(
     190,
@@ -619,7 +633,7 @@ export function VariableWorkspaceView({
     }
     const timer = window.setTimeout(() => {
       setLowerControlsOverflowVisible(true);
-    }, 280);
+    }, 170);
     return () => window.clearTimeout(timer);
   }, [showUnifiedLowerControls]);
 
@@ -630,7 +644,7 @@ export function VariableWorkspaceView({
     return typeof window !== 'undefined' ? window.scrollY : 0;
   }, [isDesktop]);
 
-  // Detección direccional de scroll con cooldown: impide rebotes o bucles al encoger el bloque sticky
+  // Detección direccional de scroll con cooldown: al subir en móvil NO expande hasta volver arriba del todo
   useEffect(() => {
     const target: Window | HTMLDivElement | null = isDesktop
       ? rightColumnRef.current
@@ -639,8 +653,8 @@ export function VariableWorkspaceView({
         : null;
     if (!target) return;
 
-    const collapseThreshold = isDesktop ? 135 : 165;
-    const expandThreshold = isDesktop ? 16 : 4;
+    const collapseThreshold = isDesktop ? 135 : 140;
+    const expandThreshold = isDesktop ? 16 : 6;
     let prevPos = isDesktop
       ? (rightColumnRef.current?.scrollTop ?? 0)
       : window.scrollY;
@@ -658,13 +672,13 @@ export function VariableWorkspaceView({
 
       setIsScrolledDown((prev) => {
         if (!prev && pos >= collapseThreshold && scrollingDown) {
-          if (now - lastScrollFlipTimeRef.current < 600) return prev;
+          if (now - lastScrollFlipTimeRef.current < 420) return prev;
           lastScrollFlipTimeRef.current = now;
           setControlsManuallyOpen(false);
           return true;
         }
         if (prev && pos <= expandThreshold && (scrollingUp || pos === 0)) {
-          if (now - lastScrollFlipTimeRef.current < 600) return prev;
+          if (now - lastScrollFlipTimeRef.current < 420) return prev;
           lastScrollFlipTimeRef.current = now;
           setControlsManuallyOpen(false);
           return false;
@@ -1013,18 +1027,32 @@ export function VariableWorkspaceView({
     setCompareRange(null);
   }, []);
 
+  // En móvil ignoramos cambios solo de altura (barra URL de Chrome apareciendo/desapareciendo al hacer scroll)
   useEffect(() => {
     if (typeof window === 'undefined') return;
     const mq = window.matchMedia('(min-width: 1024px)');
-    const handleMediaChange = (e: MediaQueryListEvent) =>
+    let lastWidth = window.innerWidth;
+
+    const handleMediaChange = (e: MediaQueryListEvent) => {
       setIsDesktop(e.matches);
-    const handleResize = () => setViewportHeight(window.innerHeight);
+      lastWidth = window.innerWidth;
+      setViewportHeight(window.innerHeight);
+    };
+
+    const handleResize = () => {
+      const nextW = window.innerWidth;
+      if (!mq.matches && Math.abs(nextW - lastWidth) < 20) {
+        return;
+      }
+      lastWidth = nextW;
+      setViewportHeight(window.innerHeight);
+    };
 
     setIsDesktop(mq.matches);
-    handleResize();
+    setViewportHeight(window.innerHeight);
 
     mq.addEventListener('change', handleMediaChange);
-    window.addEventListener('resize', handleResize);
+    window.addEventListener('resize', handleResize, { passive: true });
     return () => {
       mq.removeEventListener('change', handleMediaChange);
       window.removeEventListener('resize', handleResize);
@@ -1194,7 +1222,7 @@ export function VariableWorkspaceView({
     setIsTaxModalOpen(true);
   }, []);
 
-  // Scroll compensado para aterrizar exactamente debajo del header + tarjeta compacta
+  // Scroll compensado para aterrizar exactamente debajo del HUD principal + tarjeta compacta
   const scrollToElement = useCallback(
     (id: string) => {
       const el = document.getElementById(id);
@@ -1205,10 +1233,7 @@ export function VariableWorkspaceView({
       }
 
       setControlsManuallyOpen(false);
-      const headerHeight =
-        parseFloat(
-          getComputedStyle(el).getPropertyValue('--sticky-header-height'),
-        ) || 0;
+      const estimatedCompactHeader = 56;
       const estimatedCompactCard = compactMobileChartHeight + 135;
       const collapseShift = isScrolledDown
         ? 0
@@ -1217,7 +1242,7 @@ export function VariableWorkspaceView({
         el.getBoundingClientRect().top +
         window.scrollY -
         collapseShift -
-        headerHeight -
+        estimatedCompactHeader -
         estimatedCompactCard -
         12;
 
@@ -2470,7 +2495,6 @@ export function VariableWorkspaceView({
         }
       }
 
-      // Siempre explícitos (incluso con data: []) para que setOption incremental borre al instante al deseleccionar
       const combinedMarkLine = {
         silent: true,
         symbol: ['none', 'none'] as [string, string],
@@ -2753,7 +2777,6 @@ export function VariableWorkspaceView({
       }
     }
 
-    // Siempre explícitos (incluso con data: []) para limpiar el sombreado al cerrar la selección
     const pastMarkLine = {
       silent: true,
       symbol: ['none', 'none'] as [string, string],
@@ -3351,31 +3374,35 @@ export function VariableWorkspaceView({
       ref={sectionRef}
       style={{ overflowAnchor: 'none' }}
       aria-label="Espacio de trabajo del Gráfico Variable"
-      className="space-y-2.5 sm:space-y-3.5"
+      className="space-y-2.5 overflow-x-clip sm:space-y-3.5"
     >
       {/* Cabecera inteligente: muestra los 3 botones en línea mientras quepan; se encoge en desplegable justo antes del salto */}
       <div
         ref={headerRowRef}
-        className="relative flex items-center justify-between gap-2"
+        className="relative flex min-w-0 items-center justify-between gap-2"
       >
-        {/* Medidor invisible de ancho exacto de los 3 botones en 1 línea */}
+        {/* Medidor invisible contenido en inset-0 overflow-hidden: jamás genera scroll horizontal ni marco derecho */}
         <div
-          ref={actionsMeasureRef}
           aria-hidden="true"
-          className="pointer-events-none invisible absolute top-0 left-0 flex items-center gap-1.5 whitespace-nowrap"
+          className="pointer-events-none invisible absolute inset-0 overflow-hidden"
         >
-          <span className="inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-1 text-[11px] font-semibold">
-            <Globe className="h-3.5 w-3.5 shrink-0" />
-            <span>Impuestos: {activeTaxDef.label}</span>
-          </span>
-          <span className="inline-flex items-center gap-1 rounded-xl border px-2.5 py-1 text-[11px] font-semibold">
-            <BookmarkCheck className="h-3 w-3 shrink-0" />
-            <span>Checkpoints ({checkpoints.length})</span>
-          </span>
-          <span className="inline-flex items-center gap-1 rounded-xl border px-2.5 py-1 text-[11px] font-semibold">
-            <CalendarClock className="h-3 w-3 shrink-0" />
-            <span>Operaciones ({simulationPlan.operations.length})</span>
-          </span>
+          <div
+            ref={actionsMeasureRef}
+            className="inline-flex items-center gap-1.5 whitespace-nowrap"
+          >
+            <span className="inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-1 text-[11px] font-semibold">
+              <Globe className="h-3.5 w-3.5 shrink-0" />
+              <span>Impuestos: {activeTaxDef.label}</span>
+            </span>
+            <span className="inline-flex items-center gap-1 rounded-xl border px-2.5 py-1 text-[11px] font-semibold">
+              <BookmarkCheck className="h-3 w-3 shrink-0" />
+              <span>Checkpoints ({checkpoints.length})</span>
+            </span>
+            <span className="inline-flex items-center gap-1 rounded-xl border px-2.5 py-1 text-[11px] font-semibold">
+              <CalendarClock className="h-3 w-3 shrink-0" />
+              <span>Operaciones ({simulationPlan.operations.length})</span>
+            </span>
+          </div>
         </div>
 
         <div className="min-w-0 flex-1">
@@ -3533,13 +3560,13 @@ export function VariableWorkspaceView({
                 }
               : { overflowAnchor: 'none' }
           }
-          className="space-y-3 sm:space-y-4 lg:col-span-8 lg:overflow-y-auto lg:overscroll-contain lg:pr-1.5 lg:pb-6"
+          className="min-w-0 space-y-3 sm:space-y-4 lg:col-span-8 lg:overflow-y-auto lg:overscroll-contain lg:pr-1.5 lg:pb-6"
         >
           {/* TARJETA UNIFICADA STICKY: GRÁFICA + CONTROLES + VENTANA HISTÓRICA */}
           <div
             ref={chartStickyWrapperRef}
             style={{ top: chartStickyTop }}
-            className="sticky z-20 bg-slate-50 pb-1.5 max-lg:-mx-1 max-lg:-mt-1 max-lg:px-1 max-lg:pt-1 sm:pb-2 dark:bg-slate-950"
+            className="sticky z-20 bg-slate-50 pb-1.5 sm:pb-2 dark:bg-slate-950"
           >
             <div
               ref={chartCardRef}
@@ -3923,7 +3950,7 @@ export function VariableWorkspaceView({
               simulationPlan.operations.length === 0 ? (
                 <div
                   style={{ height: chartHeight }}
-                  className="flex flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-slate-200 bg-slate-50/60 px-4 text-center transition-[height] duration-250 ease-out dark:border-slate-800 dark:bg-slate-950/40"
+                  className="flex flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-slate-200 bg-slate-50/60 px-4 text-center transition-[height] duration-150 ease-out dark:border-slate-800 dark:bg-slate-950/40"
                 >
                   <Sparkles className="h-5 w-5 text-indigo-400 sm:h-6 sm:w-6" />
                   <p className="text-xs font-semibold text-slate-700 dark:text-slate-200">
@@ -3944,7 +3971,7 @@ export function VariableWorkspaceView({
               ) : !hasEnabledAssets ? (
                 <div
                   style={{ height: chartHeight }}
-                  className="flex flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-slate-200 bg-slate-50/60 px-4 text-center transition-[height] duration-250 ease-out dark:border-slate-800 dark:bg-slate-950/40"
+                  className="flex flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-slate-200 bg-slate-50/60 px-4 text-center transition-[height] duration-150 ease-out dark:border-slate-800 dark:bg-slate-950/40"
                 >
                   <p className="text-xs font-semibold text-slate-700 dark:text-slate-200">
                     Activa al menos un activo en la lista inferior para verlo en
@@ -3963,7 +3990,7 @@ export function VariableWorkspaceView({
                   <EChartCanvas
                     option={chartOption}
                     height={chartHeight}
-                    className="transition-[height] duration-250 ease-out"
+                    className="transition-[height] duration-150 ease-out"
                     enableZoomControls
                     isPanLocked={isPanLocked}
                     zoomWindow={activeZoom}
@@ -3995,10 +4022,10 @@ export function VariableWorkspaceView({
                 </>
               )}
 
-              {/* SECCIONES 2 Y 3 UNIFICADAS: animación suave 260ms en 1 paso al bajar/subir */}
+              {/* SECCIONES 2 Y 3 UNIFICADAS: animación rápida 150ms al bajar/subir */}
               <div className="mt-2 border-t border-slate-200/80 pt-2 dark:border-slate-800/80">
                 <div
-                  className={`grid transition-[grid-template-rows,opacity] duration-250 ease-out ${
+                  className={`grid transition-[grid-template-rows,opacity] duration-150 ease-out ${
                     isScrolledDown
                       ? 'grid-rows-[1fr] opacity-100'
                       : 'pointer-events-none grid-rows-[0fr] opacity-0'
@@ -4042,7 +4069,7 @@ export function VariableWorkspaceView({
                           {controlsManuallyOpen ? 'Ocultar' : 'Mostrar'}
                         </span>
                         <ChevronDown
-                          className={`h-3.5 w-3.5 transition-transform duration-200 ${
+                          className={`h-3.5 w-3.5 transition-transform duration-150 ${
                             controlsManuallyOpen ? 'rotate-180' : ''
                           }`}
                         />
@@ -4053,7 +4080,7 @@ export function VariableWorkspaceView({
 
                 <div
                   aria-hidden={!showUnifiedLowerControls}
-                  className={`grid transition-[grid-template-rows,opacity] duration-250 ease-out ${
+                  className={`grid transition-[grid-template-rows,opacity] duration-150 ease-out ${
                     showUnifiedLowerControls
                       ? 'grid-rows-[1fr] opacity-100'
                       : 'pointer-events-none grid-rows-[0fr] opacity-0'

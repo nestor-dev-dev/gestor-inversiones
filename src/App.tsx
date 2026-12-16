@@ -59,9 +59,11 @@ export default function App() {
     );
   const [hudHighlight, setHudHighlight] = useState<HudHighlight>(null);
   const [toast, setToast] = useState<ToastMessage | null>(null);
-  const [stickyHeaderHeight, setStickyHeaderHeight] = useState(0);
+  const [isMobileVariableCompact, setIsMobileVariableCompact] = useState(false);
 
+  const appRootRef = useRef<HTMLDivElement | null>(null);
   const stickyHeaderRef = useRef<HTMLDivElement | null>(null);
+  const stickyHeaderHeightRef = useRef(0);
 
   // Estado del modal de alta / edición
   const [isAssetModalOpen, setIsAssetModalOpen] = useState(false);
@@ -69,6 +71,10 @@ export default function App() {
     useState<AssetCategoryId>('equity_funds');
   const [editingHolding, setEditingHolding] =
     useState<PortfolioHolding | null>(null);
+
+  // Solo activo en móvil dentro de Gráfico Variable cuando el usuario ha bajado
+  const compactHeaderActive =
+    activeSection === 'variable' && isMobileVariableCompact;
 
   // KPIs interactivos en Gráficos, Cartera y Plataformas y Colchón
   const isHighlightInteractive =
@@ -104,42 +110,53 @@ export default function App() {
 
   // Cada sección arranca siempre arriba del todo
   useEffect(() => {
+    setIsMobileVariableCompact(false);
     scrollPageToTop();
   }, [activeSection]);
 
-  // Mide dinámicamente la cabecera fija para anclar la gráfica móvil y de PC justo debajo
+  // Sincroniza --sticky-header-height directo en el DOM (0 re-renders de React durante la animación de 150ms)
   useEffect(() => {
-    const el = stickyHeaderRef.current;
-    if (!el) return;
+    const headerEl = stickyHeaderRef.current;
+    const rootEl = appRootRef.current;
+    if (!headerEl || !rootEl) return;
 
-    let rafId = 0;
-    const updateHeight = () => {
-      rafId = 0;
-      const next = Math.round(el.getBoundingClientRect().height);
-      setStickyHeaderHeight((prev) => (prev === next ? prev : next));
+    const applyHeight = (rawHeight: number) => {
+      const next = Math.max(0, Math.round(rawHeight));
+      if (stickyHeaderHeightRef.current === next) return;
+      stickyHeaderHeightRef.current = next;
+      rootEl.style.setProperty('--sticky-header-height', `${next}px`);
     };
 
-    const scheduleUpdate = () => {
-      if (rafId !== 0) return;
-      rafId = window.requestAnimationFrame(updateHeight);
-    };
-
-    updateHeight();
+    applyHeight(headerEl.getBoundingClientRect().height);
 
     if (typeof ResizeObserver !== 'undefined') {
-      const observer = new ResizeObserver(scheduleUpdate);
-      observer.observe(el);
+      let rafId = 0;
+      let latestH = stickyHeaderHeightRef.current;
+      const observer = new ResizeObserver((entries) => {
+        const entry = entries[entries.length - 1];
+        if (!entry) return;
+        const borderBox = entry.borderBoxSize?.[0]?.blockSize;
+        latestH =
+          typeof borderBox === 'number' && borderBox > 0
+            ? borderBox
+            : entry.contentRect.height;
+        if (rafId !== 0) return;
+        rafId = window.requestAnimationFrame(() => {
+          rafId = 0;
+          applyHeight(latestH);
+        });
+      });
+      observer.observe(headerEl);
       return () => {
         observer.disconnect();
         if (rafId !== 0) window.cancelAnimationFrame(rafId);
       };
     }
 
-    window.addEventListener('resize', scheduleUpdate);
-    return () => {
-      window.removeEventListener('resize', scheduleUpdate);
-      if (rafId !== 0) window.cancelAnimationFrame(rafId);
-    };
+    const handleResize = () =>
+      applyHeight(headerEl.getBoundingClientRect().height);
+    window.addEventListener('resize', handleResize);
+    return () => window.removeEventListener('resize', handleResize);
   }, [activeSection]);
 
   // Limpia el resaltado activo SOLO con un toque limpio fuera (NO al deslizar/scrollear en móvil)
@@ -209,6 +226,7 @@ export default function App() {
 
   const handleSelectSection = useCallback((section: HudSection) => {
     setHudHighlight(null);
+    setIsMobileVariableCompact(false);
     setActiveSection(section);
     patchWorkspaceUiState({ activeSection: section });
     scrollPageToTop();
@@ -303,15 +321,11 @@ export default function App() {
 
   return (
     <div
-      style={
-        {
-          '--sticky-header-height': `${stickyHeaderHeight}px`,
-          overflowAnchor: 'none',
-        } as React.CSSProperties
-      }
-      className="min-h-screen bg-slate-50 text-slate-900 transition-colors dark:bg-slate-950 dark:text-slate-100"
+      ref={appRootRef}
+      style={{ overflowAnchor: 'none' }}
+      className="min-h-screen overflow-x-clip bg-slate-50 text-slate-900 transition-colors dark:bg-slate-950 dark:text-slate-100"
     >
-      {/* Cabecera fija sin backdrop-blur para mantener 120–155 FPS constantes al hacer scroll */}
+      {/* Cabecera fija sin backdrop-blur; en móvil + Variable oculta logo/botones/KPIs hasta volver arriba */}
       <div
         ref={stickyHeaderRef}
         className="sticky top-0 z-30 border-b border-slate-200/80 bg-slate-50/98 dark:border-slate-800/80 dark:bg-slate-950/98"
@@ -322,15 +336,27 @@ export default function App() {
           onOpenAddAsset={() => handleOpenAddAsset()}
           onNotify={notify}
           sticky={false}
+          compactMobile={compactHeaderActive}
         />
 
-        <div className="mx-auto max-w-[1600px] px-3 py-1.5 sm:px-6 sm:py-2.5">
-          <KpiBar
-            layout="pinned"
-            highlight={isHighlightInteractive ? hudHighlight : null}
-            onHighlightChange={setHudHighlight}
-            interactive={isHighlightInteractive}
-          />
+        <div
+          aria-hidden={compactHeaderActive}
+          className={`grid transition-[grid-template-rows,opacity] duration-150 ease-out md:block ${
+            compactHeaderActive
+              ? 'pointer-events-none grid-rows-[0fr] opacity-0 md:pointer-events-auto md:opacity-100'
+              : 'grid-rows-[1fr] opacity-100'
+          }`}
+        >
+          <div className="overflow-hidden md:overflow-visible">
+            <div className="mx-auto max-w-[1600px] px-3 py-1.5 sm:px-6 sm:py-2.5">
+              <KpiBar
+                layout="pinned"
+                highlight={isHighlightInteractive ? hudHighlight : null}
+                onHighlightChange={setHudHighlight}
+                interactive={isHighlightInteractive}
+              />
+            </div>
+          </div>
         </div>
       </div>
 
@@ -415,6 +441,7 @@ export default function App() {
           <VariableWorkspaceView
             onOpenAddAsset={() => handleOpenAddAsset()}
             onNotify={notify}
+            onMobileCompactChange={setIsMobileVariableCompact}
           />
         )}
 
