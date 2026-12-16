@@ -72,6 +72,21 @@ function isTypingInField(el: Element | null): boolean {
   return false;
 }
 
+/** Usa Canvas acelerado en navegadores reales (60 fps fluidos) y SVG como respaldo en entornos sin Canvas 2D */
+function supportsCanvas2D(): boolean {
+  if (typeof document === 'undefined') return false;
+  try {
+    const canvas = document.createElement('canvas');
+    return Boolean(
+      canvas &&
+        typeof canvas.getContext === 'function' &&
+        canvas.getContext('2d'),
+    );
+  } catch {
+    return false;
+  }
+}
+
 function getSeriesCount(option: EChartsOption): number {
   const s = option.series;
   if (Array.isArray(s)) return s.length;
@@ -88,6 +103,32 @@ function getSeriesNames(option: EChartsOption): Set<string> {
     }
   }
   return names;
+}
+
+/**
+ * Firma estructural del gráfico: solo si cambian ejes, tipos o listado de series
+ * hace falta `notMerge: true`. En gestos de rango/zoom/pin usa actualización incremental ultrarrápida.
+ */
+function buildOptionStructureKey(option: EChartsOption): string {
+  const xAxisObj = Array.isArray(option.xAxis) ? option.xAxis[0] : option.xAxis;
+  const xType =
+    xAxisObj && typeof xAxisObj === 'object' && 'type' in xAxisObj
+      ? String(xAxisObj.type ?? '')
+      : '';
+
+  const raw = option.series;
+  const list = Array.isArray(raw) ? raw : raw ? [raw] : [];
+  const seriesSig = list
+    .map((s) => {
+      if (!s || typeof s !== 'object') return '';
+      const name = typeof s.name === 'string' ? s.name : '';
+      const type = 'type' in s ? String(s.type ?? '') : '';
+      const stack = 'stack' in s ? String(s.stack ?? '') : '';
+      return `${type}:${stack}:${name}`;
+    })
+    .join('|');
+
+  return `${xType}::${seriesSig}`;
 }
 
 /**
@@ -225,6 +266,7 @@ export function EChartCanvas({
   const containerRef = useRef<HTMLDivElement | null>(null);
   const chartInstanceRef = useRef<ECharts | null>(null);
   const seriesCountRef = useRef<number>(getSeriesCount(option));
+  const lastStructureKeyRef = useRef<string>('');
   const legendSelectedRef = useRef<Record<string, boolean>>({});
 
   const clickHandlerRef = useRef(onElementClick);
@@ -406,8 +448,16 @@ export function EChartCanvas({
     const container = containerRef.current;
     if (!container) return;
 
-    const chart = echarts.init(container, undefined, { renderer: 'svg' });
+    const renderer = supportsCanvas2D() ? 'canvas' : 'svg';
+    const chart = echarts.init(container, undefined, {
+      renderer,
+      devicePixelRatio:
+        typeof window !== 'undefined'
+          ? Math.min(2, window.devicePixelRatio || 1)
+          : 1,
+    });
     chartInstanceRef.current = chart;
+    lastStructureKeyRef.current = '';
 
     const handleClick = (params: ECElementEvent) => {
       clickHandlerRef.current?.(params);
@@ -527,7 +577,7 @@ export function EChartCanvas({
 
       if (enableZoomRef.current && typeof window !== 'undefined') {
         const dy = Math.abs(window.scrollY - lastScrollYRef.current);
-        if (dy < 24) return;
+        if (dy < 28) return;
         lastScrollYRef.current = window.scrollY;
       }
 
@@ -552,12 +602,20 @@ export function EChartCanvas({
     });
     window.addEventListener('blur', handleWindowBlur);
 
+    let resizeRafId = 0;
     const observer = new ResizeObserver(() => {
-      chart.resize();
+      if (resizeRafId !== 0) return;
+      resizeRafId = window.requestAnimationFrame(() => {
+        resizeRafId = 0;
+        chartInstanceRef.current?.resize();
+      });
     });
     observer.observe(container);
 
     return () => {
+      if (resizeRafId !== 0) {
+        window.cancelAnimationFrame(resizeRafId);
+      }
       observer.disconnect();
       document.removeEventListener(
         'pointerdown',
@@ -593,11 +651,20 @@ export function EChartCanvas({
     seriesCountRef.current = getSeriesCount(option);
     const chart = chartInstanceRef.current;
     if (!chart) return;
+
+    const structureKey = buildOptionStructureKey(option);
+    const structureChanged = structureKey !== lastStructureKeyRef.current;
+    lastStructureKeyRef.current = structureKey;
+
     const effectiveOption = applyPreservedLegendSelection(
       option,
       legendSelectedRef.current,
     );
-    chart.setOption(effectiveOption, { notMerge: true, lazyUpdate: true });
+
+    chart.setOption(effectiveOption, {
+      notMerge: structureChanged,
+      lazyUpdate: false,
+    });
   }, [option]);
 
   useEffect(() => {
@@ -898,8 +965,6 @@ export function EChartCanvas({
         const span = zoomRef.current.end - zoomRef.current.start;
         const shouldPan = !isPanLockedRef.current && span < 99.5;
 
-        // Esperamos a detectar si el gesto es toque limpio, scroll vertical o arrastre horizontal
-        // para que hacer scroll o apoyar un 2.º dedo no genere parpadeos ni cierres bruscos.
         singleTouch = {
           startX: t.clientX,
           startY: t.clientY,
@@ -1043,7 +1108,6 @@ export function EChartCanvas({
         event.changedTouches.length > 0 &&
         Date.now() >= suppressInspectUntil
       ) {
-        // Toque limpio con 1 dedo (en ambos estados del candado): fija ese punto exacto
         const t = event.changedTouches[0];
         pinPointAtClientCoords(t.clientX, t.clientY);
       }

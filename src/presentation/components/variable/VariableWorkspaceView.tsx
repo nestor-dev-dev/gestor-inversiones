@@ -11,6 +11,7 @@ import {
   Lock,
   Plus,
   RefreshCw,
+  SlidersHorizontal,
   Sparkles,
   TrendingDown,
   TrendingUp,
@@ -457,7 +458,16 @@ export function VariableWorkspaceView({
   );
   const [isSyncing, setIsSyncing] = useState(false);
   const [isTaxModalOpen, setIsTaxModalOpen] = useState(false);
-  const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
+
+  // Cabecera inteligente: evita saltos de línea convirtiendo los 3 botones en desplegable solo cuando no caben
+  const [isHeaderCollapsed, setIsHeaderCollapsed] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? window.innerWidth < 900 : false,
+  );
+  const [isHeaderMenuOpen, setIsHeaderMenuOpen] = useState(false);
+
+  // Estado discreto de scroll (con histéresis) para plegar las 2 secciones inferiores y compactar el gráfico móvil sin lag
+  const [isScrolledDown, setIsScrolledDown] = useState(false);
+  const [controlsManuallyOpen, setControlsManuallyOpen] = useState(false);
 
   const [chartMode, setChartMode] = useState<VariableChartMode>(
     initialVarUi.chartMode,
@@ -514,12 +524,15 @@ export function VariableWorkspaceView({
     typeof window !== 'undefined' ? window.innerHeight : 800,
   );
 
-  const [mobileScrollClamped, setMobileScrollClamped] = useState(0);
-
+  const headerRowRef = useRef<HTMLDivElement | null>(null);
+  const titleMeasureRef = useRef<HTMLHeadingElement | null>(null);
+  const actionsMeasureRef = useRef<HTMLDivElement | null>(null);
+  const headerMenuRef = useRef<HTMLDivElement | null>(null);
+  const rightColumnRef = useRef<HTMLDivElement | null>(null);
   const chartStickyWrapperRef = useRef<HTMLDivElement | null>(null);
   const chartCardRef = useRef<HTMLDivElement | null>(null);
-  const mobileMenuRef = useRef<HTMLDivElement | null>(null);
   const inspectorScrollOriginRef = useRef<number>(0);
+  const lastScrollFlipTimeRef = useRef<number>(0);
   const [stickyChartHeight, setStickyChartHeight] = useState(0);
 
   const minYear = Math.min(HISTORICAL_MIN_YEAR, database.minYear);
@@ -571,61 +584,129 @@ export function VariableWorkspaceView({
     [activeTaxConfig],
   );
 
-  // Altura móvil dinámica: arranca grande tipo TradingView y se encoge suavemente al hacer scroll
+  // Altura estable del gráfico: en móvil grande arriba y compacto al hacer scroll (1 solo cambio, 0 lag)
   const compactMobileChartHeight = Math.max(
     105,
-    Math.min(135, Math.round(viewportHeight * 0.18)),
+    Math.min(128, Math.round(viewportHeight * 0.16)),
   );
-  const expandedMobileChartHeight = Math.max(
-    compactMobileChartHeight + 130,
-    Math.min(430, Math.round(viewportHeight - 335)),
+  const heroMobileChartHeight = Math.max(
+    190,
+    Math.min(285, Math.round(viewportHeight * 0.34)),
   );
-  const mobileShrinkScrollRange = Math.max(
-    180,
-    Math.round((expandedMobileChartHeight - compactMobileChartHeight) * 1.15),
-  );
+  const chartHeight = isDesktop
+    ? 235
+    : isScrolledDown
+      ? compactMobileChartHeight
+      : heroMobileChartHeight;
 
-  useEffect(() => {
-    if (isDesktop || typeof window === 'undefined') {
-      setMobileScrollClamped(0);
-      return;
+  const showUnifiedLowerControls = !isScrolledDown || controlsManuallyOpen;
+
+  const getActiveScrollTop = useCallback((): number => {
+    if (isDesktop && rightColumnRef.current) {
+      return rightColumnRef.current.scrollTop;
     }
+    return typeof window !== 'undefined' ? window.scrollY : 0;
+  }, [isDesktop]);
+
+  // Detección discreta de scroll con histéresis + enfriamiento (cero bucles de resize)
+  useEffect(() => {
+    const target: Window | HTMLDivElement | null = isDesktop
+      ? rightColumnRef.current
+      : typeof window !== 'undefined'
+        ? window
+        : null;
+    if (!target) return;
 
     let rafId = 0;
-    const syncScroll = () => {
+    const evaluateScroll = () => {
       rafId = 0;
-      const clamped = Math.min(
-        mobileShrinkScrollRange,
-        Math.max(0, Math.round(window.scrollY)),
-      );
-      setMobileScrollClamped((prev) => (prev === clamped ? prev : clamped));
+      const now = Date.now();
+      const pos = isDesktop
+        ? (rightColumnRef.current?.scrollTop ?? 0)
+        : window.scrollY;
+
+      setIsScrolledDown((prev) => {
+        if (!prev && pos > 56) {
+          if (now - lastScrollFlipTimeRef.current < 320) return prev;
+          lastScrollFlipTimeRef.current = now;
+          setControlsManuallyOpen(false);
+          return true;
+        }
+        if (prev && pos <= 8) {
+          if (now - lastScrollFlipTimeRef.current < 320) return prev;
+          lastScrollFlipTimeRef.current = now;
+          setControlsManuallyOpen(false);
+          return false;
+        }
+        return prev;
+      });
     };
 
     const handleScroll = () => {
       if (rafId !== 0) return;
-      rafId = window.requestAnimationFrame(syncScroll);
+      rafId = window.requestAnimationFrame(evaluateScroll);
     };
 
-    syncScroll();
-    window.addEventListener('scroll', handleScroll, { passive: true });
+    evaluateScroll();
+    target.addEventListener('scroll', handleScroll, { passive: true });
     return () => {
-      window.removeEventListener('scroll', handleScroll);
+      target.removeEventListener('scroll', handleScroll);
       if (rafId !== 0) window.cancelAnimationFrame(rafId);
     };
-  }, [isDesktop, mobileShrinkScrollRange]);
+  }, [isDesktop]);
 
-  const mobileShrinkProgress =
-    mobileShrinkScrollRange > 0
-      ? Math.min(1, mobileScrollClamped / mobileShrinkScrollRange)
-      : 1;
+  // Medición exacta de la cabecera: cambia al desplegable JUSTO antes de que salte de línea
+  useEffect(() => {
+    const rowEl = headerRowRef.current;
+    if (!rowEl || typeof window === 'undefined') return;
 
-  const chartHeight = isDesktop
-    ? 240
-    : Math.round(
-        expandedMobileChartHeight -
-          (expandedMobileChartHeight - compactMobileChartHeight) *
-            mobileShrinkProgress,
-      );
+    let rafId = 0;
+    const checkHeaderFit = () => {
+      rafId = 0;
+      const available = rowEl.clientWidth;
+      const titleW = titleMeasureRef.current?.scrollWidth ?? 330;
+      const actionsW = actionsMeasureRef.current?.scrollWidth ?? 450;
+      const needed = titleW + actionsW + 20;
+
+      setIsHeaderCollapsed((prev) => {
+        // Histéresis de 12px para evitar parpadeos justo en el borde del ancho
+        if (!prev && available < needed) {
+          return true;
+        }
+        if (prev && available >= needed + 12) {
+          setIsHeaderMenuOpen(false);
+          return false;
+        }
+        return prev;
+      });
+    };
+
+    const scheduleCheck = () => {
+      if (rafId !== 0) return;
+      rafId = window.requestAnimationFrame(checkHeaderFit);
+    };
+
+    checkHeaderFit();
+
+    if (typeof ResizeObserver !== 'undefined') {
+      const observer = new ResizeObserver(scheduleCheck);
+      observer.observe(rowEl);
+      return () => {
+        observer.disconnect();
+        if (rafId !== 0) window.cancelAnimationFrame(rafId);
+      };
+    }
+
+    window.addEventListener('resize', scheduleCheck);
+    return () => {
+      window.removeEventListener('resize', scheduleCheck);
+      if (rafId !== 0) window.cancelAnimationFrame(rafId);
+    };
+  }, [
+    activeTaxDef.label,
+    checkpoints.length,
+    simulationPlan.operations.length,
+  ]);
 
   const dismissInspector = useCallback(() => {
     setPinnedAxisValue(null);
@@ -638,19 +719,20 @@ export function VariableWorkspaceView({
     setHoveredAxisValue(val);
   }, []);
 
-  const handleAxisPin = useCallback((val: number | string) => {
-    if (typeof window !== 'undefined') {
-      inspectorScrollOriginRef.current = window.scrollY;
-    }
-    setCompareRange(null);
-    setPinnedAxisValue(val);
-    setHoveredAxisValue(val);
-  }, []);
+  const handleAxisPin = useCallback(
+    (val: number | string) => {
+      inspectorScrollOriginRef.current = getActiveScrollTop();
+      setCompareRange(null);
+      setPinnedAxisValue(val);
+      setHoveredAxisValue(val);
+    },
+    [getActiveScrollTop],
+  );
 
   const handleAxisRangeChange = useCallback(
     (range: readonly [number, number] | null) => {
-      if (range !== null && typeof window !== 'undefined') {
-        inspectorScrollOriginRef.current = window.scrollY;
+      if (range !== null) {
+        inspectorScrollOriginRef.current = getActiveScrollTop();
       }
       setCompareRange(range);
       if (range !== null) {
@@ -658,7 +740,7 @@ export function VariableWorkspaceView({
         setHoveredAxisValue(null);
       }
     },
-    [],
+    [getActiveScrollTop],
   );
 
   const handleSaveTaxConfig = useCallback(
@@ -673,18 +755,18 @@ export function VariableWorkspaceView({
     [onNotify, setTaxConfig],
   );
 
-  // Cierra el desplegable móvil de accesos rápidos al tocar fuera o pulsar Escape
+  // Cierra el desplegable de cabecera al tocar fuera o pulsar Escape
   useEffect(() => {
-    if (!isMobileMenuOpen) return;
+    if (!isHeaderMenuOpen) return;
 
     const handleOutsidePointerDown = (event: PointerEvent) => {
       const target = event.target as Node | null;
-      if (target && mobileMenuRef.current?.contains(target)) return;
-      setIsMobileMenuOpen(false);
+      if (target && headerMenuRef.current?.contains(target)) return;
+      setIsHeaderMenuOpen(false);
     };
 
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setIsMobileMenuOpen(false);
+      if (event.key === 'Escape') setIsHeaderMenuOpen(false);
     };
 
     document.addEventListener('pointerdown', handleOutsidePointerDown, true);
@@ -697,15 +779,13 @@ export function VariableWorkspaceView({
       );
       window.removeEventListener('keydown', handleKeyDown);
     };
-  }, [isMobileMenuOpen]);
+  }, [isHeaderMenuOpen]);
 
   // Cierra el inspector o comparador SOLO con un toque limpio fuera, scroll real (>28px) o Escape
   useEffect(() => {
     if (activeAxisValue === null && compareRange === null) return;
 
-    if (typeof window !== 'undefined') {
-      inspectorScrollOriginRef.current = window.scrollY;
-    }
+    inspectorScrollOriginRef.current = getActiveScrollTop();
 
     let outsideTap: {
       readonly pointerId: number;
@@ -767,10 +847,7 @@ export function VariableWorkspaceView({
       ) {
         return;
       }
-      if (
-        typeof window !== 'undefined' &&
-        Math.abs(window.scrollY - inspectorScrollOriginRef.current) < 28
-      ) {
+      if (Math.abs(getActiveScrollTop() - inspectorScrollOriginRef.current) < 28) {
         return;
       }
       dismissInspector();
@@ -817,7 +894,7 @@ export function VariableWorkspaceView({
       });
       window.removeEventListener('keydown', handleKeyDown);
     };
-  }, [activeAxisValue, compareRange, dismissInspector]);
+  }, [activeAxisValue, compareRange, dismissInspector, getActiveScrollTop]);
 
   const handleSelectChartMode = useCallback(
     (mode: VariableChartMode) => {
@@ -884,27 +961,42 @@ export function VariableWorkspaceView({
     const el = chartStickyWrapperRef.current;
     if (!el) return;
 
+    let rafId = 0;
     const updateHeight = () => {
-      setStickyChartHeight(Math.round(el.getBoundingClientRect().height));
+      rafId = 0;
+      const nextH = Math.round(el.getBoundingClientRect().height);
+      setStickyChartHeight((prev) =>
+        Math.abs(prev - nextH) >= 2 ? nextH : prev,
+      );
+    };
+
+    const scheduleUpdate = () => {
+      if (rafId !== 0) return;
+      rafId = window.requestAnimationFrame(updateHeight);
     };
 
     updateHeight();
 
     if (typeof ResizeObserver !== 'undefined') {
-      const observer = new ResizeObserver(updateHeight);
+      const observer = new ResizeObserver(scheduleUpdate);
       observer.observe(el);
-      return () => observer.disconnect();
+      return () => {
+        observer.disconnect();
+        if (rafId !== 0) window.cancelAnimationFrame(rafId);
+      };
     }
 
-    window.addEventListener('resize', updateHeight);
-    return () => window.removeEventListener('resize', updateHeight);
+    window.addEventListener('resize', scheduleUpdate);
+    return () => {
+      window.removeEventListener('resize', scheduleUpdate);
+      if (rafId !== 0) window.cancelAnimationFrame(rafId);
+    };
   }, [
     isDesktop,
     chartHeight,
+    showUnifiedLowerControls,
     chartMode,
-    isAccumulated,
     compareRange,
-    state.holdings.length,
   ]);
 
   useEffect(() => {
@@ -1066,7 +1158,7 @@ export function VariableWorkspaceView({
     setFeeOverrides({});
   }, []);
 
-  // Scroll compensado en móvil para aterrizar siempre debajo del header + gráfico compacto
+  // Scroll compensado para aterrizar exactamente debajo del header + tarjeta compacta
   const scrollToElement = useCallback(
     (id: string) => {
       const el = document.getElementById(id);
@@ -1075,25 +1167,30 @@ export function VariableWorkspaceView({
         el.scrollIntoView({ behavior: 'smooth', block: 'start' });
         return;
       }
+
+      setControlsManuallyOpen(false);
       const headerHeight =
         parseFloat(
           getComputedStyle(el).getPropertyValue('--sticky-header-height'),
         ) || 0;
-      const shrinkDelta = Math.max(0, chartHeight - compactMobileChartHeight);
-      const compactStickyEstimate = Math.max(0, stickyChartHeight - shrinkDelta);
+      const estimatedCompactCard = compactMobileChartHeight + 135;
+      const collapseShift = isScrolledDown
+        ? 0
+        : Math.max(0, stickyChartHeight - estimatedCompactCard);
       const desiredTop =
         el.getBoundingClientRect().top +
         window.scrollY -
-        shrinkDelta -
+        collapseShift -
         headerHeight -
-        compactStickyEstimate -
+        estimatedCompactCard -
         12;
+
       window.scrollTo({
         top: Math.max(0, desiredTop),
         behavior: 'smooth',
       });
     },
-    [chartHeight, compactMobileChartHeight, isDesktop, stickyChartHeight],
+    [compactMobileChartHeight, isDesktop, isScrolledDown, stickyChartHeight],
   );
 
   const freshnessSummary = useMemo(
@@ -1609,7 +1706,6 @@ export function VariableWorkspaceView({
       };
     });
 
-    // Si en Base 100 hay un único activo seleccionado, el panel central refleja exactamente su tramo disponible
     if (!isAccumulated && assetDeltas.length === 1) {
       const solo = assetDeltas[0];
       deltaPct = solo.deltaPct;
@@ -1856,13 +1952,13 @@ export function VariableWorkspaceView({
       const orderedRows: InspectorAssetSlice[] = [];
       const seenIds = new Set<string>();
 
-      // 1. Primero todas las posiciones de cartera en su orden estable (activas o desactivadas)
       for (const item of performanceSummary.items) {
         const h = item.holding;
         seenIds.add(h.id);
         const activeSeries = activeSeriesById.get(h.id);
         const isEnabled = enabledHoldingIds.has(h.id);
-        const val = isEnabled && activeSeries ? (activeSeries.values[bestIdx] ?? 0) : 0;
+        const val =
+          isEnabled && activeSeries ? (activeSeries.values[bestIdx] ?? 0) : 0;
 
         orderedRows.push({
           id: h.id,
@@ -1882,7 +1978,6 @@ export function VariableWorkspaceView({
         });
       }
 
-      // 2. Activos extra creados por operaciones futuras (no están en cartera)
       for (const s of visibleFutureWindow.series) {
         if (seenIds.has(s.holdingId) || s.holdingId === SALARY_CASH_ID) {
           continue;
@@ -1902,7 +1997,6 @@ export function VariableWorkspaceView({
         });
       }
 
-      // 3. Bolsa de Efectivo del sueldo siempre en su posición fija al final
       const showSalaryBucket =
         isSalaryCashEnabled ||
         simulatedProjection.monthlyInvertibleTodayEur > 0 ||
@@ -1977,7 +2071,6 @@ export function VariableWorkspaceView({
       visiblePastWindow.base100Series.map((s) => [s.holdingId, s]),
     );
 
-    // Orden fijo basado en performanceSummary.items (igual que la lista inferior)
     const orderedPastRows: InspectorAssetSlice[] = performanceSummary.items.map(
       (item) => {
         const h = item.holding;
@@ -2786,14 +2879,6 @@ export function VariableWorkspaceView({
     visiblePastWindow,
   ]);
 
-  const chartRenderKey = `${chartMode}-${isAccumulated ? 'stack' : 'line'}-${effectiveHorizonYears}-${
-    isSalaryCashEnabled ? 'cash' : 'nocash'
-  }-${activeTaxDef.id}-${activeTaxDef.scaleId ?? 'default'}-${[
-    ...enabledHoldingIds,
-  ]
-    .sort()
-    .join(',')}`;
-
   const hasEnabledAssets =
     enabledHoldingIds.size > 0 ||
     isSalaryCashEnabled ||
@@ -2914,86 +2999,114 @@ export function VariableWorkspaceView({
       aria-label="Espacio de trabajo del Gráfico Variable"
       className="space-y-2.5 sm:space-y-3.5"
     >
-      {/* Cabecera de sección: en móvil lleva desplegable compacto junto a (EUR); en PC se mantiene igual */}
-      <div className="flex items-center justify-between gap-2">
-        <div className="min-w-0">
+      {/* Cabecera inteligente: muestra los 3 botones en línea mientras quepan; se encoge en desplegable justo antes del salto */}
+      <div
+        ref={headerRowRef}
+        className="relative flex items-center justify-between gap-2"
+      >
+        {/* Medidor invisible de ancho exacto de los 3 botones en 1 línea (sin duplicar roles interactivos) */}
+        <div
+          ref={actionsMeasureRef}
+          aria-hidden="true"
+          className="pointer-events-none invisible absolute top-0 left-0 flex items-center gap-1.5 whitespace-nowrap"
+        >
+          <span className="inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-1 text-[11px] font-semibold">
+            <Globe className="h-3.5 w-3.5 shrink-0" />
+            <span>Impuestos: {activeTaxDef.label}</span>
+          </span>
+          <span className="inline-flex items-center gap-1 rounded-xl border px-2.5 py-1 text-[11px] font-semibold">
+            <BookmarkCheck className="h-3 w-3 shrink-0" />
+            <span>Checkpoints ({checkpoints.length})</span>
+          </span>
+          <span className="inline-flex items-center gap-1 rounded-xl border px-2.5 py-1 text-[11px] font-semibold">
+            <CalendarClock className="h-3 w-3 shrink-0" />
+            <span>Operaciones ({simulationPlan.operations.length})</span>
+          </span>
+        </div>
+
+        <div className="min-w-0 flex-1">
           <div className="flex items-center gap-1.5">
-            <h2 className="truncate text-sm font-semibold tracking-tight text-slate-900 sm:text-base dark:text-white">
+            <h2
+              ref={titleMeasureRef}
+              className="truncate text-sm font-semibold tracking-tight whitespace-nowrap text-slate-900 sm:text-base dark:text-white"
+            >
               Gráfico Variable · Simulador Completo (EUR)
             </h2>
 
-            {/* Desplegable móvil junto a (EUR) para Impuestos, Checkpoints y Operaciones */}
-            <div ref={mobileMenuRef} className="relative shrink-0 lg:hidden">
-              <button
-                type="button"
-                aria-expanded={isMobileMenuOpen}
-                aria-label="Abrir accesos rápidos de impuestos, checkpoints y operaciones"
-                onClick={() => setIsMobileMenuOpen((prev) => !prev)}
-                className={`inline-flex h-6 items-center gap-0.5 rounded-lg border px-1.5 text-[10px] font-semibold transition-colors ${
-                  isMobileMenuOpen
-                    ? 'border-indigo-500/60 bg-indigo-500/15 text-indigo-600 dark:text-indigo-300'
-                    : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300'
-                }`}
-              >
-                <ChevronDown
-                  className={`h-3.5 w-3.5 transition-transform duration-150 ${
-                    isMobileMenuOpen ? 'rotate-180' : ''
+            {/* Desplegable compacto solo cuando no caben los 3 botones sin salto de línea */}
+            {isHeaderCollapsed && (
+              <div ref={headerMenuRef} className="relative shrink-0">
+                <button
+                  type="button"
+                  aria-expanded={isHeaderMenuOpen}
+                  aria-label="Abrir accesos rápidos de impuestos, checkpoints y operaciones"
+                  onClick={() => setIsHeaderMenuOpen((prev) => !prev)}
+                  className={`inline-flex h-6 items-center gap-0.5 rounded-lg border px-1.5 text-[10px] font-semibold transition-colors ${
+                    isHeaderMenuOpen
+                      ? 'border-indigo-500/60 bg-indigo-500/15 text-indigo-600 dark:text-indigo-300'
+                      : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300'
                   }`}
-                />
-              </button>
+                >
+                  <ChevronDown
+                    className={`h-3.5 w-3.5 transition-transform duration-150 ${
+                      isHeaderMenuOpen ? 'rotate-180' : ''
+                    }`}
+                  />
+                </button>
 
-              {isMobileMenuOpen && (
-                <div className="absolute top-full right-0 z-40 mt-1.5 w-60 space-y-1 rounded-xl border border-slate-200 bg-white/98 p-1.5 shadow-xl backdrop-blur-md dark:border-slate-700 dark:bg-slate-900/98">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setIsMobileMenuOpen(false);
-                      setIsTaxModalOpen(true);
-                    }}
-                    className="flex w-full items-center gap-2 rounded-lg border border-amber-500/35 bg-amber-500/10 px-2.5 py-2 text-left text-[11px] font-semibold text-amber-700 transition-colors hover:bg-amber-500/20 dark:text-amber-300"
-                  >
-                    <Globe className="h-3.5 w-3.5 shrink-0" />
-                    <span className="truncate">
-                      Impuestos: {activeTaxDef.label}
-                    </span>
-                  </button>
+                {isHeaderMenuOpen && (
+                  <div className="absolute top-full right-0 z-40 mt-1.5 w-60 space-y-1 rounded-xl border border-slate-200 bg-white/98 p-1.5 shadow-xl backdrop-blur-md dark:border-slate-700 dark:bg-slate-900/98">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsHeaderMenuOpen(false);
+                        setIsTaxModalOpen(true);
+                      }}
+                      className="flex w-full items-center gap-2 rounded-lg border border-amber-500/35 bg-amber-500/10 px-2.5 py-2 text-left text-[11px] font-semibold text-amber-700 transition-colors hover:bg-amber-500/20 dark:text-amber-300"
+                    >
+                      <Globe className="h-3.5 w-3.5 shrink-0" />
+                      <span className="truncate">
+                        Impuestos: {activeTaxDef.label}
+                      </span>
+                    </button>
 
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setIsMobileMenuOpen(false);
-                      scrollToElement('variable-checkpoints-panel');
-                    }}
-                    className="flex w-full items-center justify-between gap-2 rounded-lg border border-cyan-500/30 bg-cyan-500/10 px-2.5 py-2 text-left text-[11px] font-semibold text-cyan-700 transition-colors hover:bg-cyan-500/20 dark:text-cyan-300"
-                  >
-                    <span className="inline-flex items-center gap-2">
-                      <BookmarkCheck className="h-3.5 w-3.5 shrink-0" />
-                      <span>Checkpoints</span>
-                    </span>
-                    <span className="tabular-nums-pro rounded-full bg-cyan-500/20 px-1.5 py-0 text-[10px]">
-                      {checkpoints.length}
-                    </span>
-                  </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsHeaderMenuOpen(false);
+                        scrollToElement('variable-checkpoints-panel');
+                      }}
+                      className="flex w-full items-center justify-between gap-2 rounded-lg border border-cyan-500/30 bg-cyan-500/10 px-2.5 py-2 text-left text-[11px] font-semibold text-cyan-700 transition-colors hover:bg-cyan-500/20 dark:text-cyan-300"
+                    >
+                      <span className="inline-flex items-center gap-2">
+                        <BookmarkCheck className="h-3.5 w-3.5 shrink-0" />
+                        <span>Checkpoints</span>
+                      </span>
+                      <span className="tabular-nums-pro rounded-full bg-cyan-500/20 px-1.5 py-0 text-[10px]">
+                        {checkpoints.length}
+                      </span>
+                    </button>
 
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setIsMobileMenuOpen(false);
-                      scrollToElement('variable-operations-panel');
-                    }}
-                    className="flex w-full items-center justify-between gap-2 rounded-lg border border-indigo-500/30 bg-indigo-500/10 px-2.5 py-2 text-left text-[11px] font-semibold text-indigo-700 transition-colors hover:bg-indigo-500/20 dark:text-indigo-300"
-                  >
-                    <span className="inline-flex items-center gap-2">
-                      <CalendarClock className="h-3.5 w-3.5 shrink-0" />
-                      <span>Operaciones</span>
-                    </span>
-                    <span className="tabular-nums-pro rounded-full bg-indigo-500/20 px-1.5 py-0 text-[10px]">
-                      {simulationPlan.operations.length}
-                    </span>
-                  </button>
-                </div>
-              )}
-            </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsHeaderMenuOpen(false);
+                        scrollToElement('variable-operations-panel');
+                      }}
+                      className="flex w-full items-center justify-between gap-2 rounded-lg border border-indigo-500/30 bg-indigo-500/10 px-2.5 py-2 text-left text-[11px] font-semibold text-indigo-700 transition-colors hover:bg-indigo-500/20 dark:text-indigo-300"
+                    >
+                      <span className="inline-flex items-center gap-2">
+                        <CalendarClock className="h-3.5 w-3.5 shrink-0" />
+                        <span>Operaciones</span>
+                      </span>
+                      <span className="tabular-nums-pro rounded-full bg-indigo-500/20 px-1.5 py-0 text-[10px]">
+                        {simulationPlan.operations.length}
+                      </span>
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
           </div>
 
           <p className="hidden text-xs text-slate-500 sm:block dark:text-slate-400">
@@ -3003,17 +3116,37 @@ export function VariableWorkspaceView({
           </p>
         </div>
 
-        {/* En PC (lg+): botón directo de impuestos como antes */}
-        <div className="hidden shrink-0 items-center gap-1.5 lg:flex">
-          <button
-            type="button"
-            onClick={() => setIsTaxModalOpen(true)}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-amber-500/40 bg-amber-500/10 px-2.5 py-1 text-[11px] font-semibold text-amber-700 transition-colors hover:bg-amber-500/20 dark:text-amber-300"
-          >
-            <Globe className="h-3.5 w-3.5 shrink-0" />
-            <span>Impuestos: {activeTaxDef.label}</span>
-          </button>
-        </div>
+        {/* Los 3 botones visibles en línea siempre que quepan sin saltar de línea */}
+        {!isHeaderCollapsed && (
+          <div className="flex shrink-0 items-center gap-1.5 whitespace-nowrap">
+            <button
+              type="button"
+              onClick={() => setIsTaxModalOpen(true)}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-amber-500/40 bg-amber-500/10 px-2.5 py-1 text-[11px] font-semibold text-amber-700 transition-colors hover:bg-amber-500/20 dark:text-amber-300"
+            >
+              <Globe className="h-3.5 w-3.5 shrink-0" />
+              <span>Impuestos: {activeTaxDef.label}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => scrollToElement('variable-checkpoints-panel')}
+              className="inline-flex items-center gap-1 rounded-xl border border-cyan-500/35 bg-cyan-500/10 px-2.5 py-1 text-[11px] font-semibold text-cyan-700 transition-colors hover:bg-cyan-500/20 dark:text-cyan-300"
+            >
+              <BookmarkCheck className="h-3 w-3 shrink-0" />
+              <span>Checkpoints ({checkpoints.length})</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => scrollToElement('variable-operations-panel')}
+              className="inline-flex items-center gap-1 rounded-xl border border-indigo-500/35 bg-indigo-500/10 px-2.5 py-1 text-[11px] font-semibold text-indigo-700 transition-colors hover:bg-indigo-500/20 dark:text-indigo-300"
+            >
+              <CalendarClock className="h-3 w-3 shrink-0" />
+              <span>Operaciones ({simulationPlan.operations.length})</span>
+            </button>
+          </div>
+        )}
       </div>
 
       {/* Layout 2 columnas con SCROLL INDEPENDIENTE en PC (lg+) */}
@@ -3035,6 +3168,7 @@ export function VariableWorkspaceView({
 
         {/* Columna derecha en PC (scroll independiente) / Flujo principal en móvil */}
         <div
+          ref={rightColumnRef}
           style={
             isDesktop
               ? {
@@ -3045,7 +3179,7 @@ export function VariableWorkspaceView({
           }
           className="space-y-3 sm:space-y-4 lg:col-span-8 lg:overflow-y-auto lg:overscroll-contain lg:pr-1.5 lg:pb-6"
         >
-          {/* ZONA PRINCIPAL: GRÁFICA FIJA ARRIBA + COMPARADOR 2 DEDOS + INSPECTOR EXTERNO */}
+          {/* TARJETA UNIFICADA STICKY: GRÁFICA + CONTROLES + VENTANA HISTÓRICA */}
           <div
             ref={chartStickyWrapperRef}
             style={{ top: chartStickyTop }}
@@ -3471,7 +3605,6 @@ export function VariableWorkspaceView({
               ) : (
                 <>
                   <EChartCanvas
-                    key={chartRenderKey}
                     option={chartOption}
                     height={chartHeight}
                     enableZoomControls
@@ -3505,6 +3638,82 @@ export function VariableWorkspaceView({
                 </>
               )}
 
+              {/* SECCIONES 2 Y 3 UNIFICADAS: visibles arriba; al hacer scroll se ocultan y se despliegan en flujo con un botón */}
+              <div className="mt-2 border-t border-slate-200/80 pt-2 dark:border-slate-800/80">
+                {isScrolledDown && (
+                  <button
+                    type="button"
+                    aria-expanded={controlsManuallyOpen}
+                    onClick={() => setControlsManuallyOpen((prev) => !prev)}
+                    className="flex w-full items-center justify-between gap-2 rounded-xl border border-slate-200/80 bg-slate-50/90 px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 transition-colors hover:border-indigo-400/60 hover:bg-indigo-500/8 dark:border-slate-800 dark:bg-slate-950/70 dark:text-slate-200 dark:hover:border-indigo-500/50"
+                  >
+                    <span className="flex min-w-0 items-center gap-1.5">
+                      <SlidersHorizontal className="h-3.5 w-3.5 shrink-0 text-indigo-500" />
+                      <span className="truncate">
+                        Opciones y ventana ({yearRange.startYear}–
+                        {yearRange.endYear})
+                      </span>
+                      <span className="hidden items-center gap-1 sm:inline-flex">
+                        {isAccumulated && (
+                          <span className="rounded bg-indigo-500/15 px-1.5 py-0 text-[9px] font-semibold text-indigo-600 dark:text-indigo-300">
+                            Acum.
+                          </span>
+                        )}
+                        {applyFees && (
+                          <span className="rounded bg-amber-500/15 px-1.5 py-0 text-[9px] font-semibold text-amber-700 dark:text-amber-300">
+                            Com.
+                          </span>
+                        )}
+                        {applyInflation && (
+                          <span className="tabular-nums-pro rounded bg-rose-500/15 px-1.5 py-0 text-[9px] font-semibold text-rose-700 dark:text-rose-300">
+                            IPC {inflationRatePct}%
+                          </span>
+                        )}
+                      </span>
+                    </span>
+
+                    <span className="inline-flex shrink-0 items-center gap-1 text-[10px] font-semibold text-indigo-600 dark:text-indigo-300">
+                      <span>{controlsManuallyOpen ? 'Ocultar' : 'Mostrar'}</span>
+                      <ChevronDown
+                        className={`h-3.5 w-3.5 transition-transform duration-150 ${
+                          controlsManuallyOpen ? 'rotate-180' : ''
+                        }`}
+                      />
+                    </span>
+                  </button>
+                )}
+
+                {showUnifiedLowerControls && (
+                  <div
+                    className={`space-y-2 ${isScrolledDown ? 'mt-2' : ''}`}
+                  >
+                    <VariableControlsBar
+                      holdings={performanceSummary.items.map((i) => i.holding)}
+                      isAccumulated={isAccumulated}
+                      onToggleAccumulated={handleToggleAccumulated}
+                      applyFees={applyFees}
+                      onToggleFees={() => setApplyFees((prev) => !prev)}
+                      feeOverrides={feeOverrides}
+                      onChangeFeeOverride={handleChangeFeeOverride}
+                      onResetFeeOverrides={handleResetFeeOverrides}
+                      applyInflation={applyInflation}
+                      onToggleInflation={() =>
+                        setApplyInflation((prev) => !prev)
+                      }
+                      inflationRatePct={inflationRatePct}
+                      onChangeInflationRate={setInflationRatePct}
+                    />
+
+                    <DualYearRangeSlider
+                      minYear={minYear}
+                      maxYear={maxYear}
+                      value={yearRange}
+                      onChange={handleYearRangeChange}
+                    />
+                  </div>
+                )}
+              </div>
+
               {/* INSPECTOR EXTERNO PERSISTENTE CON TOGGLE DE ACTIVOS EN ORDEN FIJO Y 2 DONUTS */}
               {inspectedPoint && (
                 <TimelinePointInspector
@@ -3521,30 +3730,6 @@ export function VariableWorkspaceView({
               )}
             </div>
           </div>
-
-          {/* Barra de casillas debajo del gráfico */}
-          <VariableControlsBar
-            holdings={performanceSummary.items.map((i) => i.holding)}
-            isAccumulated={isAccumulated}
-            onToggleAccumulated={handleToggleAccumulated}
-            applyFees={applyFees}
-            onToggleFees={() => setApplyFees((prev) => !prev)}
-            feeOverrides={feeOverrides}
-            onChangeFeeOverride={handleChangeFeeOverride}
-            onResetFeeOverrides={handleResetFeeOverrides}
-            applyInflation={applyInflation}
-            onToggleInflation={() => setApplyInflation((prev) => !prev)}
-            inflationRatePct={inflationRatePct}
-            onChangeInflationRate={setInflationRatePct}
-          />
-
-          {/* Slider doble 1990–2026 para rentabilidad media */}
-          <DualYearRangeSlider
-            minYear={minYear}
-            maxYear={maxYear}
-            value={yearRange}
-            onChange={handleYearRangeChange}
-          />
 
           {/* ZONA INFERIOR: LISTA DE ACTIVOS CON BANNER CONGELADO */}
           <div>
