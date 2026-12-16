@@ -19,9 +19,13 @@ interface EChartCanvasProps {
   readonly onLegendSelectChanged?: (
     selected: Readonly<Record<string, boolean>>,
   ) => void;
-  /** Activa zoom y pan universales (Ctrl+rueda, Ctrl +/-/0, arrastre) */
+  /** Activa zoom y pan universales (Ctrl+rueda, Ctrl +/-/0, pinch 2 dedos, arrastre) */
   readonly enableZoomControls?: boolean;
-  /** Si es true (candado cerrado), 1 dedo/arrastre recorre puntos en vez de desplazar el gráfico */
+  /**
+   * Candado de posición:
+   * - false (abierto): 1 dedo desplaza (pan) y 2 dedos hacen zoom (pinch).
+   * - true (cerrado): 1 dedo recorre puntos y 2 dedos miden variación % entre ambos puntos.
+   */
   readonly isPanLocked?: boolean;
   readonly zoomWindow?: ChartZoomWindow;
   readonly minZoomSpan?: number;
@@ -32,7 +36,7 @@ interface EChartCanvasProps {
   readonly onAxisPointPin?: (axisValue: number | string) => void;
   /**
    * Comparador de rango entre 2 puntos:
-   * - Móvil: pulsar con 2 dedos al mismo tiempo sobre el gráfico y moverlos.
+   * - Móvil (con candado puesto): pulsar con 2 dedos al mismo tiempo sobre el gráfico y moverlos.
    * - PC: mantener Shift + arrastrar con el ratón.
    */
   readonly onAxisRangeChange?: (
@@ -733,6 +737,7 @@ export function EChartCanvas({
 
       inspectAtClientPoint(event.clientX, event.clientY);
       if (lastReportedAxisValRef.current !== null) {
+        lastReportedRangeRef.current = null;
         axisPointPinHandlerRef.current?.(lastReportedAxisValRef.current);
       }
     };
@@ -769,8 +774,9 @@ export function EChartCanvas({
         const t1 = event.touches[0];
         const t2 = event.touches[1];
 
-        // Móvil: 2 dedos simultáneos activan la medición de variación entre ambos puntos
-        if (axisRangeHandlerRef.current) {
+        // Candado puesto (🔒): 2 dedos simultáneos miden variación % entre ambos puntos.
+        // Candado quitado (🔓): 2 dedos hacen pinch-to-zoom normal.
+        if (isPanLockedRef.current && axisRangeHandlerRef.current) {
           rangeTouchActive = true;
           pinchState = null;
           const x1 = pixelToAxisX(t1.clientX, t1.clientY);
@@ -779,6 +785,12 @@ export function EChartCanvas({
             emitRangeChange(x1, x2);
           }
           return;
+        }
+
+        rangeTouchActive = false;
+        if (lastReportedRangeRef.current !== null) {
+          lastReportedRangeRef.current = null;
+          axisRangeHandlerRef.current?.(null);
         }
 
         const dist = Math.hypot(
@@ -817,6 +829,7 @@ export function EChartCanvas({
         if (!shouldPan) {
           inspectAtClientPoint(t.clientX, t.clientY);
           if (lastReportedAxisValRef.current !== null) {
+            lastReportedRangeRef.current = null;
             axisPointPinHandlerRef.current?.(lastReportedAxisValRef.current);
           }
         } else {
@@ -839,8 +852,9 @@ export function EChartCanvas({
         const t1 = event.touches[0];
         const t2 = event.touches[1];
 
-        if (axisRangeHandlerRef.current) {
+        if (isPanLockedRef.current && axisRangeHandlerRef.current) {
           rangeTouchActive = true;
+          pinchState = null;
           const x1 = pixelToAxisX(t1.clientX, t1.clientY);
           const x2 = pixelToAxisX(t2.clientX, t2.clientY);
           if (x1 !== null && x2 !== null) {
@@ -849,6 +863,7 @@ export function EChartCanvas({
           return;
         }
 
+        rangeTouchActive = false;
         if (!pinchState) {
           pinchState = {
             initialDist: Math.max(
@@ -923,6 +938,7 @@ export function EChartCanvas({
           } else {
             inspectAtClientPoint(t.clientX, t.clientY);
             if (lastReportedAxisValRef.current !== null) {
+              lastReportedRangeRef.current = null;
               axisPointPinHandlerRef.current?.(lastReportedAxisValRef.current);
             }
           }
@@ -957,6 +973,7 @@ export function EChartCanvas({
         const t = event.changedTouches[0];
         inspectAtClientPoint(t.clientX, t.clientY);
         if (lastReportedAxisValRef.current !== null) {
+          lastReportedRangeRef.current = null;
           axisPointPinHandlerRef.current?.(lastReportedAxisValRef.current);
         }
       }
