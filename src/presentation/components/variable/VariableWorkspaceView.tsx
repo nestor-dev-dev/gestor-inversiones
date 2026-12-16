@@ -15,6 +15,7 @@ import {
   TrendingUp,
   Unlock,
   Wallet,
+  X,
 } from 'lucide-react';
 import { usePortfolio } from '../../../application/PortfolioContext';
 import {
@@ -91,6 +92,29 @@ interface VariableWorkspaceViewProps {
   ) => void;
 }
 
+interface ComparedRangeAssetDelta {
+  readonly id: string;
+  readonly name: string;
+  readonly color: string;
+  readonly deltaPct: number | null;
+}
+
+interface ComparedRangeData {
+  readonly startAxisValue: number | string;
+  readonly endAxisValue: number | string;
+  readonly startDateLabel: string;
+  readonly endDateLabel: string;
+  readonly startTag?: string;
+  readonly endTag?: string;
+  readonly startValueEur: number;
+  readonly endValueEur: number;
+  readonly deltaEur: number;
+  readonly deltaPct: number | null;
+  readonly isPositive: boolean;
+  readonly showAssetBreakdown: boolean;
+  readonly assetDeltas: readonly ComparedRangeAssetDelta[];
+}
+
 const SECONDARY_SERIES_PALETTE = [
   '#6366f1',
   '#0ea5e9',
@@ -133,6 +157,18 @@ function formatSignedPct(value: number | null, decimals = 2): string {
     minimumFractionDigits: decimals,
     maximumFractionDigits: decimals,
   })}%`;
+}
+
+function formatSignedEur(value: number, privacyMode: boolean): string {
+  if (privacyMode) return '••• €';
+  const sign = value > 0 ? '+' : value < 0 ? '-' : '';
+  return `${sign}${formatEur(Math.abs(value), false)}`;
+}
+
+function formatSignedCompactEur(value: number, privacyMode: boolean): string {
+  if (privacyMode) return '••• €';
+  const sign = value > 0 ? '+' : value < 0 ? '-' : '';
+  return `${sign}${formatCompactEur(Math.abs(value), false)}`;
 }
 
 function formatInspectorSharePct(valueEur: number, totalEur: number): string {
@@ -369,6 +405,9 @@ export function VariableWorkspaceView({
   const [pinnedAxisValue, setPinnedAxisValue] = useState<
     number | string | null
   >(null);
+  const [compareRange, setCompareRange] = useState<
+    readonly [number, number] | null
+  >(null);
   const [clearPointerToken, setClearPointerToken] = useState(0);
 
   const [applyFees, setApplyFees] = useState(initialVarUi.applyFees);
@@ -440,7 +479,8 @@ export function VariableWorkspaceView({
   const privacyMode = state.uiPreferences.privacyMode;
   const isAccumulated =
     chartMode === 'future' ? accumulateFuture : accumulatePast;
-  const activeAxisValue = pinnedAxisValue ?? hoveredAxisValue;
+  const activeAxisValue =
+    compareRange !== null ? null : (pinnedAxisValue ?? hoveredAxisValue);
 
   const activeTaxConfig = simulationPlan.taxConfig ?? DEFAULT_TAX_CONFIG;
   const activeTaxDef = useMemo(
@@ -455,6 +495,7 @@ export function VariableWorkspaceView({
   const dismissInspector = useCallback(() => {
     setPinnedAxisValue(null);
     setHoveredAxisValue(null);
+    setCompareRange(null);
     setClearPointerToken((t) => t + 1);
   }, []);
 
@@ -463,9 +504,21 @@ export function VariableWorkspaceView({
   }, []);
 
   const handleAxisPin = useCallback((val: number | string) => {
+    setCompareRange(null);
     setPinnedAxisValue(val);
     setHoveredAxisValue(val);
   }, []);
+
+  const handleAxisRangeChange = useCallback(
+    (range: readonly [number, number] | null) => {
+      setCompareRange(range);
+      if (range !== null) {
+        setPinnedAxisValue(null);
+        setHoveredAxisValue(null);
+      }
+    },
+    [],
+  );
 
   const handleSaveTaxConfig = useCallback(
     (next: TaxConfig) => {
@@ -479,9 +532,9 @@ export function VariableWorkspaceView({
     [onNotify, setTaxConfig],
   );
 
-  // Cierra el inspector del punto al picar fuera, al scrollear fuera del inspector o con Escape
+  // Cierra el inspector o el comparador de rango al picar fuera, al scrollear o con Escape
   useEffect(() => {
-    if (activeAxisValue === null) return;
+    if (activeAxisValue === null && compareRange === null) return;
 
     const handleOutsidePointerDown = (event: PointerEvent) => {
       const target = event.target as Node | null;
@@ -525,7 +578,7 @@ export function VariableWorkspaceView({
       });
       window.removeEventListener('keydown', handleKeyDown);
     };
-  }, [activeAxisValue, dismissInspector]);
+  }, [activeAxisValue, compareRange, dismissInspector]);
 
   const handleSelectChartMode = useCallback(
     (mode: VariableChartMode) => {
@@ -553,6 +606,7 @@ export function VariableWorkspaceView({
       }
       setPinnedAxisValue(null);
       setHoveredAxisValue(null);
+      setCompareRange(null);
     },
     [chartMode],
   );
@@ -566,6 +620,7 @@ export function VariableWorkspaceView({
     setManualFutureZoom(null);
     setPinnedAxisValue(null);
     setHoveredAxisValue(null);
+    setCompareRange(null);
   }, []);
 
   useEffect(() => {
@@ -604,7 +659,14 @@ export function VariableWorkspaceView({
 
     window.addEventListener('resize', updateHeight);
     return () => window.removeEventListener('resize', updateHeight);
-  }, [isDesktop, chartHeight, chartMode, isAccumulated, state.holdings.length]);
+  }, [
+    isDesktop,
+    chartHeight,
+    chartMode,
+    isAccumulated,
+    compareRange,
+    state.holdings.length,
+  ]);
 
   useEffect(() => {
     let active = true;
@@ -1151,6 +1213,149 @@ export function VariableWorkspaceView({
     yearRange.startYear,
   ]);
 
+  // Datos calculados del comparador entre 2 puntos (Pasado, Futuro e Histórico Mercado)
+  const comparedRangeData = useMemo<ComparedRangeData | null>(() => {
+    if (!compareRange) return null;
+
+    if (chartMode === 'future') {
+      const { timestamps, totalValues, series } = visibleFutureWindow;
+      if (timestamps.length < 2) return null;
+
+      const idxA = findNearestTimestampIndex(timestamps, compareRange[0]);
+      const idxB = findNearestTimestampIndex(timestamps, compareRange[1]);
+      const startIdx = Math.min(idxA, idxB);
+      const endIdx = Math.max(idxA, idxB);
+
+      const tsStart = timestamps[startIdx];
+      const tsEnd = timestamps[endIdx];
+      const metaStart = timelineMetaByTs.get(tsStart);
+      const metaEnd = timelineMetaByTs.get(tsEnd);
+
+      const startVal = totalValues[startIdx] ?? 0;
+      const endVal = totalValues[endIdx] ?? 0;
+      const deltaEur = roundTo2(endVal - startVal);
+      const deltaPct =
+        startVal > 0
+          ? ((endVal - startVal) / startVal) * 100
+          : endVal === 0
+            ? 0
+            : null;
+
+      const assetDeltas: ComparedRangeAssetDelta[] = series
+        .map((s) => {
+          const vA = s.values[startIdx] ?? 0;
+          const vB = s.values[endIdx] ?? 0;
+          if (vA <= 0 && vB <= 0) return null;
+          return {
+            id: s.holdingId,
+            name: s.name,
+            color: s.color,
+            deltaPct: vA > 0 ? ((vB - vA) / vA) * 100 : null,
+          };
+        })
+        .filter((x): x is ComparedRangeAssetDelta => x !== null);
+
+      return {
+        startAxisValue: tsStart,
+        endAxisValue: tsEnd,
+        startDateLabel: formatTimestampShortEs(tsStart, true),
+        endDateLabel: formatTimestampShortEs(tsEnd, true),
+        startTag: metaStart?.isToday
+          ? 'Hoy'
+          : metaStart?.isCheckpoint
+            ? 'Cp.'
+            : undefined,
+        endTag: metaEnd?.isToday
+          ? 'Hoy'
+          : metaEnd?.isCheckpoint
+            ? 'Cp.'
+            : undefined,
+        startValueEur: startVal,
+        endValueEur: endVal,
+        deltaEur,
+        deltaPct,
+        isPositive: deltaEur >= 0,
+        showAssetBreakdown: !isAccumulated && assetDeltas.length > 1,
+        assetDeltas,
+      };
+    }
+
+    const { years, totalValues, base100Series, stackedSeries } =
+      visiblePastWindow;
+    if (years.length < 2) return null;
+
+    const maxIdx = years.length - 1;
+    const idxA = Math.max(0, Math.min(maxIdx, Math.round(compareRange[0])));
+    const idxB = Math.max(0, Math.min(maxIdx, Math.round(compareRange[1])));
+    const startIdx = Math.min(idxA, idxB);
+    const endIdx = Math.max(idxA, idxB);
+
+    const startYear = years[startIdx];
+    const endYear = years[endIdx];
+    const startVal = totalValues[startIdx] ?? 0;
+    const endVal = totalValues[endIdx] ?? 0;
+    const deltaEur = roundTo2(endVal - startVal);
+
+    let deltaPct =
+      startVal > 0
+        ? ((endVal - startVal) / startVal) * 100
+        : endVal === 0
+          ? 0
+          : null;
+
+    const assetDeltas: ComparedRangeAssetDelta[] = !isAccumulated
+      ? base100Series.map((s) => {
+          const vA = s.values[startIdx];
+          const vB = s.values[endIdx];
+          const pct =
+            typeof vA === 'number' && typeof vB === 'number' && vA > 0
+              ? ((vB - vA) / vA) * 100
+              : null;
+          return {
+            id: s.holdingId,
+            name: s.name,
+            color: s.color,
+            deltaPct: pct,
+          };
+        })
+      : stackedSeries.map((s) => {
+          const vA = s.values[startIdx] ?? 0;
+          const vB = s.values[endIdx] ?? 0;
+          return {
+            id: s.holdingId,
+            name: s.name,
+            color: s.color,
+            deltaPct: vA > 0 ? ((vB - vA) / vA) * 100 : null,
+          };
+        });
+
+    // Si en Base 100 hay un único activo seleccionado, refleja su % exacto (o "Sin datos" si aún no existía)
+    if (!isAccumulated && assetDeltas.length === 1) {
+      deltaPct = assetDeltas[0].deltaPct;
+    }
+
+    return {
+      startAxisValue: String(startYear),
+      endAxisValue: String(endYear),
+      startDateLabel: `Año ${startYear}`,
+      endDateLabel: `Año ${endYear}`,
+      startValueEur: startVal,
+      endValueEur: endVal,
+      deltaEur,
+      deltaPct,
+      isPositive: deltaPct !== null ? deltaPct >= 0 : deltaEur >= 0,
+      showAssetBreakdown: !isAccumulated && assetDeltas.length > 0,
+      assetDeltas,
+    };
+  }, [
+    chartMode,
+    compareRange,
+    isAccumulated,
+    timelineMetaByTs,
+    visibleFutureWindow,
+    visiblePastWindow,
+  ]);
+
   const inspectedPoint = useMemo<InspectedPointData | null>(() => {
     if (activeAxisValue === null) return null;
 
@@ -1469,8 +1674,8 @@ export function VariableWorkspaceView({
         });
       }
 
-      // 3. Línea de referencia fija cuando el usuario ha clicado un punto
-      if (pinnedAxisValue !== null) {
+      // 3. Línea de referencia fija cuando el usuario ha clicado 1 punto
+      if (pinnedAxisValue !== null && comparedRangeData === null) {
         const pinnedTs = Number(pinnedAxisValue);
         if (
           Number.isFinite(pinnedTs) &&
@@ -1500,6 +1705,73 @@ export function VariableWorkspaceView({
         }
       }
 
+      // 4. Dos líneas verticales + sombreado del comparador táctil (2 dedos / Shift+arrastrar)
+      const markAreaData: Array<
+        [
+          { xAxis: number; itemStyle?: { color: string } },
+          { xAxis: number },
+        ]
+      > = deficitRanges.map(([start, end]) => [
+        { ...start, itemStyle: { color: 'rgba(239, 68, 68, 0.16)' } },
+        end,
+      ]);
+
+      if (
+        comparedRangeData &&
+        typeof comparedRangeData.startAxisValue === 'number' &&
+        typeof comparedRangeData.endAxisValue === 'number'
+      ) {
+        const rangeColor = comparedRangeData.isPositive ? '#10b981' : '#f43f5e';
+        const rangeAreaColor = comparedRangeData.isPositive
+          ? isDark
+            ? 'rgba(16, 185, 129, 0.18)'
+            : 'rgba(16, 185, 129, 0.14)'
+          : isDark
+            ? 'rgba(244, 63, 94, 0.18)'
+            : 'rgba(244, 63, 94, 0.14)';
+
+        const rangeLinePoints =
+          comparedRangeData.startAxisValue === comparedRangeData.endAxisValue
+            ? [comparedRangeData.startAxisValue]
+            : [
+                comparedRangeData.startAxisValue,
+                comparedRangeData.endAxisValue,
+              ];
+
+        for (const xVal of rangeLinePoints) {
+          markLineEntries.push({
+            xAxis: xVal,
+            lineStyle: {
+              type: 'solid',
+              color: rangeColor,
+              width: 1.6,
+              opacity: 0.9,
+            },
+            label: {
+              show: false,
+              formatter: '',
+              position: 'insideEndTop',
+              rotate: 0,
+              distance: 0,
+              align: 'center',
+              color: rangeColor,
+              fontSize: 9,
+              fontWeight: 700,
+            },
+          });
+        }
+
+        if (comparedRangeData.endAxisValue > comparedRangeData.startAxisValue) {
+          markAreaData.push([
+            {
+              xAxis: comparedRangeData.startAxisValue,
+              itemStyle: { color: rangeAreaColor },
+            },
+            { xAxis: comparedRangeData.endAxisValue },
+          ]);
+        }
+      }
+
       const combinedMarkLine =
         markLineEntries.length > 0
           ? {
@@ -1509,14 +1781,11 @@ export function VariableWorkspaceView({
             }
           : undefined;
 
-      const deficitMarkArea =
-        deficitRanges.length > 0
+      const combinedMarkArea =
+        markAreaData.length > 0
           ? {
               silent: true,
-              itemStyle: {
-                color: 'rgba(239, 68, 68, 0.16)',
-              },
-              data: deficitRanges,
+              data: markAreaData,
             }
           : undefined;
 
@@ -1548,30 +1817,62 @@ export function VariableWorkspaceView({
           data: s.points,
         }));
 
+        const compareStartTs =
+          comparedRangeData &&
+          typeof comparedRangeData.startAxisValue === 'number'
+            ? comparedRangeData.startAxisValue
+            : null;
+        const compareEndTs =
+          comparedRangeData &&
+          typeof comparedRangeData.endAxisValue === 'number'
+            ? comparedRangeData.endAxisValue
+            : null;
+        const compareDotColor = comparedRangeData?.isPositive
+          ? '#10b981'
+          : '#f43f5e';
+
         const totalData = totalPoints.map(([ts, val]) => {
           const meta = timelineMetaByTs.get(ts);
+          const isCompareEndpoint =
+            ts === compareStartTs || ts === compareEndTs;
           const isDeficit = Boolean(meta?.hasDeficit);
           const isCp = Boolean(meta?.isCheckpoint);
           const isToday = Boolean(meta?.isToday);
-          const showDot = isDeficit || isToday || (showCheckpointDots && isCp);
+          const showDot =
+            isCompareEndpoint ||
+            isDeficit ||
+            isToday ||
+            (showCheckpointDots && isCp);
 
           return {
             value: [ts, val] as [number, number],
             symbol: showDot ? 'circle' : 'none',
-            symbolSize: isDeficit ? 8 : isToday ? 7 : 5,
-            itemStyle: isDeficit
+            symbolSize: isCompareEndpoint
+              ? 8
+              : isDeficit
+                ? 8
+                : isToday
+                  ? 7
+                  : 5,
+            itemStyle: isCompareEndpoint
               ? {
-                  color: '#ef4444',
+                  color: compareDotColor,
                   borderColor: '#ffffff',
-                  borderWidth: 1.5,
+                  borderWidth: 2,
                 }
-              : isToday
+              : isDeficit
                 ? {
-                    color: todayAccentColor,
-                    borderColor: totalLineColor,
-                    borderWidth: 2,
+                    color: '#ef4444',
+                    borderColor: '#ffffff',
+                    borderWidth: 1.5,
                   }
-                : { color: totalLineColor },
+                : isToday
+                  ? {
+                      color: todayAccentColor,
+                      borderColor: totalLineColor,
+                      borderWidth: 2,
+                    }
+                  : { color: totalLineColor },
           };
         });
 
@@ -1593,7 +1894,7 @@ export function VariableWorkspaceView({
           itemStyle: { color: totalLineColor },
           emphasis: { disabled: true },
           ...(combinedMarkLine ? { markLine: combinedMarkLine } : {}),
-          ...(deficitMarkArea ? { markArea: deficitMarkArea } : {}),
+          ...(combinedMarkArea ? { markArea: combinedMarkArea } : {}),
           data: totalData,
         };
 
@@ -1649,7 +1950,7 @@ export function VariableWorkspaceView({
         itemStyle: { color: s.color },
         emphasis: { disabled: true },
         ...(idx === 0 && combinedMarkLine ? { markLine: combinedMarkLine } : {}),
-        ...(idx === 0 && deficitMarkArea ? { markArea: deficitMarkArea } : {}),
+        ...(idx === 0 && combinedMarkArea ? { markArea: combinedMarkArea } : {}),
         data: s.points,
       }));
 
@@ -1695,11 +1996,12 @@ export function VariableWorkspaceView({
       return option;
     }
 
+    // MODO SECUNDARIO: HISTÓRICO MERCADO (Años 1990–2026)
     const { years, stackedSeries, totalValues, base100Series } =
       visiblePastWindow;
 
     const pinnedPastYearLabel =
-      pinnedAxisValue !== null
+      pinnedAxisValue !== null && comparedRangeData === null
         ? typeof pinnedAxisValue === 'number'
           ? years[Math.round(pinnedAxisValue)] !== undefined
             ? String(years[Math.round(pinnedAxisValue)])
@@ -1709,19 +2011,75 @@ export function VariableWorkspaceView({
             : null
         : null;
 
-    const pinnedPastMarkLine = pinnedPastYearLabel
-      ? {
-          silent: true,
-          symbol: ['none', 'none'] as [string, string],
-          lineStyle: {
-            type: 'solid' as const,
-            color: isDark ? '#818cf8' : '#4f46e5',
-            width: 1.8,
-          },
-          label: { show: false },
-          data: [{ xAxis: pinnedPastYearLabel }],
+    const pastMarkLineData: Array<{
+      xAxis: string;
+      lineStyle: { type: 'solid'; color: string; width: number };
+    }> = [];
+
+    if (pinnedPastYearLabel) {
+      pastMarkLineData.push({
+        xAxis: pinnedPastYearLabel,
+        lineStyle: {
+          type: 'solid',
+          color: isDark ? '#818cf8' : '#4f46e5',
+          width: 1.8,
+        },
+      });
+    }
+
+    let pastCompareMarkArea:
+      | {
+          silent: true;
+          itemStyle: { color: string };
+          data: Array<[{ xAxis: string }, { xAxis: string }]>;
         }
-      : undefined;
+      | undefined;
+
+    if (
+      comparedRangeData &&
+      typeof comparedRangeData.startAxisValue === 'string' &&
+      typeof comparedRangeData.endAxisValue === 'string'
+    ) {
+      const rangeColor = comparedRangeData.isPositive ? '#10b981' : '#f43f5e';
+      const rangeAreaColor = comparedRangeData.isPositive
+        ? isDark
+          ? 'rgba(16, 185, 129, 0.18)'
+          : 'rgba(16, 185, 129, 0.14)'
+        : isDark
+          ? 'rgba(244, 63, 94, 0.18)'
+          : 'rgba(244, 63, 94, 0.14)';
+
+      pastMarkLineData.push({
+        xAxis: comparedRangeData.startAxisValue,
+        lineStyle: { type: 'solid', color: rangeColor, width: 1.6 },
+      });
+      if (comparedRangeData.endAxisValue !== comparedRangeData.startAxisValue) {
+        pastMarkLineData.push({
+          xAxis: comparedRangeData.endAxisValue,
+          lineStyle: { type: 'solid', color: rangeColor, width: 1.6 },
+        });
+        pastCompareMarkArea = {
+          silent: true,
+          itemStyle: { color: rangeAreaColor },
+          data: [
+            [
+              { xAxis: comparedRangeData.startAxisValue },
+              { xAxis: comparedRangeData.endAxisValue },
+            ],
+          ],
+        };
+      }
+    }
+
+    const pastMarkLine =
+      pastMarkLineData.length > 0
+        ? {
+            silent: true,
+            symbol: ['none', 'none'] as [string, string],
+            label: { show: false },
+            data: pastMarkLineData,
+          }
+        : undefined;
 
     if (isAccumulated) {
       const areaSeries = stackedSeries.map((s) => ({
@@ -1757,7 +2115,8 @@ export function VariableWorkspaceView({
         },
         itemStyle: { color: totalLineColor },
         emphasis: { disabled: true },
-        ...(pinnedPastMarkLine ? { markLine: pinnedPastMarkLine } : {}),
+        ...(pastMarkLine ? { markLine: pastMarkLine } : {}),
+        ...(pastCompareMarkArea ? { markArea: pastCompareMarkArea } : {}),
         data: [...totalValues],
       };
 
@@ -1812,8 +2171,9 @@ export function VariableWorkspaceView({
       lineStyle: { width: 2.2, color: s.color },
       itemStyle: { color: s.color },
       emphasis: { disabled: true },
-      ...(idx === 0 && pinnedPastMarkLine
-        ? { markLine: pinnedPastMarkLine }
+      ...(idx === 0 && pastMarkLine ? { markLine: pastMarkLine } : {}),
+      ...(idx === 0 && pastCompareMarkArea
+        ? { markArea: pastCompareMarkArea }
         : {}),
       data: [...s.values],
     }));
@@ -1858,6 +2218,7 @@ export function VariableWorkspaceView({
     return option;
   }, [
     chartMode,
+    comparedRangeData,
     isAccumulated,
     isDark,
     isDesktop,
@@ -1976,6 +2337,7 @@ export function VariableWorkspaceView({
         transferMetricsByOpId={simulatedProjection.transferMetricsByOpId}
         preTransferBalancesByOpId={simulatedProjection.preTransferBalancesByOpId}
         projectedBalancesTimeline={simulatedProjection.projectedBalancesTimeline}
+        inflationRatePct={inflationRatePct}
         onOpenTaxSettings={() => setIsTaxModalOpen(true)}
         onNotify={onNotify}
       />
@@ -2070,7 +2432,7 @@ export function VariableWorkspaceView({
           }
           className="space-y-3 sm:space-y-4 lg:col-span-8 lg:overflow-y-auto lg:overscroll-contain lg:pr-1.5 lg:pb-6"
         >
-          {/* ZONA PRINCIPAL: GRÁFICA FIJA ARRIBA + INSPECTOR EXTERNO CON 2 DONUTS */}
+          {/* ZONA PRINCIPAL: GRÁFICA FIJA ARRIBA + COMPARADOR 2 DEDOS + INSPECTOR EXTERNO */}
           <div
             ref={chartStickyWrapperRef}
             style={{ top: chartStickyTop }}
@@ -2190,7 +2552,140 @@ export function VariableWorkspaceView({
                 {applyInflation
                   ? ` · Inflación (${inflationRatePct}%)`
                   : ''}
+                {' · Shift + arrastrar para medir %'}
               </p>
+
+              {/* HUD del Comparador entre 2 puntos (2 dedos en móvil / Shift + arrastrar en PC) */}
+              {comparedRangeData && (
+                <div
+                  data-chart-inspector="true"
+                  className="mb-2 space-y-1.5"
+                >
+                  <div className="relative grid grid-cols-3 gap-1.5 pr-6 sm:gap-2 sm:pr-7">
+                    {/* Tarjeta 1: Inicio */}
+                    <div className="rounded-xl border border-slate-200/90 bg-slate-50/90 px-2 py-1.5 text-center dark:border-slate-700/80 dark:bg-slate-800/80">
+                      <p className="tabular-nums-pro truncate text-[11px] font-bold text-slate-900 sm:text-xs dark:text-white">
+                        <span className="sm:hidden">
+                          {formatCompactEur(
+                            comparedRangeData.startValueEur,
+                            privacyMode,
+                          )}
+                        </span>
+                        <span className="hidden sm:inline">
+                          {formatEur(
+                            comparedRangeData.startValueEur,
+                            privacyMode,
+                          )}
+                        </span>
+                      </p>
+                      <p className="tabular-nums-pro mt-0.5 truncate text-[9px] font-medium text-slate-500 sm:text-[10px] dark:text-slate-400">
+                        {comparedRangeData.startDateLabel}
+                        {comparedRangeData.startTag
+                          ? ` · ${comparedRangeData.startTag}`
+                          : ''}
+                      </p>
+                    </div>
+
+                    {/* Tarjeta 2: Variación total (€ y %) */}
+                    <div
+                      className={`rounded-xl border px-2 py-1.5 text-center ${
+                        comparedRangeData.isPositive
+                          ? 'border-emerald-500/40 bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'
+                          : 'border-rose-500/40 bg-rose-500/12 text-rose-700 dark:text-rose-300'
+                      }`}
+                    >
+                      <p className="tabular-nums-pro truncate text-[11px] font-bold sm:text-xs">
+                        <span className="sm:hidden">
+                          {formatSignedCompactEur(
+                            comparedRangeData.deltaEur,
+                            privacyMode,
+                          )}
+                        </span>
+                        <span className="hidden sm:inline">
+                          {formatSignedEur(
+                            comparedRangeData.deltaEur,
+                            privacyMode,
+                          )}
+                        </span>
+                      </p>
+                      <p className="tabular-nums-pro mt-0.5 truncate text-[10px] font-extrabold sm:text-[11px]">
+                        {formatSignedPct(comparedRangeData.deltaPct)}
+                      </p>
+                    </div>
+
+                    {/* Tarjeta 3: Fin */}
+                    <div className="rounded-xl border border-slate-200/90 bg-slate-50/90 px-2 py-1.5 text-center dark:border-slate-700/80 dark:bg-slate-800/80">
+                      <p className="tabular-nums-pro truncate text-[11px] font-bold text-slate-900 sm:text-xs dark:text-white">
+                        <span className="sm:hidden">
+                          {formatCompactEur(
+                            comparedRangeData.endValueEur,
+                            privacyMode,
+                          )}
+                        </span>
+                        <span className="hidden sm:inline">
+                          {formatEur(
+                            comparedRangeData.endValueEur,
+                            privacyMode,
+                          )}
+                        </span>
+                      </p>
+                      <p className="tabular-nums-pro mt-0.5 truncate text-[9px] font-medium text-slate-500 sm:text-[10px] dark:text-slate-400">
+                        {comparedRangeData.endDateLabel}
+                        {comparedRangeData.endTag
+                          ? ` · ${comparedRangeData.endTag}`
+                          : ''}
+                      </p>
+                    </div>
+
+                    {/* Botón cerrar comparador */}
+                    <button
+                      type="button"
+                      onClick={dismissInspector}
+                      aria-label="Cerrar medición de rango"
+                      title="Cerrar medición"
+                      className="absolute top-1/2 right-0 flex h-5 w-5 -translate-y-1/2 items-center justify-center rounded-full border border-slate-200 bg-slate-100 text-slate-500 transition-colors hover:bg-slate-200 hover:text-slate-800 sm:h-6 sm:w-6 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-400 dark:hover:bg-slate-700 dark:hover:text-white"
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  </div>
+
+                  {/* Desglose por activo en modo no acumulado / Histórico Mercado Base 100 */}
+                  {comparedRangeData.showAssetBreakdown &&
+                    comparedRangeData.assetDeltas.length > 0 && (
+                      <div className="flex flex-wrap items-center gap-1">
+                        {comparedRangeData.assetDeltas.map((asset) => {
+                          const pos =
+                            asset.deltaPct === null || asset.deltaPct >= 0;
+                          return (
+                            <span
+                              key={asset.id}
+                              className="tabular-nums-pro inline-flex items-center gap-1 rounded-md border border-slate-200/80 bg-slate-50/90 px-1.5 py-0.5 text-[9px] font-semibold text-slate-700 sm:text-[10px] dark:border-slate-800 dark:bg-slate-950/70 dark:text-slate-200"
+                            >
+                              <span
+                                className="h-1.5 w-1.5 shrink-0 rounded-full"
+                                style={{ backgroundColor: asset.color }}
+                              />
+                              <span className="max-w-[95px] truncate">
+                                {asset.name}
+                              </span>
+                              <span
+                                className={
+                                  asset.deltaPct === null
+                                    ? 'text-slate-400'
+                                    : pos
+                                      ? 'text-emerald-600 dark:text-emerald-400'
+                                      : 'text-rose-600 dark:text-rose-400'
+                                }
+                              >
+                                {formatSignedPct(asset.deltaPct, 1)}
+                              </span>
+                            </span>
+                          );
+                        })}
+                      </div>
+                    )}
+                </div>
+              )}
 
               {/* Aviso automático si el último checkpoint tiene más de 3 meses de antigüedad */}
               {chartMode === 'future' &&
@@ -2289,6 +2784,7 @@ export function VariableWorkspaceView({
                     onZoomChange={handleActiveZoomChange}
                     onAxisPointChange={handleAxisHover}
                     onAxisPointPin={handleAxisPin}
+                    onAxisRangeChange={handleAxisRangeChange}
                     clearPointerToken={clearPointerToken}
                   />
 

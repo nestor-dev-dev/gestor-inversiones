@@ -19,7 +19,7 @@ interface EChartCanvasProps {
   readonly onLegendSelectChanged?: (
     selected: Readonly<Record<string, boolean>>,
   ) => void;
-  /** Activa zoom y pan universales (Ctrl+rueda, Ctrl +/-/0, pinch 2 dedos, arrastre) */
+  /** Activa zoom y pan universales (Ctrl+rueda, Ctrl +/-/0, arrastre) */
   readonly enableZoomControls?: boolean;
   /** Si es true (candado cerrado), 1 dedo/arrastre recorre puntos en vez de desplazar el gráfico */
   readonly isPanLocked?: boolean;
@@ -30,6 +30,14 @@ interface EChartCanvasProps {
   readonly onAxisPointChange?: (axisValue: number | string | null) => void;
   /** Notifica cuando el usuario hace clic (sin arrastrar) para fijar el punto en el inspector */
   readonly onAxisPointPin?: (axisValue: number | string) => void;
+  /**
+   * Comparador de rango entre 2 puntos:
+   * - Móvil: pulsar con 2 dedos al mismo tiempo sobre el gráfico y moverlos.
+   * - PC: mantener Shift + arrastrar con el ratón.
+   */
+  readonly onAxisRangeChange?: (
+    range: readonly [number, number] | null,
+  ) => void;
   /** Incrementar para ocultar programáticamente el puntero/crosshair (ej. clic fuera) */
   readonly clearPointerToken?: number;
 }
@@ -207,6 +215,7 @@ export function EChartCanvas({
   onZoomChange,
   onAxisPointChange,
   onAxisPointPin,
+  onAxisRangeChange,
   clearPointerToken = 0,
 }: EChartCanvasProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -220,6 +229,7 @@ export function EChartCanvas({
   const zoomChangeHandlerRef = useRef(onZoomChange);
   const axisPointHandlerRef = useRef(onAxisPointChange);
   const axisPointPinHandlerRef = useRef(onAxisPointPin);
+  const axisRangeHandlerRef = useRef(onAxisRangeChange);
 
   const enableZoomRef = useRef(enableZoomControls);
   const isPanLockedRef = useRef(isPanLocked);
@@ -227,6 +237,7 @@ export function EChartCanvas({
   const zoomRef = useRef<ChartZoomWindow>(zoomWindow ?? { start: 0, end: 100 });
   const lastTouchTimeRef = useRef(0);
   const lastReportedAxisValRef = useRef<number | string | null>(null);
+  const lastReportedRangeRef = useRef<readonly [number, number] | null>(null);
   const lastMouseDraggedRef = useRef(false);
 
   useEffect(() => {
@@ -252,6 +263,10 @@ export function EChartCanvas({
   useEffect(() => {
     axisPointPinHandlerRef.current = onAxisPointPin;
   }, [onAxisPointPin]);
+
+  useEffect(() => {
+    axisRangeHandlerRef.current = onAxisRangeChange;
+  }, [onAxisRangeChange]);
 
   useEffect(() => {
     enableZoomRef.current = enableZoomControls;
@@ -309,6 +324,54 @@ export function EChartCanvas({
     } catch {
       // Silencioso
     }
+  };
+
+  /** Convierte un punto de pantalla (dedo/ratón) a valor del eje X (timestamp ms o índice de categoría) */
+  const pixelToAxisX = (clientX: number, clientY: number): number | null => {
+    const container = containerRef.current;
+    const chart = chartInstanceRef.current;
+    if (!container || !chart) return null;
+
+    const rect = container.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return null;
+
+    const localX = Math.max(0, Math.min(rect.width, clientX - rect.left));
+    const midY = rect.height * 0.5;
+    const localY = Math.max(0, Math.min(rect.height, clientY - rect.top));
+
+    const tryConvert = (x: number, y: number): number | null => {
+      try {
+        const converted = chart.convertFromPixel({ seriesIndex: 0 }, [x, y]);
+        if (
+          Array.isArray(converted) &&
+          typeof converted[0] === 'number' &&
+          Number.isFinite(converted[0])
+        ) {
+          return converted[0];
+        }
+        if (typeof converted === 'number' && Number.isFinite(converted)) {
+          return converted;
+        }
+      } catch {
+        // Silencioso
+      }
+      return null;
+    };
+
+    return (
+      tryConvert(localX, midY) ??
+      tryConvert(localX, localY) ??
+      tryConvert(Math.min(rect.width - 12, Math.max(44, localX)), midY)
+    );
+  };
+
+  const emitRangeChange = (rawA: number, rawB: number) => {
+    const next: readonly [number, number] =
+      rawA <= rawB ? [rawA, rawB] : [rawB, rawA];
+    const prev = lastReportedRangeRef.current;
+    if (prev && prev[0] === next[0] && prev[1] === next[1]) return;
+    lastReportedRangeRef.current = next;
+    axisRangeHandlerRef.current?.(next);
   };
 
   const emitZoomChange = (next: ChartZoomWindow) => {
@@ -461,6 +524,7 @@ export function EChartCanvas({
     if (clearPointerToken > 0) {
       dismissChartVisuals(false);
       lastReportedAxisValRef.current = null;
+      lastReportedRangeRef.current = null;
     }
   }, [clearPointerToken]);
 
@@ -593,9 +657,25 @@ export function EChartCanvas({
       moved: boolean;
     } | null = null;
 
+    let mouseRangeAnchor: number | null = null;
+
     const handleMouseDown = (event: MouseEvent) => {
       if (event.button !== 0) return;
       lastMouseDraggedRef.current = false;
+
+      // PC: Shift + arrastrar activa el comparador de rango entre 2 puntos
+      if (event.shiftKey && axisRangeHandlerRef.current) {
+        const startAxisVal = pixelToAxisX(event.clientX, event.clientY);
+        if (startAxisVal !== null) {
+          event.preventDefault();
+          mouseRangeAnchor = startAxisVal;
+          lastMouseDraggedRef.current = true;
+          dismissChartVisuals(true);
+          emitRangeChange(startAxisVal, startAxisVal);
+          return;
+        }
+      }
+
       if (isPanLockedRef.current) return;
       const span = zoomRef.current.end - zoomRef.current.start;
       if (span >= 99.5) return;
@@ -608,6 +688,14 @@ export function EChartCanvas({
     };
 
     const handleMouseMove = (event: MouseEvent) => {
+      if (mouseRangeAnchor !== null) {
+        const currAxisVal = pixelToAxisX(event.clientX, event.clientY);
+        if (currAxisVal !== null) {
+          emitRangeChange(mouseRangeAnchor, currAxisVal);
+        }
+        return;
+      }
+
       if (!mouseDrag) return;
       const rect = container.getBoundingClientRect();
       if (rect.width <= 0) return;
@@ -630,6 +718,9 @@ export function EChartCanvas({
     };
 
     const handleMouseUp = () => {
+      if (mouseRangeAnchor !== null) {
+        mouseRangeAnchor = null;
+      }
       mouseDrag = null;
     };
 
@@ -651,6 +742,8 @@ export function EChartCanvas({
       initialMidX: number;
       initialWindow: ChartZoomWindow;
     } | null = null;
+
+    let rangeTouchActive = false;
 
     let singleTouch: {
       startX: number;
@@ -675,6 +768,19 @@ export function EChartCanvas({
 
         const t1 = event.touches[0];
         const t2 = event.touches[1];
+
+        // Móvil: 2 dedos simultáneos activan la medición de variación entre ambos puntos
+        if (axisRangeHandlerRef.current) {
+          rangeTouchActive = true;
+          pinchState = null;
+          const x1 = pixelToAxisX(t1.clientX, t1.clientY);
+          const x2 = pixelToAxisX(t2.clientX, t2.clientY);
+          if (x1 !== null && x2 !== null) {
+            emitRangeChange(x1, x2);
+          }
+          return;
+        }
+
         const dist = Math.hypot(
           t2.clientX - t1.clientX,
           t2.clientY - t1.clientY,
@@ -689,7 +795,7 @@ export function EChartCanvas({
 
       if (event.touches.length === 1) {
         pinchState = null;
-        if (Date.now() < suppressInspectUntil) {
+        if (rangeTouchActive || Date.now() < suppressInspectUntil) {
           event.stopPropagation();
           dismissChartVisuals(true);
           return;
@@ -730,9 +836,20 @@ export function EChartCanvas({
         suppressInspectUntil = Date.now() + 450;
         dismissChartVisuals(true);
 
+        const t1 = event.touches[0];
+        const t2 = event.touches[1];
+
+        if (axisRangeHandlerRef.current) {
+          rangeTouchActive = true;
+          const x1 = pixelToAxisX(t1.clientX, t1.clientY);
+          const x2 = pixelToAxisX(t2.clientX, t2.clientY);
+          if (x1 !== null && x2 !== null) {
+            emitRangeChange(x1, x2);
+          }
+          return;
+        }
+
         if (!pinchState) {
-          const t1 = event.touches[0];
-          const t2 = event.touches[1];
           pinchState = {
             initialDist: Math.max(
               10,
@@ -744,8 +861,6 @@ export function EChartCanvas({
           return;
         }
 
-        const t1 = event.touches[0];
-        const t2 = event.touches[1];
         const currentDist = Math.hypot(
           t2.clientX - t1.clientX,
           t2.clientY - t1.clientY,
@@ -773,7 +888,7 @@ export function EChartCanvas({
       }
 
       if (event.touches.length === 1) {
-        if (Date.now() < suppressInspectUntil) {
+        if (rangeTouchActive || Date.now() < suppressInspectUntil) {
           event.stopPropagation();
           dismissChartVisuals(true);
           return;
@@ -817,6 +932,16 @@ export function EChartCanvas({
 
     const handleTouchEnd = (event: TouchEvent) => {
       lastTouchTimeRef.current = Date.now();
+
+      if (rangeTouchActive) {
+        event.stopPropagation();
+        suppressInspectUntil = Date.now() + 400;
+        if (event.touches.length === 0) {
+          rangeTouchActive = false;
+        }
+        singleTouch = null;
+        return;
+      }
 
       if (pinchState !== null) {
         event.stopPropagation();
