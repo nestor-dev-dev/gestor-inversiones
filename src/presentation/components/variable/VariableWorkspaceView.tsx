@@ -465,9 +465,11 @@ export function VariableWorkspaceView({
   );
   const [isHeaderMenuOpen, setIsHeaderMenuOpen] = useState(false);
 
-  // Estado discreto de scroll (con histéresis) para plegar las 2 secciones inferiores y compactar el gráfico móvil sin lag
+  // Estado discreto de scroll (con histéresis + animación suave 300ms) para plegar controles y compactar gráfico móvil
   const [isScrolledDown, setIsScrolledDown] = useState(false);
   const [controlsManuallyOpen, setControlsManuallyOpen] = useState(false);
+  const [lowerControlsOverflowVisible, setLowerControlsOverflowVisible] =
+    useState(true);
 
   const [chartMode, setChartMode] = useState<VariableChartMode>(
     initialVarUi.chartMode,
@@ -584,7 +586,7 @@ export function VariableWorkspaceView({
     [activeTaxConfig],
   );
 
-  // Altura estable del gráfico: en móvil grande arriba y compacto al hacer scroll (1 solo cambio, 0 lag)
+  // Altura estable del gráfico: en móvil grande arriba y compacto al hacer scroll (animado suavemente en 300ms)
   const compactMobileChartHeight = Math.max(
     105,
     Math.min(128, Math.round(viewportHeight * 0.16)),
@@ -601,6 +603,18 @@ export function VariableWorkspaceView({
 
   const showUnifiedLowerControls = !isScrolledDown || controlsManuallyOpen;
 
+  // Permite overflow visible cuando los controles terminan de abrirse (para no recortar popovers de comisiones/inflación)
+  useEffect(() => {
+    if (!showUnifiedLowerControls) {
+      setLowerControlsOverflowVisible(false);
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setLowerControlsOverflowVisible(true);
+    }, 320);
+    return () => window.clearTimeout(timer);
+  }, [showUnifiedLowerControls]);
+
   const getActiveScrollTop = useCallback((): number => {
     if (isDesktop && rightColumnRef.current) {
       return rightColumnRef.current.scrollTop;
@@ -608,7 +622,7 @@ export function VariableWorkspaceView({
     return typeof window !== 'undefined' ? window.scrollY : 0;
   }, [isDesktop]);
 
-  // Detección discreta de scroll con histéresis + enfriamiento (cero bucles de resize)
+  // Detección discreta de scroll con umbral más holgado (155px móvil / 130px PC) y cooldown 520ms
   useEffect(() => {
     const target: Window | HTMLDivElement | null = isDesktop
       ? rightColumnRef.current
@@ -616,6 +630,9 @@ export function VariableWorkspaceView({
         ? window
         : null;
     if (!target) return;
+
+    const collapseThreshold = isDesktop ? 130 : 155;
+    const expandThreshold = 24;
 
     let rafId = 0;
     const evaluateScroll = () => {
@@ -626,14 +643,14 @@ export function VariableWorkspaceView({
         : window.scrollY;
 
       setIsScrolledDown((prev) => {
-        if (!prev && pos > 56) {
-          if (now - lastScrollFlipTimeRef.current < 320) return prev;
+        if (!prev && pos > collapseThreshold) {
+          if (now - lastScrollFlipTimeRef.current < 520) return prev;
           lastScrollFlipTimeRef.current = now;
           setControlsManuallyOpen(false);
           return true;
         }
-        if (prev && pos <= 8) {
-          if (now - lastScrollFlipTimeRef.current < 320) return prev;
+        if (prev && pos <= expandThreshold) {
+          if (now - lastScrollFlipTimeRef.current < 520) return prev;
           lastScrollFlipTimeRef.current = now;
           setControlsManuallyOpen(false);
           return false;
@@ -669,7 +686,6 @@ export function VariableWorkspaceView({
       const needed = titleW + actionsW + 20;
 
       setIsHeaderCollapsed((prev) => {
-        // Histéresis de 12px para evitar parpadeos justo en el borde del ancho
         if (!prev && available < needed) {
           return true;
         }
@@ -2428,22 +2444,17 @@ export function VariableWorkspaceView({
         }
       }
 
-      const combinedMarkLine =
-        markLineEntries.length > 0
-          ? {
-              silent: true,
-              symbol: ['none', 'none'] as [string, string],
-              data: markLineEntries,
-            }
-          : undefined;
+      // Siempre explícitos (incluso con data: []) para que setOption incremental borre al instante al deseleccionar
+      const combinedMarkLine = {
+        silent: true,
+        symbol: ['none', 'none'] as [string, string],
+        data: markLineEntries,
+      };
 
-      const combinedMarkArea =
-        markAreaData.length > 0
-          ? {
-              silent: true,
-              data: markAreaData,
-            }
-          : undefined;
+      const combinedMarkArea = {
+        silent: true,
+        data: markAreaData,
+      };
 
       let visibleCheckpointsCount = 0;
       for (const [ts] of totalPoints) {
@@ -2558,8 +2569,8 @@ export function VariableWorkspaceView({
           },
           itemStyle: { color: totalLineColor },
           emphasis: { disabled: true },
-          ...(combinedMarkLine ? { markLine: combinedMarkLine } : {}),
-          ...(combinedMarkArea ? { markArea: combinedMarkArea } : {}),
+          markLine: combinedMarkLine,
+          markArea: combinedMarkArea,
           data: totalData,
         };
 
@@ -2609,8 +2620,9 @@ export function VariableWorkspaceView({
         lineStyle: { width: isDenseCurve ? 1.8 : 2.2, color: s.color },
         itemStyle: { color: s.color },
         emphasis: { disabled: true },
-        ...(idx === 0 && combinedMarkLine ? { markLine: combinedMarkLine } : {}),
-        ...(idx === 0 && combinedMarkArea ? { markArea: combinedMarkArea } : {}),
+        ...(idx === 0
+          ? { markLine: combinedMarkLine, markArea: combinedMarkArea }
+          : {}),
         data: s.points,
       }));
 
@@ -2682,13 +2694,9 @@ export function VariableWorkspaceView({
       });
     }
 
-    let pastCompareMarkArea:
-      | {
-          silent: true;
-          itemStyle: { color: string };
-          data: Array<[{ xAxis: string }, { xAxis: string }]>;
-        }
-      | undefined;
+    const pastMarkAreaData: Array<
+      [{ xAxis: string; itemStyle?: { color: string } }, { xAxis: string }]
+    > = [];
 
     if (
       comparedRangeData &&
@@ -2713,28 +2721,28 @@ export function VariableWorkspaceView({
           xAxis: comparedRangeData.endAxisValue,
           lineStyle: { type: 'solid', color: rangeColor, width: 1.6 },
         });
-        pastCompareMarkArea = {
-          silent: true,
-          itemStyle: { color: rangeAreaColor },
-          data: [
-            [
-              { xAxis: comparedRangeData.startAxisValue },
-              { xAxis: comparedRangeData.endAxisValue },
-            ],
-          ],
-        };
+        pastMarkAreaData.push([
+          {
+            xAxis: comparedRangeData.startAxisValue,
+            itemStyle: { color: rangeAreaColor },
+          },
+          { xAxis: comparedRangeData.endAxisValue },
+        ]);
       }
     }
 
-    const pastMarkLine =
-      pastMarkLineData.length > 0
-        ? {
-            silent: true,
-            symbol: ['none', 'none'] as [string, string],
-            label: { show: false },
-            data: pastMarkLineData,
-          }
-        : undefined;
+    // Siempre explícitos (incluso con data: []) para limpiar el sombreado al cerrar la selección
+    const pastMarkLine = {
+      silent: true,
+      symbol: ['none', 'none'] as [string, string],
+      label: { show: false },
+      data: pastMarkLineData,
+    };
+
+    const pastCompareMarkArea = {
+      silent: true,
+      data: pastMarkAreaData,
+    };
 
     if (isAccumulated) {
       const areaSeries = stackedSeries.map((s) => ({
@@ -2770,8 +2778,8 @@ export function VariableWorkspaceView({
         },
         itemStyle: { color: totalLineColor },
         emphasis: { disabled: true },
-        ...(pastMarkLine ? { markLine: pastMarkLine } : {}),
-        ...(pastCompareMarkArea ? { markArea: pastCompareMarkArea } : {}),
+        markLine: pastMarkLine,
+        markArea: pastCompareMarkArea,
         data: [...totalValues],
       };
 
@@ -2821,9 +2829,8 @@ export function VariableWorkspaceView({
       lineStyle: { width: 2.2, color: s.color },
       itemStyle: { color: s.color },
       emphasis: { disabled: true },
-      ...(idx === 0 && pastMarkLine ? { markLine: pastMarkLine } : {}),
-      ...(idx === 0 && pastCompareMarkArea
-        ? { markArea: pastCompareMarkArea }
+      ...(idx === 0
+        ? { markLine: pastMarkLine, markArea: pastCompareMarkArea }
         : {}),
       data: [...s.values],
     }));
@@ -3567,7 +3574,7 @@ export function VariableWorkspaceView({
               simulationPlan.operations.length === 0 ? (
                 <div
                   style={{ height: chartHeight }}
-                  className="flex flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-slate-200 bg-slate-50/60 px-4 text-center dark:border-slate-800 dark:bg-slate-950/40"
+                  className="flex flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-slate-200 bg-slate-50/60 px-4 text-center transition-[height] duration-300 ease-out dark:border-slate-800 dark:bg-slate-950/40"
                 >
                   <Sparkles className="h-5 w-5 text-indigo-400 sm:h-6 sm:w-6" />
                   <p className="text-xs font-semibold text-slate-700 dark:text-slate-200">
@@ -3588,7 +3595,7 @@ export function VariableWorkspaceView({
               ) : !hasEnabledAssets ? (
                 <div
                   style={{ height: chartHeight }}
-                  className="flex flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-slate-200 bg-slate-50/60 px-4 text-center dark:border-slate-800 dark:bg-slate-950/40"
+                  className="flex flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-slate-200 bg-slate-50/60 px-4 text-center transition-[height] duration-300 ease-out dark:border-slate-800 dark:bg-slate-950/40"
                 >
                   <p className="text-xs font-semibold text-slate-700 dark:text-slate-200">
                     Activa al menos un activo en la lista inferior para verlo en
@@ -3607,6 +3614,7 @@ export function VariableWorkspaceView({
                   <EChartCanvas
                     option={chartOption}
                     height={chartHeight}
+                    className="transition-[height] duration-300 ease-out"
                     enableZoomControls
                     isPanLocked={isPanLocked}
                     zoomWindow={activeZoom}
@@ -3638,80 +3646,108 @@ export function VariableWorkspaceView({
                 </>
               )}
 
-              {/* SECCIONES 2 Y 3 UNIFICADAS: visibles arriba; al hacer scroll se ocultan y se despliegan en flujo con un botón */}
+              {/* SECCIONES 2 Y 3 UNIFICADAS: animación suave 300ms en 1 paso al bajar/subir */}
               <div className="mt-2 border-t border-slate-200/80 pt-2 dark:border-slate-800/80">
-                {isScrolledDown && (
-                  <button
-                    type="button"
-                    aria-expanded={controlsManuallyOpen}
-                    onClick={() => setControlsManuallyOpen((prev) => !prev)}
-                    className="flex w-full items-center justify-between gap-2 rounded-xl border border-slate-200/80 bg-slate-50/90 px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 transition-colors hover:border-indigo-400/60 hover:bg-indigo-500/8 dark:border-slate-800 dark:bg-slate-950/70 dark:text-slate-200 dark:hover:border-indigo-500/50"
-                  >
-                    <span className="flex min-w-0 items-center gap-1.5">
-                      <SlidersHorizontal className="h-3.5 w-3.5 shrink-0 text-indigo-500" />
-                      <span className="truncate">
-                        Opciones y ventana ({yearRange.startYear}–
-                        {yearRange.endYear})
+                <div
+                  className={`grid transition-[grid-template-rows,opacity] duration-300 ease-out ${
+                    isScrolledDown
+                      ? 'grid-rows-[1fr] opacity-100'
+                      : 'pointer-events-none grid-rows-[0fr] opacity-0'
+                  }`}
+                >
+                  <div className="overflow-hidden">
+                    <button
+                      type="button"
+                      tabIndex={isScrolledDown ? 0 : -1}
+                      aria-expanded={controlsManuallyOpen}
+                      onClick={() => setControlsManuallyOpen((prev) => !prev)}
+                      className="flex w-full items-center justify-between gap-2 rounded-xl border border-slate-200/80 bg-slate-50/90 px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 transition-colors hover:border-indigo-400/60 hover:bg-indigo-500/8 dark:border-slate-800 dark:bg-slate-950/70 dark:text-slate-200 dark:hover:border-indigo-500/50"
+                    >
+                      <span className="flex min-w-0 items-center gap-1.5">
+                        <SlidersHorizontal className="h-3.5 w-3.5 shrink-0 text-indigo-500" />
+                        <span className="truncate">
+                          Opciones y ventana ({yearRange.startYear}–
+                          {yearRange.endYear})
+                        </span>
+                        <span className="hidden items-center gap-1 sm:inline-flex">
+                          {isAccumulated && (
+                            <span className="rounded bg-indigo-500/15 px-1.5 py-0 text-[9px] font-semibold text-indigo-600 dark:text-indigo-300">
+                              Acum.
+                            </span>
+                          )}
+                          {applyFees && (
+                            <span className="rounded bg-amber-500/15 px-1.5 py-0 text-[9px] font-semibold text-amber-700 dark:text-amber-300">
+                              Com.
+                            </span>
+                          )}
+                          {applyInflation && (
+                            <span className="tabular-nums-pro rounded bg-rose-500/15 px-1.5 py-0 text-[9px] font-semibold text-rose-700 dark:text-rose-300">
+                              IPC {inflationRatePct}%
+                            </span>
+                          )}
+                        </span>
                       </span>
-                      <span className="hidden items-center gap-1 sm:inline-flex">
-                        {isAccumulated && (
-                          <span className="rounded bg-indigo-500/15 px-1.5 py-0 text-[9px] font-semibold text-indigo-600 dark:text-indigo-300">
-                            Acum.
-                          </span>
-                        )}
-                        {applyFees && (
-                          <span className="rounded bg-amber-500/15 px-1.5 py-0 text-[9px] font-semibold text-amber-700 dark:text-amber-300">
-                            Com.
-                          </span>
-                        )}
-                        {applyInflation && (
-                          <span className="tabular-nums-pro rounded bg-rose-500/15 px-1.5 py-0 text-[9px] font-semibold text-rose-700 dark:text-rose-300">
-                            IPC {inflationRatePct}%
-                          </span>
-                        )}
+
+                      <span className="inline-flex shrink-0 items-center gap-1 text-[10px] font-semibold text-indigo-600 dark:text-indigo-300">
+                        <span>
+                          {controlsManuallyOpen ? 'Ocultar' : 'Mostrar'}
+                        </span>
+                        <ChevronDown
+                          className={`h-3.5 w-3.5 transition-transform duration-200 ${
+                            controlsManuallyOpen ? 'rotate-180' : ''
+                          }`}
+                        />
                       </span>
-                    </span>
-
-                    <span className="inline-flex shrink-0 items-center gap-1 text-[10px] font-semibold text-indigo-600 dark:text-indigo-300">
-                      <span>{controlsManuallyOpen ? 'Ocultar' : 'Mostrar'}</span>
-                      <ChevronDown
-                        className={`h-3.5 w-3.5 transition-transform duration-150 ${
-                          controlsManuallyOpen ? 'rotate-180' : ''
-                        }`}
-                      />
-                    </span>
-                  </button>
-                )}
-
-                {showUnifiedLowerControls && (
-                  <div
-                    className={`space-y-2 ${isScrolledDown ? 'mt-2' : ''}`}
-                  >
-                    <VariableControlsBar
-                      holdings={performanceSummary.items.map((i) => i.holding)}
-                      isAccumulated={isAccumulated}
-                      onToggleAccumulated={handleToggleAccumulated}
-                      applyFees={applyFees}
-                      onToggleFees={() => setApplyFees((prev) => !prev)}
-                      feeOverrides={feeOverrides}
-                      onChangeFeeOverride={handleChangeFeeOverride}
-                      onResetFeeOverrides={handleResetFeeOverrides}
-                      applyInflation={applyInflation}
-                      onToggleInflation={() =>
-                        setApplyInflation((prev) => !prev)
-                      }
-                      inflationRatePct={inflationRatePct}
-                      onChangeInflationRate={setInflationRatePct}
-                    />
-
-                    <DualYearRangeSlider
-                      minYear={minYear}
-                      maxYear={maxYear}
-                      value={yearRange}
-                      onChange={handleYearRangeChange}
-                    />
+                    </button>
                   </div>
-                )}
+                </div>
+
+                <div
+                  aria-hidden={!showUnifiedLowerControls}
+                  className={`grid transition-[grid-template-rows,opacity] duration-300 ease-out ${
+                    showUnifiedLowerControls
+                      ? 'grid-rows-[1fr] opacity-100'
+                      : 'pointer-events-none grid-rows-[0fr] opacity-0'
+                  }`}
+                >
+                  <div
+                    className={
+                      lowerControlsOverflowVisible && showUnifiedLowerControls
+                        ? 'overflow-visible'
+                        : 'overflow-hidden'
+                    }
+                  >
+                    <div
+                      className={`space-y-2 ${isScrolledDown ? 'pt-2' : ''}`}
+                    >
+                      <VariableControlsBar
+                        holdings={performanceSummary.items.map(
+                          (i) => i.holding,
+                        )}
+                        isAccumulated={isAccumulated}
+                        onToggleAccumulated={handleToggleAccumulated}
+                        applyFees={applyFees}
+                        onToggleFees={() => setApplyFees((prev) => !prev)}
+                        feeOverrides={feeOverrides}
+                        onChangeFeeOverride={handleChangeFeeOverride}
+                        onResetFeeOverrides={handleResetFeeOverrides}
+                        applyInflation={applyInflation}
+                        onToggleInflation={() =>
+                          setApplyInflation((prev) => !prev)
+                        }
+                        inflationRatePct={inflationRatePct}
+                        onChangeInflationRate={setInflationRatePct}
+                      />
+
+                      <DualYearRangeSlider
+                        minYear={minYear}
+                        maxYear={maxYear}
+                        value={yearRange}
+                        onChange={handleYearRangeChange}
+                      />
+                    </div>
+                  </div>
+                </div>
               </div>
 
               {/* INSPECTOR EXTERNO PERSISTENTE CON TOGGLE DE ACTIVOS EN ORDEN FIJO Y 2 DONUTS */}

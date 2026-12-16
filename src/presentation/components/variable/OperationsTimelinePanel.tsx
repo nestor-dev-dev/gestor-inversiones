@@ -89,6 +89,7 @@ import {
   formatTer,
 } from '../../utils/formatters';
 import { CatalogAssetPickerModal } from './CatalogAssetPickerModal';
+import { TouchSafeRangeSlider } from './TouchSafeRangeSlider';
 
 const CATALOG_SELECTION_KEY = '__catalog_asset__';
 const CUSTOM_SELECTION_KEY = '__custom_asset__';
@@ -4846,8 +4847,8 @@ export function OperationsTimelinePanel({
         </div>
       </div>
 
-      {/* Slider de Horizonte Futuro */}
-      <div className="space-y-1.5 rounded-xl border border-slate-200/80 bg-slate-50/70 p-2.5 dark:border-slate-800 dark:bg-slate-950/60">
+      {/* Slider de Horizonte Futuro (protegido contra scroll vertical en móvil) */}
+      <div className="space-y-1 rounded-xl border border-slate-200/80 bg-slate-50/70 p-2.5 dark:border-slate-800 dark:bg-slate-950/60">
         <div className="flex items-center justify-between gap-2 text-xs">
           <span className="inline-flex items-center gap-1.5 font-semibold text-slate-700 dark:text-slate-200">
             <Clock className="h-3.5 w-3.5 text-indigo-500" />
@@ -4859,15 +4860,14 @@ export function OperationsTimelinePanel({
           </span>
         </div>
 
-        <input
-          type="range"
+        <TouchSafeRangeSlider
           min={minRequiredHorizonYears}
           max={MAX_HORIZON_YEARS}
           step={1}
           value={effectiveHorizonYears}
-          aria-label="Horizonte de proyección en años"
-          onChange={(e) => setSimulationHorizonYears(Number(e.target.value))}
-          className="h-1.5 w-full cursor-pointer appearance-none rounded-lg bg-slate-200 accent-indigo-600 dark:bg-slate-800"
+          ariaLabel="Horizonte de proyección en años"
+          tone="indigo"
+          onChange={setSimulationHorizonYears}
         />
 
         <div className="tabular-nums-pro flex items-center justify-between text-[10px] text-slate-400 dark:text-slate-500">
