@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { EChartsOption } from 'echarts';
-import { AlertTriangle, Pin, X } from 'lucide-react';
+import { AlertTriangle, Eye, EyeOff, Pin, X } from 'lucide-react';
 import {
   CATEGORY_METADATA,
   type AssetCategoryId,
@@ -21,6 +21,10 @@ export interface InspectorAssetSlice {
   readonly valueEur: number;
   readonly valueText: string;
   readonly shareText?: string;
+  /** true si está visible en el gráfico; false si está oculto/desactivado */
+  readonly enabled?: boolean;
+  /** true si el usuario puede activarlo/desactivarlo directamente desde este panel */
+  readonly toggleable?: boolean;
 }
 
 export interface InspectedPointData {
@@ -44,6 +48,7 @@ interface TimelinePointInspectorProps {
   readonly privacyMode: boolean;
   readonly isCashEnabled?: boolean;
   readonly isInvestmentEnabled?: boolean;
+  readonly onToggleAsset?: (assetId: string) => void;
   readonly onClose: () => void;
 }
 
@@ -55,6 +60,7 @@ export function TimelinePointInspector({
   privacyMode,
   isCashEnabled = true,
   isInvestmentEnabled = true,
+  onToggleAsset,
   onClose,
 }: TimelinePointInspectorProps) {
   const wrapperRef = useRef<HTMLDivElement | null>(null);
@@ -132,7 +138,7 @@ export function TimelinePointInspector({
   const categoryBreakdown = useMemo(() => {
     const totals = new Map<AssetCategoryId, number>();
     for (const row of data.rows) {
-      if (row.valueEur <= 0) continue;
+      if (row.enabled === false || row.valueEur <= 0) continue;
       totals.set(row.category, (totals.get(row.category) ?? 0) + row.valueEur);
     }
 
@@ -155,7 +161,7 @@ export function TimelinePointInspector({
     let investedEur = 0;
     let cashEur = 0;
     for (const row of data.rows) {
-      if (row.valueEur <= 0) continue;
+      if (row.enabled === false || row.valueEur <= 0) continue;
       if (CATEGORY_METADATA[row.category].group === 'cash') {
         cashEur += row.valueEur;
       } else {
@@ -330,6 +336,9 @@ export function TimelinePointInspector({
   }, [investVsCash, isCashEnabled, isDark, isInvestmentEnabled, privacyMode]);
 
   const hasPositiveTotal = investVsCash.total > 0;
+  const hasAnyToggleable = Boolean(
+    onToggleAsset && data.rows.some((r) => r.toggleable !== false),
+  );
 
   return (
     <div
@@ -368,7 +377,7 @@ export function TimelinePointInspector({
             ) : (
               isDesktop && (
                 <span className="text-[10px] text-slate-400 dark:text-slate-500">
-                  · Clic en el gráfico para fijar e interactuar con las ruedas
+                  · Clic en el gráfico para fijar y activar/desactivar activos
                 </span>
               )
             )}
@@ -405,35 +414,102 @@ export function TimelinePointInspector({
           </div>
         )}
 
-        {/* Desglose por activo */}
-        <div className="grid grid-cols-1 gap-x-4 gap-y-1 sm:grid-cols-2 lg:grid-cols-3">
-          {data.rows.map((row) => (
-            <div
-              key={row.id}
-              className="flex items-center justify-between gap-2 text-[11px]"
-            >
-              <span className="flex min-w-0 items-center gap-1.5 text-slate-600 dark:text-slate-300">
-                <span
-                  className="h-2 w-2 shrink-0 rounded-full"
-                  style={{ backgroundColor: row.color }}
-                />
-                <span className="truncate">{row.name}</span>
-              </span>
-              <div className="flex shrink-0 items-center gap-1.5">
-                <span className="tabular-nums-pro font-semibold text-slate-900 dark:text-slate-100">
-                  {row.valueText}
-                </span>
-                {row.shareText && (
-                  <span
-                    title="Peso sobre el total de activos seleccionados en este punto"
-                    className="tabular-nums-pro rounded bg-slate-100 px-1.5 py-0 text-[10px] font-medium text-slate-600 dark:bg-slate-800 dark:text-slate-300"
-                  >
-                    {row.shareText}
+        {/* Desglose por activo (interactivo: pulsa para activar o desactivar) */}
+        <div className="space-y-1.5">
+          {hasAnyToggleable && (
+            <p className="text-[10px] text-slate-400 dark:text-slate-500">
+              Pulsa un activo para activarlo o desactivarlo en el gráfico
+            </p>
+          )}
+
+          <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2 lg:grid-cols-3">
+            {data.rows.map((row) => {
+              const isEnabled = row.enabled !== false;
+              const canToggle = Boolean(onToggleAsset && row.toggleable !== false);
+
+              const inner = (
+                <>
+                  <span className="flex min-w-0 items-center gap-1.5">
+                    <span
+                      className={`h-2 w-2 shrink-0 rounded-full transition-opacity ${
+                        isEnabled ? 'opacity-100' : 'opacity-35'
+                      }`}
+                      style={{ backgroundColor: row.color }}
+                    />
+                    <span
+                      className={`truncate ${
+                        isEnabled
+                          ? 'font-medium text-slate-700 dark:text-slate-200'
+                          : 'text-slate-400 line-through dark:text-slate-500'
+                      }`}
+                    >
+                      {row.name}
+                    </span>
                   </span>
-                )}
-              </div>
-            </div>
-          ))}
+
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    {isEnabled ? (
+                      <>
+                        <span className="tabular-nums-pro font-semibold text-slate-900 dark:text-slate-100">
+                          {row.valueText}
+                        </span>
+                        {row.shareText && (
+                          <span
+                            title="Peso sobre el total de activos seleccionados en este punto"
+                            className="tabular-nums-pro rounded bg-slate-100 px-1.5 py-0 text-[10px] font-medium text-slate-600 dark:bg-slate-800 dark:text-slate-300"
+                          >
+                            {row.shareText}
+                          </span>
+                        )}
+                      </>
+                    ) : (
+                      <span className="rounded bg-slate-200/80 px-1.5 py-0 text-[9px] font-semibold text-slate-500 dark:bg-slate-800 dark:text-slate-400">
+                        Oculto
+                      </span>
+                    )}
+                    {canToggle &&
+                      (isEnabled ? (
+                        <Eye className="h-3 w-3 shrink-0 text-indigo-500/75 dark:text-indigo-400/75" />
+                      ) : (
+                        <EyeOff className="h-3 w-3 shrink-0 text-slate-400 dark:text-slate-500" />
+                      ))}
+                  </div>
+                </>
+              );
+
+              if (canToggle) {
+                return (
+                  <button
+                    key={row.id}
+                    type="button"
+                    aria-pressed={isEnabled}
+                    title={
+                      isEnabled
+                        ? `Ocultar ${row.name} del gráfico`
+                        : `Mostrar ${row.name} en el gráfico`
+                    }
+                    onClick={() => onToggleAsset?.(row.id)}
+                    className={`flex w-full items-center justify-between gap-2 rounded-lg border px-2 py-1 text-left text-[11px] transition-all active:scale-[0.99] ${
+                      isEnabled
+                        ? 'border-slate-200/80 bg-slate-50/70 hover:border-indigo-400/60 hover:bg-indigo-500/8 dark:border-slate-800 dark:bg-slate-950/50 dark:hover:border-indigo-500/50 dark:hover:bg-indigo-500/10'
+                        : 'border-dashed border-slate-200/70 bg-transparent opacity-65 hover:border-slate-300 hover:opacity-100 dark:border-slate-800/80 dark:hover:border-slate-700'
+                    }`}
+                  >
+                    {inner}
+                  </button>
+                );
+              }
+
+              return (
+                <div
+                  key={row.id}
+                  className="flex items-center justify-between gap-2 rounded-lg border border-transparent px-2 py-1 text-[11px]"
+                >
+                  {inner}
+                </div>
+              );
+            })}
+          </div>
         </div>
 
         {/* Ambas ruedas (Donut 1: Distribución por Categoría · Donut 2: Inversión vs. Efectivo) */}

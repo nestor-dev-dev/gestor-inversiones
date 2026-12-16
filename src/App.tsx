@@ -76,9 +76,6 @@ export default function App() {
     activeSection === 'portfolio' ||
     activeSection === 'platforms';
 
-  // En móvil, los KPIs no se congelan en la pestaña Variable para dejar espacio real al gráfico y la lista
-  const unpinKpisOnMobile = activeSection === 'variable';
-
   const notify = useCallback(
     (text: string, tone: ToastMessage['tone'] = 'info') => {
       setToast({ text, tone });
@@ -247,7 +244,7 @@ export default function App() {
       }
       className="min-h-screen bg-slate-50 text-slate-900 transition-colors dark:bg-slate-950 dark:text-slate-100"
     >
-      {/* Cabecera fija unificada (en móvil en Variable oculta KPIs fijos para no comer pantalla) */}
+      {/* Cabecera fija unificada: Navbar + Segundo HUD compacto de 4 KPIs */}
       <div
         ref={stickyHeaderRef}
         className="sticky top-0 z-30 border-b border-slate-200/80 bg-slate-50/92 backdrop-blur-md dark:border-slate-800/80 dark:bg-slate-950/92"
@@ -260,11 +257,7 @@ export default function App() {
           sticky={false}
         />
 
-        <div
-          className={`mx-auto max-w-[1600px] px-3 py-2 sm:px-6 sm:py-2.5 ${
-            unpinKpisOnMobile ? 'hidden lg:block' : ''
-          }`}
-        >
+        <div className="mx-auto max-w-[1600px] px-3 py-1.5 sm:px-6 sm:py-2.5">
           <KpiBar
             layout="pinned"
             highlight={isHighlightInteractive ? hudHighlight : null}
@@ -301,26 +294,6 @@ export default function App() {
       )}
 
       <main className="mx-auto max-w-[1600px] space-y-4 px-3 py-3 sm:space-y-6 sm:px-6 sm:py-5">
-        {/* En móvil dentro de Variable, los KPIs se muestran arriba pero deslizan con el contenido */}
-        {unpinKpisOnMobile && (
-          <div className="lg:hidden">
-            <KpiBar
-              layout="pinned"
-              highlight={null}
-              onHighlightChange={setHudHighlight}
-              interactive={false}
-            />
-          </div>
-        )}
-
-        {/* En móvil: Patrimonio Total y TER desplazables */}
-        <KpiBar
-          layout="mobile-extras"
-          highlight={isHighlightInteractive ? hudHighlight : null}
-          onHighlightChange={setHudHighlight}
-          interactive={isHighlightInteractive}
-        />
-
         {/* Banner de bienvenida cuando la cartera está vacía */}
         {state.holdings.length === 0 && activeSection === 'overview' && (
           <section className="rounded-2xl border border-indigo-500/30 bg-gradient-to-br from-indigo-500/10 via-white to-cyan-500/10 p-5 shadow-sm sm:p-6 dark:from-indigo-950/40 dark:via-slate-900 dark:to-cyan-950/30">

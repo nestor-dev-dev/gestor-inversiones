@@ -757,6 +757,30 @@ export function VariableWorkspaceView({
     dismissInspector();
   }, [dismissInspector]);
 
+  // Activa o desactiva un activo directamente desde la pestaña del inspector sin cerrarla
+  const handleToggleAssetFromInspector = useCallback(
+    (assetId: string) => {
+      if (pinnedAxisValue === null && hoveredAxisValue !== null) {
+        setPinnedAxisValue(hoveredAxisValue);
+      }
+      if (assetId === SALARY_CASH_ID) {
+        setEnabledOverrides((prev) => ({
+          ...prev,
+          [SALARY_CASH_ID]: !(prev[SALARY_CASH_ID] ?? false),
+        }));
+        return;
+      }
+      const holding = state.holdings.find((h) => h.id === assetId);
+      if (!holding) return;
+      const currentlyEnabled = isHoldingEnabled(holding);
+      setEnabledOverrides((prev) => ({
+        ...prev,
+        [holding.id]: !currentlyEnabled,
+      }));
+    },
+    [hoveredAxisValue, isHoldingEnabled, pinnedAxisValue, state.holdings],
+  );
+
   const handleSelectInvestmentsOnly = useCallback(() => {
     const next: Record<string, boolean> = { [SALARY_CASH_ID]: false };
     for (const h of state.holdings) {
@@ -1341,7 +1365,6 @@ export function VariableWorkspaceView({
           };
         });
 
-    // Si en Base 100 hay un único activo seleccionado, refleja su % exacto (o "Sin datos" si aún no existía)
     if (!isAccumulated && assetDeltas.length === 1) {
       deltaPct = assetDeltas[0].deltaPct;
     }
@@ -1398,7 +1421,6 @@ export function VariableWorkspaceView({
         if (bestIdx > 0) {
           prevVal = visibleFutureWindow.totalValues[bestIdx - 1] ?? null;
         } else {
-          // Si estamos en el borde izquierdo de una ventana con zoom, busca el punto anterior real
           const fullPts = simulatedProjection.totalPoints;
           if (fullPts.length > 1) {
             for (let i = fullPts.length - 1; i >= 0; i -= 1) {
@@ -1448,7 +1470,6 @@ export function VariableWorkspaceView({
       if (idx < 0 || idx >= visiblePastWindow.years.length) return null;
       const year = visiblePastWindow.years[idx];
 
-      // Si estamos en Histórico Mercado Base 100 con 1 solo activo, mostramos su variación exacta Base 100
       if (!isAccumulated && visiblePastWindow.base100Series.length === 1) {
         const solo = visiblePastWindow.base100Series[0];
         const currIdxVal = solo.values[idx];
@@ -1539,15 +1560,66 @@ export function VariableWorkspaceView({
     [activeAxisValue, compareRange, computeSinglePointTrend],
   );
 
-  // Tendencia calculada solo a partir del punto fijado para teñir la línea/punto sin re-renderizar en hover
   const pinnedPointTrend = useMemo<SinglePointTrendData | null>(
     () =>
       compareRange !== null ? null : computeSinglePointTrend(pinnedAxisValue),
     [compareRange, computeSinglePointTrend, pinnedAxisValue],
   );
 
+  const holdingIdSet = useMemo(
+    () => new Set(state.holdings.map((h) => h.id)),
+    [state.holdings],
+  );
+
   const inspectedPoint = useMemo<InspectedPointData | null>(() => {
     if (activeAxisValue === null) return null;
+
+    const appendDisabledRows = (
+      baseRows: InspectorAssetSlice[],
+      includeSalaryBucket: boolean,
+    ): InspectorAssetSlice[] => {
+      const seenIds = new Set(baseRows.map((r) => r.id));
+      const extras: InspectorAssetSlice[] = [];
+
+      for (const item of performanceSummary.items) {
+        if (seenIds.has(item.holding.id)) continue;
+        if (enabledHoldingIds.has(item.holding.id)) continue;
+        seenIds.add(item.holding.id);
+        extras.push({
+          id: item.holding.id,
+          name: item.holding.name,
+          category: item.holding.category,
+          color:
+            holdingColors.get(item.holding.id) ??
+            CATEGORY_METADATA[item.holding.category].color,
+          valueEur: 0,
+          valueText: '—',
+          enabled: false,
+          toggleable: true,
+        });
+      }
+
+      if (
+        includeSalaryBucket &&
+        !isSalaryCashEnabled &&
+        !seenIds.has(SALARY_CASH_ID) &&
+        (simulatedProjection.monthlyInvertibleTodayEur > 0 ||
+          simulationPlan.operations.length > 0)
+      ) {
+        extras.push({
+          id: SALARY_CASH_ID,
+          name: SALARY_CASH_NAME,
+          category: 'non_remunerated_account',
+          color: '#64748b',
+          valueEur: 0,
+          valueText: '—',
+          enabled: false,
+          toggleable: true,
+        });
+      }
+
+      return [...baseRows, ...extras];
+    };
 
     if (chartMode === 'future') {
       const targetTs = Number(activeAxisValue);
@@ -1571,10 +1643,12 @@ export function VariableWorkspaceView({
       const showDay = Boolean(meta && !meta.isFuture) || visibleDays < 2000;
       const totalVal = visibleFutureWindow.totalValues[bestIdx] ?? 0;
 
-      const rows: InspectorAssetSlice[] = [...visibleFutureWindow.series]
+      const activeRows: InspectorAssetSlice[] = [...visibleFutureWindow.series]
         .reverse()
         .map((s) => {
           const val = s.values[bestIdx] ?? 0;
+          const canToggle =
+            holdingIdSet.has(s.holdingId) || s.holdingId === SALARY_CASH_ID;
           return {
             id: s.holdingId,
             name: s.name,
@@ -1583,6 +1657,8 @@ export function VariableWorkspaceView({
             valueEur: val,
             valueText: formatEur(val, privacyMode),
             shareText: formatInspectorSharePct(val, totalVal),
+            enabled: true,
+            toggleable: canToggle,
           };
         });
 
@@ -1611,7 +1687,7 @@ export function VariableWorkspaceView({
         deficitWarning,
         totalEur: totalVal,
         totalText: formatEur(totalVal, privacyMode),
-        rows,
+        rows: appendDisabledRows(activeRows, true),
       };
     }
 
@@ -1629,7 +1705,9 @@ export function VariableWorkspaceView({
     const pastTotalEur = visiblePastWindow.totalValues[idx] ?? 0;
 
     if (isAccumulated) {
-      const rows: InspectorAssetSlice[] = [...visiblePastWindow.stackedSeries]
+      const activeRows: InspectorAssetSlice[] = [
+        ...visiblePastWindow.stackedSeries,
+      ]
         .reverse()
         .map((s) => {
           const val = s.values[idx] ?? 0;
@@ -1641,6 +1719,8 @@ export function VariableWorkspaceView({
             valueEur: val,
             valueText: formatEur(val, privacyMode),
             shareText: formatInspectorSharePct(val, pastTotalEur),
+            enabled: true,
+            toggleable: holdingIdSet.has(s.holdingId),
           };
         });
 
@@ -1648,7 +1728,7 @@ export function VariableWorkspaceView({
         title: `Año ${year}`,
         totalEur: pastTotalEur,
         totalText: formatEur(pastTotalEur, privacyMode),
-        rows,
+        rows: appendDisabledRows(activeRows, false),
       };
     }
 
@@ -1657,7 +1737,7 @@ export function VariableWorkspaceView({
       pastEurByHoldingId.set(s.holdingId, s.values[idx] ?? 0);
     }
 
-    const rows: InspectorAssetSlice[] = visiblePastWindow.base100Series
+    const activeRows: InspectorAssetSlice[] = visiblePastWindow.base100Series
       .map((s) => {
         const val = s.values[idx];
         const eurVal = pastEurByHoldingId.get(s.holdingId) ?? 0;
@@ -1673,6 +1753,8 @@ export function VariableWorkspaceView({
               ? `${val.toLocaleString('es-ES', { maximumFractionDigits: 1 })} (Base 100)`
               : '—',
           shareText: formatInspectorSharePct(eurVal, pastTotalEur),
+          enabled: true,
+          toggleable: holdingIdSet.has(s.holdingId),
         };
       })
       .sort((a, b) => (b.raw ?? -Infinity) - (a.raw ?? -Infinity));
@@ -1680,13 +1762,20 @@ export function VariableWorkspaceView({
     return {
       title: `Año ${year} · Base 100`,
       totalEur: pastTotalEur,
-      rows,
+      rows: appendDisabledRows(activeRows, false),
     };
   }, [
     activeAxisValue,
     chartMode,
+    enabledHoldingIds,
+    holdingColors,
+    holdingIdSet,
     isAccumulated,
+    isSalaryCashEnabled,
+    performanceSummary.items,
     privacyMode,
+    simulatedProjection.monthlyInvertibleTodayEur,
+    simulationPlan.operations.length,
     timelineMetaByTs,
     visibleFutureWindow,
     visiblePastWindow,
@@ -2118,16 +2207,11 @@ export function VariableWorkspaceView({
           backgroundColor: 'transparent',
           animation: false,
           tooltip: headlessAxisTooltip,
-          legend: {
-            show: isDesktop && series.length <= 7,
-            top: 0,
-            left: 0,
-            textStyle: { color: textSecondary, fontSize: 10 },
-          },
+          legend: { show: false },
           grid: {
             left: 6,
             right: 12,
-            top: isDesktop && series.length <= 7 ? 30 : 12,
+            top: 14,
             bottom: 2,
             containLabel: true,
           },
@@ -2174,16 +2258,11 @@ export function VariableWorkspaceView({
         backgroundColor: 'transparent',
         animation: false,
         tooltip: headlessAxisTooltip,
-        legend: {
-          show: isDesktop && lineSeries.length <= 7,
-          top: 0,
-          left: 0,
-          textStyle: { color: textSecondary, fontSize: 10 },
-        },
+        legend: { show: false },
         grid: {
           left: 6,
           right: 12,
-          top: isDesktop && lineSeries.length <= 7 ? 30 : 12,
+          top: 14,
           bottom: 2,
           containLabel: true,
         },
@@ -2340,16 +2419,11 @@ export function VariableWorkspaceView({
         backgroundColor: 'transparent',
         animation: false,
         tooltip: headlessAxisTooltip,
-        legend: {
-          show: isDesktop && stackedSeries.length <= 7,
-          top: 0,
-          left: 0,
-          textStyle: { color: textSecondary, fontSize: 10 },
-        },
+        legend: { show: false },
         grid: {
           left: 6,
           right: 12,
-          top: isDesktop && stackedSeries.length <= 7 ? 30 : 10,
+          top: 10,
           bottom: 2,
           containLabel: true,
         },
@@ -2398,16 +2472,11 @@ export function VariableWorkspaceView({
       backgroundColor: 'transparent',
       animation: false,
       tooltip: headlessAxisTooltip,
-      legend: {
-        show: isDesktop && lineSeries.length <= 7,
-        top: 0,
-        left: 0,
-        textStyle: { color: textSecondary, fontSize: 10 },
-      },
+      legend: { show: false },
       grid: {
         left: 6,
         right: 12,
-        top: isDesktop && lineSeries.length <= 7 ? 30 : 10,
+        top: 10,
         bottom: 2,
         containLabel: true,
       },
@@ -3094,7 +3163,7 @@ export function VariableWorkspaceView({
                 </>
               )}
 
-              {/* INSPECTOR EXTERNO PERSISTENTE CON LAS 2 RUEDAS DE DONUT INTERACTIVAS */}
+              {/* INSPECTOR EXTERNO PERSISTENTE CON TOGGLE DE ACTIVOS Y LAS 2 RUEDAS DE DONUT */}
               {inspectedPoint && (
                 <TimelinePointInspector
                   data={inspectedPoint}
@@ -3104,6 +3173,7 @@ export function VariableWorkspaceView({
                   privacyMode={privacyMode}
                   isCashEnabled={isCashEnabledInChart}
                   isInvestmentEnabled={isInvestmentEnabledInChart}
+                  onToggleAsset={handleToggleAssetFromInspector}
                   onClose={dismissInspector}
                 />
               )}
