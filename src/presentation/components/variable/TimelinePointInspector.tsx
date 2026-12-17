@@ -48,6 +48,7 @@ interface TimelinePointInspectorProps {
   readonly privacyMode: boolean;
   readonly isCashEnabled?: boolean;
   readonly isInvestmentEnabled?: boolean;
+  /** En pantalla completa se acopla en flujo dentro del cajón inferior sin tapar el gráfico */
   readonly fullscreenMode?: boolean;
   readonly onToggleAsset?: (assetId: string) => void;
   readonly onClose: () => void;
@@ -68,8 +69,9 @@ export const TimelinePointInspector = memo(function TimelinePointInspector({
   const wrapperRef = useRef<HTMLDivElement | null>(null);
   const [containerMaxHeightPx, setContainerMaxHeightPx] = useState<number>(420);
 
-  // Calcula la altura máxima solo en resize/cambio de layout (sin reflows en cada scroll)
+  // En modo normal calcula la altura máxima disponible; en fullscreen la fija el cajón padre
   useEffect(() => {
+    if (fullscreenMode) return;
     let rafId = 0;
 
     const updateMaxHeight = () => {
@@ -78,19 +80,6 @@ export const TimelinePointInspector = memo(function TimelinePointInspector({
       if (!el || typeof window === 'undefined') return;
 
       const vv = window.visualViewport;
-      const viewportH = vv ? vv.height : window.innerHeight;
-
-      if (fullscreenMode) {
-        const fsMax = Math.max(
-          170,
-          Math.min(isDesktop ? 500 : 440, Math.floor(viewportH * 0.54)),
-        );
-        setContainerMaxHeightPx((prev) =>
-          Math.abs(prev - fsMax) >= 4 ? fsMax : prev,
-        );
-        return;
-      }
-
       let effectiveBottom = vv ? vv.offsetTop + vv.height : window.innerHeight;
 
       let ancestor = el.parentElement;
@@ -225,10 +214,10 @@ export const TimelinePointInspector = memo(function TimelinePointInspector({
         text: formatCompactEur(investVsCash.total, privacyMode),
         subtext: 'PATRIMONIO',
         left: 'center',
-        top: '39%',
+        top: fullscreenMode ? '37%' : '39%',
         itemGap: 2,
         textStyle: {
-          fontSize: 13,
+          fontSize: fullscreenMode ? 12 : 13,
           fontWeight: 700,
           color: textPrimary,
           fontFamily: 'JetBrains Mono, monospace',
@@ -261,7 +250,7 @@ export const TimelinePointInspector = memo(function TimelinePointInspector({
         },
       ],
     };
-  }, [categoryBreakdown, investVsCash.total, isDark, privacyMode]);
+  }, [categoryBreakdown, fullscreenMode, investVsCash.total, isDark, privacyMode]);
 
   const investVsCashDonutOption = useMemo<EChartsOption>(() => {
     const textPrimary = isDark ? '#f8fafc' : '#0f172a';
@@ -318,10 +307,10 @@ export const TimelinePointInspector = memo(function TimelinePointInspector({
         ),
         subtext: showCashCenter ? 'EFECTIVO' : 'INVERTIDO',
         left: 'center',
-        top: '39%',
+        top: fullscreenMode ? '37%' : '39%',
         itemGap: 2,
         textStyle: {
-          fontSize: 14,
+          fontSize: fullscreenMode ? 12 : 14,
           fontWeight: 700,
           color: textPrimary,
           fontFamily: 'JetBrains Mono, monospace',
@@ -350,12 +339,20 @@ export const TimelinePointInspector = memo(function TimelinePointInspector({
         },
       ],
     };
-  }, [investVsCash, isCashEnabled, isDark, isInvestmentEnabled, privacyMode]);
+  }, [
+    fullscreenMode,
+    investVsCash,
+    isCashEnabled,
+    isDark,
+    isInvestmentEnabled,
+    privacyMode,
+  ]);
 
   const hasPositiveTotal = investVsCash.total > 0;
   const hasAnyToggleable = Boolean(
     onToggleAsset && data.rows.some((r) => r.toggleable !== false),
   );
+  const donutHeight = fullscreenMode ? 115 : 145;
 
   return (
     <div
@@ -365,16 +362,22 @@ export const TimelinePointInspector = memo(function TimelinePointInspector({
       data-chart-inspector="true"
       data-highlight-keep="true"
       onPointerDown={(e) => e.stopPropagation()}
-      style={{ maxHeight: `${containerMaxHeightPx}px` }}
-      className={`absolute z-30 flex flex-col overflow-hidden rounded-2xl border border-indigo-500/40 bg-white/98 shadow-2xl dark:border-slate-700 dark:bg-slate-900/98 ${
+      style={
+        fullscreenMode ? undefined : { maxHeight: `${containerMaxHeightPx}px` }
+      }
+      className={
         fullscreenMode
-          ? 'right-2 bottom-2 left-2 sm:right-3 sm:bottom-3 sm:left-3'
-          : 'top-full right-0 left-0 mt-1.5'
-      }`}
+          ? 'flex h-full w-full flex-col overflow-hidden rounded-xl border border-indigo-500/35 bg-slate-50/90 dark:border-slate-700/90 dark:bg-slate-950/75'
+          : 'absolute top-full right-0 left-0 z-30 mt-1.5 flex flex-col overflow-hidden rounded-2xl border border-indigo-500/40 bg-white/98 shadow-2xl dark:border-slate-700 dark:bg-slate-900/98'
+      }
     >
-      {/* Cabecera fija: touch-none evita que tocar aquí arrastre el scroll de fondo y cierre el panel */}
-      <div className="flex shrink-0 touch-none items-start justify-between gap-2 border-b border-slate-100 bg-slate-50/90 px-3 py-2 select-none dark:border-slate-800 dark:bg-slate-950/85">
-        <div className="flex min-w-0 flex-1 flex-wrap items-center justify-between gap-x-3 gap-y-1">
+      {/* Cabecera fija */}
+      <div
+        className={`flex shrink-0 touch-none items-center justify-between gap-2 border-b border-slate-200/80 bg-white/90 select-none dark:border-slate-800 dark:bg-slate-900/90 ${
+          fullscreenMode ? 'px-2.5 py-1.5' : 'px-3 py-2'
+        }`}
+      >
+        <div className="flex min-w-0 flex-1 flex-wrap items-center justify-between gap-x-3 gap-y-0.5">
           <div className="flex min-w-0 flex-wrap items-center gap-1.5">
             <span className="tabular-nums-pro text-xs font-bold text-slate-900 dark:text-white">
               {data.title}
@@ -424,12 +427,16 @@ export const TimelinePointInspector = memo(function TimelinePointInspector({
           aria-label="Cerrar detalle del punto"
           className="shrink-0 rounded-md p-1 text-slate-400 hover:bg-slate-200/70 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200"
         >
-          <X className="h-4 w-4" />
+          <X className="h-3.5 w-3.5" />
         </button>
       </div>
 
-      {/* Cuerpo deslizable con overscroll-contain para no filtrar scroll al fondo */}
-      <div className="min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain touch-pan-y p-3 pb-6">
+      {/* Cuerpo deslizable con overscroll-contain */}
+      <div
+        className={`min-h-0 flex-1 overflow-y-auto overscroll-contain touch-pan-y ${
+          fullscreenMode ? 'space-y-2 p-2 pb-3' : 'space-y-3 p-3 pb-6'
+        }`}
+      >
         {data.deficitWarning && (
           <div className="flex items-center gap-1.5 rounded-lg bg-rose-500/12 px-2.5 py-1.5 text-[10px] font-semibold text-rose-700 dark:text-rose-300">
             <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-rose-500" />
@@ -438,14 +445,14 @@ export const TimelinePointInspector = memo(function TimelinePointInspector({
         )}
 
         {/* Desglose por activo (orden fijo: pulsa para activar o desactivar sin moverlo de sitio) */}
-        <div className="space-y-1.5">
-          {hasAnyToggleable && (
+        <div className="space-y-1">
+          {hasAnyToggleable && !fullscreenMode && (
             <p className="text-[10px] text-slate-400 dark:text-slate-500">
               Pulsa un activo para activarlo o desactivarlo en el gráfico
             </p>
           )}
 
-          <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2 lg:grid-cols-3">
+          <div className="grid grid-cols-1 gap-1 sm:grid-cols-2 lg:grid-cols-3">
             {data.rows.map((row) => {
               const isEnabled = row.enabled !== false;
               const canToggle = Boolean(onToggleAsset && row.toggleable !== false);
@@ -514,7 +521,7 @@ export const TimelinePointInspector = memo(function TimelinePointInspector({
                     onClick={() => onToggleAsset?.(row.id)}
                     className={`flex w-full items-center justify-between gap-2 rounded-lg border px-2 py-1 text-left text-[11px] transition-colors active:scale-[0.99] ${
                       isEnabled
-                        ? 'border-slate-200/80 bg-slate-50/70 hover:border-indigo-400/60 hover:bg-indigo-500/8 dark:border-slate-800 dark:bg-slate-950/50 dark:hover:border-indigo-500/50 dark:hover:bg-indigo-500/10'
+                        ? 'border-slate-200/80 bg-white hover:border-indigo-400/60 hover:bg-indigo-500/8 dark:border-slate-800 dark:bg-slate-900/70 dark:hover:border-indigo-500/50 dark:hover:bg-indigo-500/10'
                         : 'border-dashed border-slate-200/70 bg-transparent opacity-65 hover:border-slate-300 hover:opacity-100 dark:border-slate-800/80 dark:hover:border-slate-700'
                     }`}
                   >
@@ -537,8 +544,8 @@ export const TimelinePointInspector = memo(function TimelinePointInspector({
 
         {/* Ambas ruedas (Donut 1: Distribución por Categoría · Donut 2: Inversión vs. Efectivo) */}
         {hasPositiveTotal && (
-          <div className="grid grid-cols-1 gap-3 border-t border-slate-100 pt-3 md:grid-cols-2 dark:border-slate-800">
-            <div className="rounded-xl border border-slate-200/80 bg-slate-50/70 p-2.5 dark:border-slate-800 dark:bg-slate-950/60">
+          <div className="grid grid-cols-1 gap-2.5 border-t border-slate-200/70 pt-2.5 md:grid-cols-2 dark:border-slate-800">
+            <div className="rounded-xl border border-slate-200/80 bg-white/90 p-2 dark:border-slate-800 dark:bg-slate-900/75">
               <div className="mb-1 flex items-center justify-between">
                 <h4 className="text-[11px] font-semibold text-slate-900 dark:text-white">
                   Distribución por Categoría
@@ -548,7 +555,10 @@ export const TimelinePointInspector = memo(function TimelinePointInspector({
                 </span>
               </div>
 
-              <EChartCanvas option={categoryDonutOption} height={145} />
+              <EChartCanvas
+                option={categoryDonutOption}
+                height={donutHeight}
+              />
 
               <div className="mt-1.5 flex flex-wrap gap-1">
                 {categoryBreakdown.map((item) => (
@@ -569,7 +579,7 @@ export const TimelinePointInspector = memo(function TimelinePointInspector({
               </div>
             </div>
 
-            <div className="rounded-xl border border-slate-200/80 bg-slate-50/70 p-2.5 dark:border-slate-800 dark:bg-slate-950/60">
+            <div className="rounded-xl border border-slate-200/80 bg-white/90 p-2 dark:border-slate-800 dark:bg-slate-900/75">
               <div className="mb-1 flex items-center justify-between">
                 <h4 className="text-[11px] font-semibold text-slate-900 dark:text-white">
                   Inversión vs. Efectivo
@@ -579,7 +589,10 @@ export const TimelinePointInspector = memo(function TimelinePointInspector({
                 </span>
               </div>
 
-              <EChartCanvas option={investVsCashDonutOption} height={145} />
+              <EChartCanvas
+                option={investVsCashDonutOption}
+                height={donutHeight}
+              />
 
               <div className="mt-1.5 grid grid-cols-2 gap-1.5">
                 <div

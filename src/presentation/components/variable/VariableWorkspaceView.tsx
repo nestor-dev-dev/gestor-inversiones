@@ -17,6 +17,7 @@ import {
   History,
   Info,
   Layers,
+  ListChecks,
   Lock,
   Maximize2,
   Minimize2,
@@ -106,6 +107,8 @@ interface VariableWorkspaceViewProps {
     tone?: 'success' | 'error' | 'info',
   ) => void;
 }
+
+type FullscreenDrawerTab = 'closed' | 'controls' | 'assets';
 
 interface ComparedRangeAssetDelta {
   readonly id: string;
@@ -495,9 +498,10 @@ export function VariableWorkspaceView({
       : true,
   );
 
-  // Modo pantalla completa del gráfico (móvil y PC) con barra inferior rápida + cajón de ajustes
+  // Modo pantalla completa del gráfico con cajón inferior de altura fija (0% del gráfico tapado)
   const [isFullscreen, setIsFullscreen] = useState(false);
-  const [fullscreenDrawerOpen, setFullscreenDrawerOpen] = useState(false);
+  const [fullscreenDrawerTab, setFullscreenDrawerTab] =
+    useState<FullscreenDrawerTab>('closed');
 
   // Cabecera inteligente: evita saltos de línea convirtiendo los 3 botones en desplegable solo cuando no caben
   const [isHeaderCollapsed, setIsHeaderCollapsed] = useState<boolean>(() =>
@@ -646,7 +650,7 @@ export function VariableWorkspaceView({
         !isTaxModalOpen
       ) {
         setIsFullscreen(false);
-        setFullscreenDrawerOpen(false);
+        setFullscreenDrawerTab('closed');
       }
     };
 
@@ -659,9 +663,28 @@ export function VariableWorkspaceView({
 
   const handleToggleFullscreen = useCallback(() => {
     setIsHeaderMenuOpen(false);
-    setFullscreenDrawerOpen(false);
-    setIsFullscreen((prev) => !prev);
-  }, []);
+    setIsFullscreen((prev) => {
+      const next = !prev;
+      setFullscreenDrawerTab(next && isDesktop ? 'controls' : 'closed');
+      return next;
+    });
+  }, [isDesktop]);
+
+  const handleToggleFullscreenDrawerTab = useCallback(
+    (tab: 'controls' | 'assets') => {
+      const hadPinnedInspector = pinnedAxisValue !== null;
+      if (hadPinnedInspector || hoveredAxisValue !== null) {
+        setPinnedAxisValue(null);
+        setHoveredAxisValue(null);
+        setClearPointerToken((t) => t + 1);
+      }
+      setFullscreenDrawerTab((prev) => {
+        if (hadPinnedInspector) return tab;
+        return prev === tab ? 'closed' : tab;
+      });
+    },
+    [hoveredAxisValue, pinnedAxisValue],
+  );
 
   const getActiveScrollTop = useCallback((): number => {
     if (isDesktop && rightColumnRef.current) {
@@ -1194,7 +1217,7 @@ export function VariableWorkspaceView({
   const scrollToElement = useCallback(
     (id: string) => {
       setIsFullscreen(false);
-      setFullscreenDrawerOpen(false);
+      setFullscreenDrawerTab('closed');
       window.requestAnimationFrame(() => {
         const el = document.getElementById(id);
         if (!el) return;
@@ -2986,6 +3009,23 @@ export function VariableWorkspaceView({
           ? 'border-rose-500/35 bg-rose-500/12 text-rose-700 dark:text-rose-300'
           : 'border-slate-200 bg-slate-100 text-slate-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300';
 
+  const hasSalaryBucketOption =
+    simulatedProjection.monthlyInvertibleTodayEur > 0 ||
+    simulationPlan.operations.length > 0;
+  const totalToggleableAssetsCount =
+    performanceSummary.items.length + (hasSalaryBucketOption ? 1 : 0);
+  const enabledAssetsCount =
+    enabledHoldingIds.size +
+    (hasSalaryBucketOption && isSalaryCashEnabled ? 1 : 0);
+
+  // En pantalla completa: el inspector se acopla en el mismo cajón fijo (sin tapar el gráfico ni cambiar altura en hover)
+  const showFullscreenInspector =
+    isFullscreen &&
+    Boolean(inspectedPoint) &&
+    (pinnedAxisValue !== null || fullscreenDrawerTab !== 'closed');
+  const isFullscreenSlotVisible =
+    isFullscreen && (showFullscreenInspector || fullscreenDrawerTab !== 'closed');
+
   const firstDeficit = simulatedProjection.deficits[0];
 
   const isCashEnabledInChart = useMemo(() => {
@@ -3303,8 +3343,7 @@ export function VariableWorkspaceView({
               );
             })}
 
-            {(simulatedProjection.monthlyInvertibleTodayEur > 0 ||
-              simulationPlan.operations.length > 0) && (
+            {hasSalaryBucketOption && (
               <label
                 className={`flex cursor-pointer items-center justify-between gap-2.5 px-3 py-2.5 transition-colors select-none sm:gap-3 sm:px-4 sm:py-3 ${
                   isSalaryCashEnabled
@@ -3372,6 +3411,7 @@ export function VariableWorkspaceView({
       handleSelectInvestmentsOnly,
       handleToggleHolding,
       handleToggleSalaryCash,
+      hasSalaryBucketOption,
       holdingColors,
       inflationRatePct,
       isSalaryCashEnabled,
@@ -3382,7 +3422,6 @@ export function VariableWorkspaceView({
       selectedShareOfTotalPct,
       selectionCagrBadgeTone,
       simulatedProjection.monthlyInvertibleTodayEur,
-      simulationPlan.operations.length,
       spreadOverrides,
       yearRange.endYear,
       yearRange.startYear,
@@ -4046,8 +4085,7 @@ export function VariableWorkspaceView({
                   }`}
                 >
                   <p className="text-xs font-semibold text-slate-700 dark:text-slate-200">
-                    Activa al menos un activo en la lista inferior para verlo en
-                    el gráfico
+                    Activa al menos un activo para verlo en el gráfico
                   </p>
                   <button
                     type="button"
@@ -4107,41 +4145,252 @@ export function VariableWorkspaceView({
 
               {/* SECCIONES 2 Y 3 UNIFICADAS */}
               {isFullscreen ? (
-                /* En Pantalla Completa: margen inferior compacto con 1-tap toggles + cajón de ajustes y ventana */
+                /* En Pantalla Completa: cajón inferior de altura fija (Inspector / Activos / Ajustes) + barra rápida */
                 <div className="mt-2 shrink-0 border-t border-slate-200/80 pt-2 dark:border-slate-800/80">
-                  {fullscreenDrawerOpen && (
-                    <div className="mb-2 max-h-[42dvh] space-y-2 overflow-y-auto overscroll-contain pr-0.5">
-                      <VariableControlsBar
-                        holdings={performanceSummary.items.map(
-                          (i) => i.holding,
-                        )}
-                        isAccumulated={isAccumulated}
-                        onToggleAccumulated={handleToggleAccumulated}
-                        applyFees={applyFees}
-                        onToggleFees={() => setApplyFees((prev) => !prev)}
-                        feeOverrides={feeOverrides}
-                        onChangeFeeOverride={handleChangeFeeOverride}
-                        onResetFeeOverrides={handleResetFeeOverrides}
-                        spreadOverrides={spreadOverrides}
-                        onChangeSpreadOverride={handleChangeSpreadOverride}
-                        onResetSpreadOverrides={handleResetSpreadOverrides}
-                        applyInflation={applyInflation}
-                        onToggleInflation={() =>
-                          setApplyInflation((prev) => !prev)
-                        }
-                        inflationRatePct={inflationRatePct}
-                        onChangeInflationRate={setInflationRatePct}
-                      />
+                  {isFullscreenSlotVisible && (
+                    <div className="mb-2 h-[225px] sm:h-[235px]">
+                      {showFullscreenInspector && inspectedPoint ? (
+                        <TimelinePointInspector
+                          data={inspectedPoint}
+                          isPinned={pinnedAxisValue !== null}
+                          isDark={isDark}
+                          isDesktop={isDesktop}
+                          privacyMode={privacyMode}
+                          isCashEnabled={isCashEnabledInChart}
+                          isInvestmentEnabled={isInvestmentEnabledInChart}
+                          fullscreenMode
+                          onToggleAsset={handleToggleAssetFromInspector}
+                          onClose={dismissInspector}
+                        />
+                      ) : fullscreenDrawerTab === 'assets' ? (
+                        <div className="flex h-full flex-col overflow-hidden rounded-xl border border-slate-200/90 bg-slate-50/85 dark:border-slate-800 dark:bg-slate-950/70">
+                          {/* Cabecera del panel Activos con Media anual + 4 botones rápidos */}
+                          <div className="flex shrink-0 flex-wrap items-center justify-between gap-1.5 border-b border-slate-200/80 bg-white/90 px-2.5 py-1.5 dark:border-slate-800 dark:bg-slate-900/90">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="text-[11px] font-bold text-slate-900 dark:text-white">
+                                Activos ({enabledAssetsCount}/
+                                {totalToggleableAssetsCount})
+                              </span>
+                              <span
+                                title="Media anual ponderada (CAGR) de los activos marcados"
+                                className={`tabular-nums-pro inline-flex items-center gap-0.5 rounded-full border px-1.5 py-0 text-[10px] font-bold ${selectionCagrBadgeTone}`}
+                              >
+                                {activeSelectionWeightedCagr !== null &&
+                                  activeSelectionWeightedCagr > 0.05 && (
+                                    <TrendingUp className="h-2.5 w-2.5 shrink-0" />
+                                  )}
+                                {activeSelectionWeightedCagr !== null &&
+                                  activeSelectionWeightedCagr < -0.05 && (
+                                    <TrendingDown className="h-2.5 w-2.5 shrink-0" />
+                                  )}
+                                <span>
+                                  Media:{' '}
+                                  {activeSelectionWeightedCagr !== null
+                                    ? `${formatSignedPct(activeSelectionWeightedCagr)}/a`
+                                    : '—'}
+                                </span>
+                              </span>
+                              <span
+                                title={`${formatEur(selectedAmountEur, privacyMode)} de ${formatEur(performanceSummary.totalAmountEur, privacyMode)}`}
+                                className="tabular-nums-pro hidden rounded-full border border-indigo-500/35 bg-indigo-500/12 px-1.5 py-0 text-[10px] font-semibold text-indigo-700 sm:inline-flex dark:text-indigo-300"
+                              >
+                                {formatPercent(selectedShareOfTotalPct, 1)} del
+                                total
+                              </span>
+                            </div>
 
-                      <DualYearRangeSlider
-                        minYear={minYear}
-                        maxYear={maxYear}
-                        value={yearRange}
-                        onChange={handleYearRangeChange}
-                      />
+                            <div className="flex flex-wrap items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={handleSelectInvestmentsOnly}
+                                className="rounded-md border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-[10px] font-semibold text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700"
+                              >
+                                Solo inversiones
+                              </button>
+                              <button
+                                type="button"
+                                onClick={handleSelectCashOnly}
+                                className="rounded-md border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-[10px] font-semibold text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700"
+                              >
+                                Solo efectivo
+                              </button>
+                              <button
+                                type="button"
+                                onClick={handleSelectAllHoldings}
+                                className="rounded-md border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-[10px] font-semibold text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700"
+                              >
+                                Todos
+                              </button>
+                              <button
+                                type="button"
+                                onClick={handleClearAllHoldings}
+                                className="rounded-md border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-[10px] font-semibold text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700"
+                              >
+                                Ninguno
+                              </button>
+                            </div>
+                          </div>
+
+                          {/* Cuadrícula deslizable de todos los activos para activar/desactivar */}
+                          <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-2">
+                            {performanceSummary.items.length === 0 &&
+                            !hasSalaryBucketOption ? (
+                              <p className="py-6 text-center text-xs text-slate-500 dark:text-slate-400">
+                                Aún no tienes posiciones en tu cartera.
+                              </p>
+                            ) : (
+                              <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2 lg:grid-cols-3">
+                                {performanceSummary.items.map((item) => {
+                                  const catMeta =
+                                    CATEGORY_METADATA[item.holding.category];
+                                  const lineColor =
+                                    holdingColors.get(item.holding.id) ??
+                                    catMeta.color;
+                                  const checked = enabledHoldingIds.has(
+                                    item.holding.id,
+                                  );
+                                  const cagr = item.result.cagrPct;
+                                  const cagrTone =
+                                    cagr === null
+                                      ? 'text-slate-400 dark:text-slate-500'
+                                      : cagr > 0.05
+                                        ? 'text-emerald-600 dark:text-emerald-400'
+                                        : cagr < -0.05
+                                          ? 'text-rose-600 dark:text-rose-400'
+                                          : 'text-slate-600 dark:text-slate-300';
+
+                                  return (
+                                    <label
+                                      key={`fs-asset-${item.holding.id}`}
+                                      className={`flex cursor-pointer items-center justify-between gap-2 rounded-lg border px-2 py-1.5 text-[11px] transition-colors select-none ${
+                                        checked
+                                          ? 'border-slate-200/90 bg-white hover:border-indigo-400/60 dark:border-slate-800 dark:bg-slate-900/80 dark:hover:border-indigo-500/50'
+                                          : 'border-dashed border-slate-200/70 bg-transparent opacity-55 hover:opacity-90 dark:border-slate-800/80'
+                                      }`}
+                                    >
+                                      <span className="flex min-w-0 items-center gap-1.5">
+                                        <input
+                                          type="checkbox"
+                                          checked={checked}
+                                          onChange={() =>
+                                            handleToggleHolding(item.holding)
+                                          }
+                                          aria-label={`Mostrar ${item.holding.name} en el gráfico`}
+                                          className="h-3.5 w-3.5 shrink-0 rounded border-slate-300 accent-indigo-600"
+                                        />
+                                        <span
+                                          className="h-2 w-2 shrink-0 rounded-full"
+                                          style={{ backgroundColor: lineColor }}
+                                        />
+                                        <span className="min-w-0">
+                                          <span className="block truncate font-semibold text-slate-800 dark:text-slate-100">
+                                            {item.holding.name}
+                                          </span>
+                                          <span className="tabular-nums-pro block truncate text-[9px] text-slate-400 dark:text-slate-500">
+                                            {catMeta.shortLabel} ·{' '}
+                                            {formatCompactEur(
+                                              item.holding.amountEur,
+                                              privacyMode,
+                                            )}
+                                          </span>
+                                        </span>
+                                      </span>
+
+                                      <span
+                                        className={`tabular-nums-pro shrink-0 text-[11px] font-bold ${cagrTone}`}
+                                      >
+                                        {cagr !== null
+                                          ? `${formatSignedPct(cagr, 1)}/a`
+                                          : '—'}
+                                      </span>
+                                    </label>
+                                  );
+                                })}
+
+                                {hasSalaryBucketOption && (
+                                  <label
+                                    className={`flex cursor-pointer items-center justify-between gap-2 rounded-lg border px-2 py-1.5 text-[11px] transition-colors select-none ${
+                                      isSalaryCashEnabled
+                                        ? 'border-slate-200/90 bg-white hover:border-indigo-400/60 dark:border-slate-800 dark:bg-slate-900/80 dark:hover:border-indigo-500/50'
+                                        : 'border-dashed border-slate-200/70 bg-transparent opacity-55 hover:opacity-90 dark:border-slate-800/80'
+                                    }`}
+                                  >
+                                    <span className="flex min-w-0 items-center gap-1.5">
+                                      <input
+                                        type="checkbox"
+                                        checked={isSalaryCashEnabled}
+                                        onChange={handleToggleSalaryCash}
+                                        aria-label={`Mostrar ${SALARY_CASH_NAME} en el gráfico`}
+                                        className="h-3.5 w-3.5 shrink-0 rounded border-slate-300 accent-indigo-600"
+                                      />
+                                      <span className="h-2 w-2 shrink-0 rounded-full bg-slate-500" />
+                                      <span className="min-w-0">
+                                        <span className="block truncate font-semibold text-slate-800 dark:text-slate-100">
+                                          {SALARY_CASH_NAME}
+                                        </span>
+                                        <span className="tabular-nums-pro block truncate text-[9px] text-slate-400 dark:text-slate-500">
+                                          Sueldo ·{' '}
+                                          {formatCompactEur(
+                                            simulatedProjection.monthlyInvertibleTodayEur,
+                                            privacyMode,
+                                          )}
+                                          /m
+                                        </span>
+                                      </span>
+                                    </span>
+
+                                    <span className="tabular-nums-pro shrink-0 text-[11px] font-bold text-slate-500 dark:text-slate-400">
+                                      {applyInflation
+                                        ? `${formatSignedPct(
+                                            (1 / (1 + inflationRatePct / 100) -
+                                              1) *
+                                              100,
+                                            1,
+                                          )}/a`
+                                        : '0,0%/a'}
+                                    </span>
+                                  </label>
+                                )}
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                      ) : (
+                        <div className="h-full space-y-2 overflow-y-auto overscroll-contain pr-0.5">
+                          <VariableControlsBar
+                            holdings={performanceSummary.items.map(
+                              (i) => i.holding,
+                            )}
+                            isAccumulated={isAccumulated}
+                            onToggleAccumulated={handleToggleAccumulated}
+                            applyFees={applyFees}
+                            onToggleFees={() => setApplyFees((prev) => !prev)}
+                            feeOverrides={feeOverrides}
+                            onChangeFeeOverride={handleChangeFeeOverride}
+                            onResetFeeOverrides={handleResetFeeOverrides}
+                            spreadOverrides={spreadOverrides}
+                            onChangeSpreadOverride={handleChangeSpreadOverride}
+                            onResetSpreadOverrides={handleResetSpreadOverrides}
+                            applyInflation={applyInflation}
+                            onToggleInflation={() =>
+                              setApplyInflation((prev) => !prev)
+                            }
+                            inflationRatePct={inflationRatePct}
+                            onChangeInflationRate={setInflationRatePct}
+                          />
+
+                          <DualYearRangeSlider
+                            minYear={minYear}
+                            maxYear={maxYear}
+                            value={yearRange}
+                            onChange={handleYearRangeChange}
+                          />
+                        </div>
+                      )}
                     </div>
                   )}
 
+                  {/* Barra inferior compacta con controles rápidos + Media anual esperada + pestañas Activos / Ajustes */}
                   <div className="flex flex-wrap items-center justify-between gap-1.5">
                     <div className="flex flex-wrap items-center gap-1">
                       <button
@@ -4185,28 +4434,92 @@ export function VariableWorkspaceView({
                         <Flame className="h-3 w-3 shrink-0" />
                         <span>IPC {inflationRatePct}%</span>
                       </button>
+
+                      {performanceSummary.items.length > 0 && (
+                        <span
+                          title={`Media anual esperada (CAGR) sobre ${formatEur(selectedAmountEur, privacyMode)} (${formatPercent(selectedShareOfTotalPct, 1)} del total)`}
+                          className={`tabular-nums-pro inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-bold sm:text-[11px] ${selectionCagrBadgeTone}`}
+                        >
+                          {activeSelectionWeightedCagr !== null &&
+                            activeSelectionWeightedCagr > 0.05 && (
+                              <TrendingUp className="h-3 w-3 shrink-0" />
+                            )}
+                          {activeSelectionWeightedCagr !== null &&
+                            activeSelectionWeightedCagr < -0.05 && (
+                              <TrendingDown className="h-3 w-3 shrink-0" />
+                            )}
+                          <span>
+                            Media:{' '}
+                            {activeSelectionWeightedCagr !== null
+                              ? `${formatSignedPct(activeSelectionWeightedCagr)}/a`
+                              : '—'}
+                          </span>
+                        </span>
+                      )}
                     </div>
 
-                    <button
-                      type="button"
-                      aria-expanded={fullscreenDrawerOpen}
-                      onClick={() => setFullscreenDrawerOpen((prev) => !prev)}
-                      className={`tabular-nums-pro inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[10px] font-semibold transition-colors sm:text-[11px] ${
-                        fullscreenDrawerOpen
-                          ? 'border-indigo-500/60 bg-indigo-500/15 text-indigo-700 dark:text-indigo-200'
-                          : 'border-slate-200 bg-slate-50 text-slate-700 hover:border-indigo-400/60 dark:border-slate-700 dark:bg-slate-800/80 dark:text-slate-200'
-                      }`}
-                    >
-                      <SlidersHorizontal className="h-3 w-3 shrink-0 text-indigo-500" />
-                      <span>
-                        {yearRange.startYear}–{yearRange.endYear}
-                      </span>
-                      <ChevronDown
-                        className={`h-3.5 w-3.5 transition-transform duration-150 ${
-                          fullscreenDrawerOpen ? '' : 'rotate-180'
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        aria-expanded={
+                          !showFullscreenInspector &&
+                          fullscreenDrawerTab === 'assets'
+                        }
+                        onClick={() =>
+                          handleToggleFullscreenDrawerTab('assets')
+                        }
+                        className={`tabular-nums-pro inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[10px] font-semibold transition-colors sm:text-[11px] ${
+                          !showFullscreenInspector &&
+                          fullscreenDrawerTab === 'assets'
+                            ? 'border-indigo-500/60 bg-indigo-500/15 text-indigo-700 dark:text-indigo-200'
+                            : 'border-slate-200 bg-slate-50 text-slate-700 hover:border-indigo-400/60 dark:border-slate-700 dark:bg-slate-800/80 dark:text-slate-200'
                         }`}
-                      />
-                    </button>
+                      >
+                        <ListChecks className="h-3 w-3 shrink-0 text-indigo-500" />
+                        <span>
+                          Activos ({enabledAssetsCount}/
+                          {totalToggleableAssetsCount})
+                        </span>
+                        <ChevronDown
+                          className={`h-3.5 w-3.5 transition-transform duration-150 ${
+                            !showFullscreenInspector &&
+                            fullscreenDrawerTab === 'assets'
+                              ? ''
+                              : 'rotate-180'
+                          }`}
+                        />
+                      </button>
+
+                      <button
+                        type="button"
+                        aria-expanded={
+                          !showFullscreenInspector &&
+                          fullscreenDrawerTab === 'controls'
+                        }
+                        onClick={() =>
+                          handleToggleFullscreenDrawerTab('controls')
+                        }
+                        className={`tabular-nums-pro inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[10px] font-semibold transition-colors sm:text-[11px] ${
+                          !showFullscreenInspector &&
+                          fullscreenDrawerTab === 'controls'
+                            ? 'border-indigo-500/60 bg-indigo-500/15 text-indigo-700 dark:text-indigo-200'
+                            : 'border-slate-200 bg-slate-50 text-slate-700 hover:border-indigo-400/60 dark:border-slate-700 dark:bg-slate-800/80 dark:text-slate-200'
+                        }`}
+                      >
+                        <SlidersHorizontal className="h-3 w-3 shrink-0 text-indigo-500" />
+                        <span>
+                          {yearRange.startYear}–{yearRange.endYear}
+                        </span>
+                        <ChevronDown
+                          className={`h-3.5 w-3.5 transition-transform duration-150 ${
+                            !showFullscreenInspector &&
+                            fullscreenDrawerTab === 'controls'
+                              ? ''
+                              : 'rotate-180'
+                          }`}
+                        />
+                      </button>
+                    </div>
                   </div>
                 </div>
               ) : (
@@ -4288,8 +4601,8 @@ export function VariableWorkspaceView({
                 </div>
               )}
 
-              {/* INSPECTOR EXTERNO PERSISTENTE CON TOGGLE DE ACTIVOS EN ORDEN FIJO Y 2 DONUTS */}
-              {inspectedPoint && (
+              {/* INSPECTOR EXTERNO PERSISTENTE SOLO EN MODO NORMAL (en fullscreen va acoplado en el cajón inferior) */}
+              {!isFullscreen && inspectedPoint && (
                 <TimelinePointInspector
                   data={inspectedPoint}
                   isPinned={pinnedAxisValue !== null}
@@ -4298,7 +4611,6 @@ export function VariableWorkspaceView({
                   privacyMode={privacyMode}
                   isCashEnabled={isCashEnabledInChart}
                   isInvestmentEnabled={isInvestmentEnabledInChart}
-                  fullscreenMode={isFullscreen}
                   onToggleAsset={handleToggleAssetFromInspector}
                   onClose={dismissInspector}
                 />
