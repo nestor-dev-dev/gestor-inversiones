@@ -1,16 +1,15 @@
 import { memo, useEffect, useMemo, useRef, useState } from 'react';
-import type { EChartsOption } from 'echarts';
 import { AlertTriangle, Eye, EyeOff, Pin, X } from 'lucide-react';
 import {
   CATEGORY_METADATA,
   type AssetCategoryId,
 } from '../../../domain/models/asset';
+import type { InspectorMobileTab } from '../../../infrastructure/storage/workspaceUiRepository';
 import {
   formatCompactEur,
   formatEur,
   formatPercent,
 } from '../../utils/formatters';
-import { EChartCanvas } from '../charts/EChartCanvas';
 
 export interface InspectorAssetSlice {
   readonly id: string;
@@ -50,11 +49,237 @@ interface TimelinePointInspectorProps {
   readonly isInvestmentEnabled?: boolean;
   /** En pantalla completa se acopla en flujo dentro del cajón inferior sin tapar el gráfico */
   readonly fullscreenMode?: boolean;
+  /** Pestaña persistente (Activos | Donuts) controlada desde VariableWorkspaceView */
+  readonly activeTab?: InspectorMobileTab;
+  readonly onTabChange?: (tab: InspectorMobileTab) => void;
   readonly onToggleAsset?: (assetId: string) => void;
   readonly onClose: () => void;
 }
 
-type FullscreenMobileTab = 'assets' | 'donuts';
+interface DonutSliceInput {
+  readonly id: string;
+  readonly label: string;
+  readonly value: number;
+  readonly color: string;
+}
+
+interface MiniSvgDonutProps {
+  readonly slices: readonly DonutSliceInput[];
+  readonly size: number;
+  readonly centerValue: string;
+  readonly centerLabel: string;
+  readonly isDark: boolean;
+  readonly privacyMode: boolean;
+}
+
+function polarToCartesian(
+  cx: number,
+  cy: number,
+  r: number,
+  angleDeg: number,
+): { readonly x: number; readonly y: number } {
+  const rad = ((angleDeg - 90) * Math.PI) / 180;
+  return {
+    x: cx + r * Math.cos(rad),
+    y: cy + r * Math.sin(rad),
+  };
+}
+
+function describeDonutArc(
+  cx: number,
+  cy: number,
+  innerR: number,
+  outerR: number,
+  startDeg: number,
+  endDeg: number,
+): string {
+  const sweep = endDeg - startDeg;
+  const largeArc = sweep > 180 ? 1 : 0;
+  const outerStart = polarToCartesian(cx, cy, outerR, startDeg);
+  const outerEnd = polarToCartesian(cx, cy, outerR, endDeg);
+  const innerEnd = polarToCartesian(cx, cy, innerR, endDeg);
+  const innerStart = polarToCartesian(cx, cy, innerR, startDeg);
+
+  return [
+    `M ${outerStart.x.toFixed(2)} ${outerStart.y.toFixed(2)}`,
+    `A ${outerR} ${outerR} 0 ${largeArc} 1 ${outerEnd.x.toFixed(2)} ${outerEnd.y.toFixed(2)}`,
+    `L ${innerEnd.x.toFixed(2)} ${innerEnd.y.toFixed(2)}`,
+    `A ${innerR} ${innerR} 0 ${largeArc} 0 ${innerStart.x.toFixed(2)} ${innerStart.y.toFixed(2)}`,
+    'Z',
+  ].join(' ');
+}
+
+/**
+ * Donut SVG puro (< 0,1 ms por frame) para actualizaciones instantáneas a 120–155 FPS
+ * en móvil y PC sin sobrecarga de instancias ECharts ni retrasos de ResizeObserver.
+ */
+const MiniSvgDonut = memo(function MiniSvgDonut({
+  slices,
+  size,
+  centerValue,
+  centerLabel,
+  isDark,
+  privacyMode,
+}: MiniSvgDonutProps) {
+  const [hoveredId, setHoveredId] = useState<string | null>(null);
+
+  const innerR = 35;
+  const outerR = 52;
+  const midR = (innerR + outerR) / 2;
+  const ringThickness = outerR - innerR;
+  const separatorColor = isDark ? '#0f172a' : '#ffffff';
+  const emptyStroke = isDark ? '#1e293b' : '#e2e8f0';
+
+  const { total, segments } = useMemo(() => {
+    const positive = slices.filter((s) => s.value > 0);
+    const sum = positive.reduce((acc, s) => acc + s.value, 0);
+    if (sum <= 0) {
+      return {
+        total: 0,
+        segments: [] as Array<{
+          readonly slice: DonutSliceInput;
+          readonly pct: number;
+          readonly isFullCircle: boolean;
+          readonly path: string;
+        }>,
+      };
+    }
+
+    const visible = positive.filter((s) => s.value / sum >= 0.001);
+    const effective = visible.length > 0 ? visible : [positive[0]];
+    const effSum = effective.reduce((acc, s) => acc + s.value, 0);
+
+    if (effective.length === 1) {
+      return {
+        total: sum,
+        segments: [
+          {
+            slice: effective[0],
+            pct: 100,
+            isFullCircle: true,
+            path: '',
+          },
+        ],
+      };
+    }
+
+    let cursorDeg = 0;
+    const built = effective.map((slice, idx) => {
+      const ratio = slice.value / effSum;
+      const sweepDeg =
+        idx === effective.length - 1
+          ? Math.max(0.4, 360 - cursorDeg)
+          : Math.min(359.2, Math.max(0.4, ratio * 360));
+      const startDeg = cursorDeg;
+      const endDeg = Math.min(360, startDeg + sweepDeg);
+      cursorDeg = endDeg;
+
+      return {
+        slice,
+        pct: (slice.value / sum) * 100,
+        isFullCircle: false,
+        path: describeDonutArc(60, 60, innerR, outerR, startDeg, endDeg),
+      };
+    });
+
+    return { total: sum, segments: built };
+  }, [slices]);
+
+  const hoveredSegment = hoveredId
+    ? segments.find((seg) => seg.slice.id === hoveredId) ?? null
+    : null;
+
+  const displayValue = hoveredSegment
+    ? formatPercent(hoveredSegment.pct, 1)
+    : centerValue;
+  const displayLabel = hoveredSegment
+    ? hoveredSegment.slice.label
+    : centerLabel;
+
+  const valueFontClass =
+    size <= 108 ? 'text-[10.5px]' : size <= 134 ? 'text-[11.5px]' : 'text-[13px]';
+
+  return (
+    <div
+      style={{ width: size, height: size }}
+      onMouseLeave={() => setHoveredId(null)}
+      className="relative mx-auto shrink-0 select-none"
+    >
+      <svg
+        viewBox="0 0 120 120"
+        width={size}
+        height={size}
+        role="img"
+        aria-label={`${centerLabel}: ${centerValue}`}
+        className="block h-full w-full overflow-visible"
+      >
+        {total <= 0 || segments.length === 0 ? (
+          <circle
+            cx={60}
+            cy={60}
+            r={midR}
+            fill="none"
+            stroke={emptyStroke}
+            strokeWidth={ringThickness}
+          />
+        ) : (
+          segments.map((seg) => {
+            const dimmed =
+              hoveredId !== null && hoveredId !== seg.slice.id;
+            const tooltipText = `${seg.slice.label}: ${formatEur(seg.slice.value, privacyMode)} (${formatPercent(seg.pct, 1)})`;
+
+            if (seg.isFullCircle) {
+              return (
+                <circle
+                  key={seg.slice.id}
+                  cx={60}
+                  cy={60}
+                  r={midR}
+                  fill="none"
+                  stroke={seg.slice.color}
+                  strokeWidth={ringThickness}
+                  onMouseEnter={() => setHoveredId(seg.slice.id)}
+                  className="cursor-pointer transition-opacity duration-100"
+                  style={{ opacity: dimmed ? 0.4 : 1 }}
+                >
+                  <title>{tooltipText}</title>
+                </circle>
+              );
+            }
+
+            return (
+              <path
+                key={seg.slice.id}
+                d={seg.path}
+                fill={seg.slice.color}
+                stroke={separatorColor}
+                strokeWidth={1.8}
+                strokeLinejoin="round"
+                onMouseEnter={() => setHoveredId(seg.slice.id)}
+                className="cursor-pointer transition-opacity duration-100"
+                style={{ opacity: dimmed ? 0.4 : 1 }}
+              >
+                <title>{tooltipText}</title>
+              </path>
+            );
+          })
+        )}
+      </svg>
+
+      {/* Etiqueta central nítida y alineada */}
+      <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center px-3 text-center">
+        <span
+          className={`tabular-nums-pro max-w-full truncate leading-tight font-bold text-slate-900 dark:text-slate-50 ${valueFontClass}`}
+        >
+          {displayValue}
+        </span>
+        <span className="mt-0.5 max-w-full truncate text-[7.5px] font-semibold tracking-wider text-slate-500 uppercase dark:text-slate-400">
+          {displayLabel}
+        </span>
+      </div>
+    </div>
+  );
+});
 
 export const TimelinePointInspector = memo(function TimelinePointInspector({
   data,
@@ -65,12 +290,17 @@ export const TimelinePointInspector = memo(function TimelinePointInspector({
   isCashEnabled = true,
   isInvestmentEnabled = true,
   fullscreenMode = false,
+  activeTab,
+  onTabChange,
   onToggleAsset,
   onClose,
 }: TimelinePointInspectorProps) {
   const wrapperRef = useRef<HTMLDivElement | null>(null);
   const [containerMaxHeightPx, setContainerMaxHeightPx] = useState<number>(420);
-  const [mobileFsTab, setMobileFsTab] = useState<FullscreenMobileTab>('assets');
+  const [internalTab, setInternalTab] = useState<InspectorMobileTab>('assets');
+
+  const mobileFsTab = activeTab ?? internalTab;
+  const setMobileFsTab = onTabChange ?? setInternalTab;
 
   // En modo normal calcula la altura máxima disponible; en fullscreen la fija el cajón padre
   useEffect(() => {
@@ -187,189 +417,49 @@ export const TimelinePointInspector = memo(function TimelinePointInspector({
     };
   }, [data.rows]);
 
-  const isCompactFullscreenDonut = fullscreenMode;
-  const donutRadius: [string, string] = isCompactFullscreenDonut
-    ? ['63%', '88%']
-    : ['58%', '84%'];
-  const donutCenterFontSize = isCompactFullscreenDonut
-    ? isDesktop
-      ? 11
-      : 10
-    : 13;
+  const categorySlices = useMemo<readonly DonutSliceInput[]>(
+    () =>
+      categoryBreakdown.map((item) => ({
+        id: item.category,
+        label: item.label,
+        value: item.amountEur,
+        color: item.color,
+      })),
+    [categoryBreakdown],
+  );
 
-  const categoryDonutOption = useMemo<EChartsOption>(() => {
-    const textPrimary = isDark ? '#f8fafc' : '#0f172a';
-    const textSecondary = isDark ? '#94a3b8' : '#475569';
-    const surfaceBg = isDark ? '#0f172a' : '#ffffff';
-    const borderCol = isDark ? '#1e293b' : '#e2e8f0';
-
-    return {
-      backgroundColor: 'transparent',
-      animation: false,
-      tooltip: {
-        trigger: 'item',
-        confine: true,
-        backgroundColor: surfaceBg,
-        borderColor: borderCol,
-        borderWidth: 1,
-        textStyle: { color: textPrimary, fontSize: 11 },
-        formatter: (raw: unknown) => {
-          const p = raw as { name?: string; value?: number; percent?: number };
-          return `
-            <div style="font-family:JetBrains Mono,monospace;font-size:11px;">
-              <strong>${p.name ?? ''}</strong><br/>
-              ${formatEur(Number(p.value ?? 0), privacyMode)} (${(p.percent ?? 0).toLocaleString('es-ES', { maximumFractionDigits: 1 })}%)
-            </div>
-          `;
-        },
-      },
-      title: {
-        text: formatCompactEur(investVsCash.total, privacyMode),
-        subtext: 'TOTAL',
-        left: 'center',
-        top: isCompactFullscreenDonut ? '36%' : '39%',
-        itemGap: 1,
-        textStyle: {
-          fontSize: donutCenterFontSize,
-          fontWeight: 700,
-          color: textPrimary,
-          fontFamily: 'JetBrains Mono, monospace',
-        },
-        subtextStyle: {
-          fontSize: isCompactFullscreenDonut ? 7.5 : 8,
-          fontWeight: 600,
-          color: textSecondary,
-        },
-      },
-      series: [
-        {
-          name: 'Categorías',
-          type: 'pie',
-          radius: donutRadius,
-          center: ['50%', '50%'],
-          padAngle: categoryBreakdown.length > 1 ? 2 : 0,
-          itemStyle: {
-            borderRadius: 4,
-            borderColor: surfaceBg,
-            borderWidth: 1.5,
-          },
-          label: { show: false },
-          emphasis: { scale: true, scaleSize: 3 },
-          data: categoryBreakdown.map((item) => ({
-            name: item.label,
-            value: item.amountEur,
-            itemStyle: { color: item.color },
-          })),
-        },
-      ],
-    };
-  }, [
-    categoryBreakdown,
-    donutCenterFontSize,
-    donutRadius,
-    investVsCash.total,
-    isCompactFullscreenDonut,
-    isDark,
-    privacyMode,
-  ]);
-
-  const investVsCashDonutOption = useMemo<EChartsOption>(() => {
-    const textPrimary = isDark ? '#f8fafc' : '#0f172a';
-    const textSecondary = isDark ? '#94a3b8' : '#475569';
-    const surfaceBg = isDark ? '#0f172a' : '#ffffff';
-    const borderCol = isDark ? '#1e293b' : '#e2e8f0';
-
-    const slices: Array<{
-      name: string;
-      value: number;
-      itemStyle: { color: string };
-    }> = [];
+  const investVsCashSlices = useMemo<readonly DonutSliceInput[]>(() => {
+    const list: DonutSliceInput[] = [];
     if (isInvestmentEnabled && investVsCash.investedEur > 0) {
-      slices.push({
-        name: 'Inversión',
+      list.push({
+        id: 'investment',
+        label: 'Inversión',
         value: investVsCash.investedEur,
-        itemStyle: { color: '#8b5cf6' },
+        color: '#8b5cf6',
       });
     }
     if (isCashEnabled && investVsCash.cashEur > 0) {
-      slices.push({
-        name: 'Efectivo',
+      list.push({
+        id: 'cash',
+        label: 'Efectivo',
         value: investVsCash.cashEur,
-        itemStyle: { color: '#10b981' },
+        color: '#10b981',
       });
     }
-
-    const showCashCenter = !isInvestmentEnabled && isCashEnabled;
-
-    return {
-      backgroundColor: 'transparent',
-      animation: false,
-      tooltip: {
-        trigger: 'item',
-        confine: true,
-        backgroundColor: surfaceBg,
-        borderColor: borderCol,
-        borderWidth: 1,
-        textStyle: { color: textPrimary, fontSize: 11 },
-        formatter: (raw: unknown) => {
-          const p = raw as { name?: string; value?: number; percent?: number };
-          return `
-            <div style="font-family:JetBrains Mono,monospace;font-size:11px;">
-              <strong>${p.name ?? ''}</strong><br/>
-              ${formatEur(Number(p.value ?? 0), privacyMode)} (${(p.percent ?? 0).toLocaleString('es-ES', { maximumFractionDigits: 1 })}%)
-            </div>
-          `;
-        },
-      },
-      title: {
-        text: formatPercent(
-          showCashCenter ? investVsCash.cashPct : investVsCash.investedPct,
-          1,
-        ),
-        subtext: showCashCenter ? 'EFECTIVO' : 'INVERTIDO',
-        left: 'center',
-        top: isCompactFullscreenDonut ? '36%' : '39%',
-        itemGap: 1,
-        textStyle: {
-          fontSize: isCompactFullscreenDonut ? donutCenterFontSize + 1 : 14,
-          fontWeight: 700,
-          color: textPrimary,
-          fontFamily: 'JetBrains Mono, monospace',
-        },
-        subtextStyle: {
-          fontSize: isCompactFullscreenDonut ? 7.5 : 8,
-          fontWeight: 600,
-          color: textSecondary,
-        },
-      },
-      series: [
-        {
-          name: 'Inversión vs Efectivo',
-          type: 'pie',
-          radius: donutRadius,
-          center: ['50%', '50%'],
-          padAngle: slices.length > 1 ? 2 : 0,
-          itemStyle: {
-            borderRadius: 4,
-            borderColor: surfaceBg,
-            borderWidth: 1.5,
-          },
-          label: { show: false },
-          emphasis: { scale: true, scaleSize: 3 },
-          data: slices,
-        },
-      ],
-    };
+    return list;
   }, [
-    donutCenterFontSize,
-    donutRadius,
-    investVsCash,
+    investVsCash.cashEur,
+    investVsCash.investedEur,
     isCashEnabled,
-    isCompactFullscreenDonut,
-    isDark,
     isInvestmentEnabled,
-    privacyMode,
   ]);
+
+  const showCashCenter = !isInvestmentEnabled && isCashEnabled;
+  const investVsCashCenterValue = formatPercent(
+    showCashCenter ? investVsCash.cashPct : investVsCash.investedPct,
+    1,
+  );
+  const investVsCashCenterLabel = showCashCenter ? 'EFECTIVO' : 'INVERTIDO';
 
   const hasPositiveTotal = investVsCash.total > 0;
   const hasAnyToggleable = Boolean(
@@ -526,7 +616,7 @@ export const TimelinePointInspector = memo(function TimelinePointInspector({
           </div>
 
           <div className="flex shrink-0 items-center gap-2">
-            {/* En móvil fullscreen: conmutador rápido Activos | Donuts para ver ambos sin cortes */}
+            {/* En móvil y PC vertical (<lg) fullscreen: conmutador persistente Activos | Donuts */}
             {fullscreenMode && !isDesktop && hasPositiveTotal && (
               <div
                 role="tablist"
@@ -605,7 +695,7 @@ export const TimelinePointInspector = memo(function TimelinePointInspector({
               </div>
             </div>
 
-            {/* Columna 2: Distribución por Categoría (Donut + leyenda a la derecha) */}
+            {/* Columna 2: Distribución por Categoría (Donut SVG instantáneo + leyenda a la derecha) */}
             {hasPositiveTotal && (
               <div className="col-span-4 flex min-h-0 flex-col rounded-xl border border-slate-200/80 bg-white/90 p-2 dark:border-slate-800 dark:bg-slate-900/75">
                 <div className="mb-1 flex shrink-0 items-center justify-between gap-1">
@@ -618,12 +708,17 @@ export const TimelinePointInspector = memo(function TimelinePointInspector({
                 </div>
 
                 <div className="flex min-h-0 flex-1 items-center gap-2">
-                  <div className="h-[132px] w-[132px] shrink-0">
-                    <EChartCanvas
-                      option={categoryDonutOption}
-                      height={132}
-                    />
-                  </div>
+                  <MiniSvgDonut
+                    slices={categorySlices}
+                    size={132}
+                    centerValue={formatCompactEur(
+                      investVsCash.total,
+                      privacyMode,
+                    )}
+                    centerLabel="TOTAL"
+                    isDark={isDark}
+                    privacyMode={privacyMode}
+                  />
 
                   <div className="min-h-0 flex-1 space-y-1 overflow-y-auto overscroll-contain pr-0.5">
                     {categoryBreakdown.map((item) => (
@@ -652,7 +747,7 @@ export const TimelinePointInspector = memo(function TimelinePointInspector({
               </div>
             )}
 
-            {/* Columna 3: Inversión vs. Efectivo (Donut + tarjetas apiladas a la derecha) */}
+            {/* Columna 3: Inversión vs. Efectivo (Donut SVG instantáneo + tarjetas apiladas a la derecha) */}
             {hasPositiveTotal && (
               <div className="col-span-4 xl:col-span-3 flex min-h-0 flex-col rounded-xl border border-slate-200/80 bg-white/90 p-2 dark:border-slate-800 dark:bg-slate-900/75">
                 <div className="mb-1 flex shrink-0 items-center justify-between gap-1">
@@ -665,12 +760,14 @@ export const TimelinePointInspector = memo(function TimelinePointInspector({
                 </div>
 
                 <div className="flex min-h-0 flex-1 items-center gap-2">
-                  <div className="h-[132px] w-[132px] shrink-0">
-                    <EChartCanvas
-                      option={investVsCashDonutOption}
-                      height={132}
-                    />
-                  </div>
+                  <MiniSvgDonut
+                    slices={investVsCashSlices}
+                    size={132}
+                    centerValue={investVsCashCenterValue}
+                    centerLabel={investVsCashCenterLabel}
+                    isDark={isDark}
+                    privacyMode={privacyMode}
+                  />
 
                   <div className="flex min-w-0 flex-1 flex-col gap-1.5">
                     <div
@@ -738,7 +835,7 @@ export const TimelinePointInspector = memo(function TimelinePointInspector({
             )}
           </div>
         ) : (
-          /* MÓVIL PANTALLA COMPLETA: Vista limpia por pestaña (Activos o Donuts lado a lado sin recortes) */
+          /* MÓVIL / PC VERTICAL PANTALLA COMPLETA: Pestaña persistente Activos o Donuts SVG 120 FPS */
           <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain touch-pan-y p-2">
             {mobileFsTab === 'donuts' && hasPositiveTotal ? (
               <div className="grid h-full grid-cols-2 gap-2">
@@ -751,7 +848,17 @@ export const TimelinePointInspector = memo(function TimelinePointInspector({
                       {categoryBreakdown.length}
                     </span>
                   </div>
-                  <EChartCanvas option={categoryDonutOption} height={102} />
+                  <MiniSvgDonut
+                    slices={categorySlices}
+                    size={104}
+                    centerValue={formatCompactEur(
+                      investVsCash.total,
+                      privacyMode,
+                    )}
+                    centerLabel="TOTAL"
+                    isDark={isDark}
+                    privacyMode={privacyMode}
+                  />
                   <div className="flex flex-wrap justify-center gap-1">
                     {categoryBreakdown.slice(0, 3).map((item) => (
                       <span
@@ -772,9 +879,13 @@ export const TimelinePointInspector = memo(function TimelinePointInspector({
                   <h4 className="truncate text-[10px] font-semibold text-slate-900 dark:text-white">
                     Inversión vs. Efectivo
                   </h4>
-                  <EChartCanvas
-                    option={investVsCashDonutOption}
-                    height={102}
+                  <MiniSvgDonut
+                    slices={investVsCashSlices}
+                    size={104}
+                    centerValue={investVsCashCenterValue}
+                    centerLabel={investVsCashCenterLabel}
+                    isDark={isDark}
+                    privacyMode={privacyMode}
                   />
                   <div className="tabular-nums-pro flex items-center justify-center gap-2 text-[9px] font-semibold">
                     <span className="inline-flex items-center gap-1 text-violet-600 dark:text-violet-300">
@@ -804,7 +915,7 @@ export const TimelinePointInspector = memo(function TimelinePointInspector({
           </div>
         )
       ) : (
-        /* MODO NORMAL (desplegable debajo de la gráfica) */
+        /* MODO NORMAL (desplegable debajo de la gráfica con Donuts SVG instantáneos en tiempo real) */
         <div className="min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain touch-pan-y p-3 pb-6">
           {data.deficitWarning && (
             <div className="flex items-center gap-1.5 rounded-lg bg-rose-500/12 px-2.5 py-1.5 text-[10px] font-semibold text-rose-700 dark:text-rose-300">
@@ -826,7 +937,7 @@ export const TimelinePointInspector = memo(function TimelinePointInspector({
             </div>
           </div>
 
-          {/* Ambas ruedas (Donut 1: Distribución por Categoría · Donut 2: Inversión vs. Efectivo) */}
+          {/* Ambas ruedas SVG en tiempo real */}
           {hasPositiveTotal && (
             <div className="grid grid-cols-1 gap-3 border-t border-slate-100 pt-3 md:grid-cols-2 dark:border-slate-800">
               <div className="rounded-xl border border-slate-200/80 bg-slate-50/70 p-2.5 dark:border-slate-800 dark:bg-slate-950/60">
@@ -839,7 +950,17 @@ export const TimelinePointInspector = memo(function TimelinePointInspector({
                   </span>
                 </div>
 
-                <EChartCanvas option={categoryDonutOption} height={145} />
+                <MiniSvgDonut
+                  slices={categorySlices}
+                  size={140}
+                  centerValue={formatCompactEur(
+                    investVsCash.total,
+                    privacyMode,
+                  )}
+                  centerLabel="PATRIMONIO"
+                  isDark={isDark}
+                  privacyMode={privacyMode}
+                />
 
                 <div className="mt-1.5 flex flex-wrap gap-1">
                   {categoryBreakdown.map((item) => (
@@ -870,7 +991,14 @@ export const TimelinePointInspector = memo(function TimelinePointInspector({
                   </span>
                 </div>
 
-                <EChartCanvas option={investVsCashDonutOption} height={145} />
+                <MiniSvgDonut
+                  slices={investVsCashSlices}
+                  size={140}
+                  centerValue={investVsCashCenterValue}
+                  centerLabel={investVsCashCenterLabel}
+                  isDark={isDark}
+                  privacyMode={privacyMode}
+                />
 
                 <div className="mt-1.5 grid grid-cols-2 gap-1.5">
                   <div

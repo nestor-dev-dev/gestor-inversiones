@@ -24,6 +24,7 @@ export type PersistedHudSection =
 
 export type FutureZoomPresetId = 'past-today' | '5y' | '15y' | 'all';
 export type AnalyticsHudTab = 'overview' | 'comparison';
+export type InspectorMobileTab = 'assets' | 'donuts';
 
 export interface VariableWorkspaceUiState {
   readonly chartMode: VariableChartMode;
@@ -38,6 +39,7 @@ export interface VariableWorkspaceUiState {
   readonly yearRange: YearRange;
   readonly isPanLocked: boolean;
   readonly futureZoomPresetId: FutureZoomPresetId;
+  readonly inspectorTab: InspectorMobileTab;
 }
 
 export interface WorkspaceUiState {
@@ -80,6 +82,7 @@ export const DEFAULT_VARIABLE_WORKSPACE_UI_STATE: VariableWorkspaceUiState = {
   },
   isPanLocked: false,
   futureZoomPresetId: '5y',
+  inspectorTab: 'assets',
 };
 
 export const DEFAULT_WORKSPACE_UI_STATE: WorkspaceUiState = {
@@ -212,6 +215,9 @@ export function parseAndSanitizeWorkspaceUiState(
       ? Math.min(20, rawVar.inflationRatePct)
       : DEFAULT_VARIABLE_WORKSPACE_UI_STATE.inflationRatePct;
 
+  const inspectorTab: InspectorMobileTab =
+    rawVar.inspectorTab === 'donuts' ? 'donuts' : 'assets';
+
   return {
     activeSection,
     selectedCategory,
@@ -246,6 +252,7 @@ export function parseAndSanitizeWorkspaceUiState(
           ? rawVar.isPanLocked
           : DEFAULT_VARIABLE_WORKSPACE_UI_STATE.isPanLocked,
       futureZoomPresetId,
+      inspectorTab,
     },
   };
 }

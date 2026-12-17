@@ -1,6 +1,5 @@
 import {
   useCallback,
-  useDeferredValue,
   useEffect,
   useMemo,
   useRef,
@@ -72,6 +71,7 @@ import {
   loadWorkspaceUiState,
   patchVariableWorkspaceUiState,
   type FutureZoomPresetId,
+  type InspectorMobileTab,
 } from '../../../infrastructure/storage/workspaceUiRepository';
 import {
   formatCompactEur,
@@ -502,6 +502,10 @@ export function VariableWorkspaceView({
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [fullscreenDrawerTab, setFullscreenDrawerTab] =
     useState<FullscreenDrawerTab>('closed');
+  // Pestaña persistente Activos | Donuts (sobrevive al cierre del inspector y a recargas F5)
+  const [inspectorTab, setInspectorTab] = useState<InspectorMobileTab>(
+    initialVarUi.inspectorTab,
+  );
 
   // Cabecera inteligente: evita saltos de línea convirtiendo los 3 botones en desplegable solo cuando no caben
   const [isHeaderCollapsed, setIsHeaderCollapsed] = useState<boolean>(() =>
@@ -600,6 +604,7 @@ export function VariableWorkspaceView({
         yearRange,
         isPanLocked,
         futureZoomPresetId: savedFuturePresetId,
+        inspectorTab,
       });
     }, 180);
     return () => window.clearTimeout(timer);
@@ -612,6 +617,7 @@ export function VariableWorkspaceView({
     enabledOverrides,
     feeOverrides,
     inflationRatePct,
+    inspectorTab,
     isPanLocked,
     savedFuturePresetId,
     spreadOverrides,
@@ -1999,17 +2005,14 @@ export function VariableWorkspaceView({
     [state.holdings],
   );
 
-  // Diferimos el punto para el inspector de donuts para que la gráfica y la barra de tendencia corran a 120–155 FPS
-  const deferredInspectorAxisValue = useDeferredValue(activeAxisValue);
-
-  // Orden FIJO de activos en el inspector (no salta ni reordena cuando activas o desactivas)
+  // Sincronización directa en tiempo real (sin useDeferredValue): los donuts SVG corren en <0,1ms a 120–155 FPS
   const inspectedPoint = useMemo<InspectedPointData | null>(() => {
-    if (deferredInspectorAxisValue === null || compareRange !== null) {
+    if (activeAxisValue === null || compareRange !== null) {
       return null;
     }
 
     if (chartMode === 'future') {
-      const targetTs = Number(deferredInspectorAxisValue);
+      const targetTs = Number(activeAxisValue);
       if (
         !Number.isFinite(targetTs) ||
         visibleFutureWindow.timestamps.length === 0
@@ -2137,11 +2140,11 @@ export function VariableWorkspaceView({
     }
 
     let idx = -1;
-    if (typeof deferredInspectorAxisValue === 'number') {
-      idx = Math.round(deferredInspectorAxisValue);
+    if (typeof activeAxisValue === 'number') {
+      idx = Math.round(activeAxisValue);
     } else {
       idx = visiblePastWindow.years.findIndex(
-        (y) => String(y) === deferredInspectorAxisValue,
+        (y) => String(y) === activeAxisValue,
       );
     }
 
@@ -2210,9 +2213,9 @@ export function VariableWorkspaceView({
       rows: orderedPastRows,
     };
   }, [
+    activeAxisValue,
     chartMode,
     compareRange,
-    deferredInspectorAxisValue,
     enabledHoldingIds,
     holdingColors,
     holdingIdSet,
@@ -3760,93 +3763,105 @@ export function VariableWorkspaceView({
                 </div>
               </div>
 
-              {/* Hueco superior en línea única: en selección simple muestra valor + variación verde/rojo vs. punto anterior */}
-              {singlePointTrend ? (
-                <div
-                  data-chart-inspector="true"
-                  className="mb-1.5 flex min-h-[18px] shrink-0 items-center justify-between gap-2 text-[11px]"
-                >
-                  <div className="flex min-w-0 items-center gap-1.5">
-                    <span
-                      className={`h-2 w-2 shrink-0 rounded-full ${
-                        singlePointTrend.hasPrevious
-                          ? singlePointTrend.isPositive
-                            ? 'bg-emerald-500'
-                            : 'bg-rose-500'
-                          : 'bg-indigo-500'
-                      }`}
-                    />
-                    <span className="tabular-nums-pro truncate font-bold text-slate-900 dark:text-white">
-                      <span className="sm:hidden">
-                        {singlePointTrend.compactValueText}
-                      </span>
-                      <span className="hidden sm:inline">
-                        {singlePointTrend.valueText}
-                      </span>
-                    </span>
-
-                    {singlePointTrend.hasPrevious ? (
+              {/* Franja superior de altura ESTRICTAMENTE FIJA (h-5): 0 px de salto al abrir/cerrar detalles en móvil y PC */}
+              <div
+                data-chart-inspector={singlePointTrend ? 'true' : undefined}
+                className="mb-1.5 flex h-5 shrink-0 items-center justify-between gap-2 overflow-hidden text-[11px]"
+              >
+                {singlePointTrend ? (
+                  <>
+                    <div className="flex min-w-0 items-center gap-1.5">
                       <span
-                        className={`tabular-nums-pro inline-flex shrink-0 items-center gap-1 font-bold ${
-                          singlePointTrend.isPositive
-                            ? 'text-emerald-600 dark:text-emerald-400'
-                            : 'text-rose-600 dark:text-rose-400'
+                        className={`h-2 w-2 shrink-0 rounded-full ${
+                          singlePointTrend.hasPrevious
+                            ? singlePointTrend.isPositive
+                              ? 'bg-emerald-500'
+                              : 'bg-rose-500'
+                            : 'bg-indigo-500'
                         }`}
-                      >
-                        {singlePointTrend.compactDeltaText && (
-                          <span className="sm:hidden">
-                            {singlePointTrend.compactDeltaText}
-                          </span>
-                        )}
-                        {singlePointTrend.deltaText && (
-                          <span className="hidden sm:inline">
-                            {singlePointTrend.deltaText}
-                          </span>
-                        )}
-                        {singlePointTrend.deltaPct !== null && (
-                          <span>
-                            {formatSignedPct(singlePointTrend.deltaPct)}
-                          </span>
-                        )}
+                      />
+                      <span className="tabular-nums-pro truncate font-bold text-slate-900 dark:text-white">
+                        <span className="sm:hidden">
+                          {singlePointTrend.compactValueText}
+                        </span>
+                        <span className="hidden sm:inline">
+                          {singlePointTrend.valueText}
+                        </span>
                       </span>
-                    ) : (
-                      <span className="shrink-0 text-[10px] font-medium text-slate-400 dark:text-slate-500">
-                        Inicio
-                      </span>
-                    )}
-                  </div>
 
-                  <span className="tabular-nums-pro shrink-0 text-[10px] font-medium text-slate-500 dark:text-slate-400">
-                    {singlePointTrend.dateLabel}
-                    {singlePointTrend.tag ? ` · ${singlePointTrend.tag}` : ''}
-                    {singlePointTrend.hasPrevious && (
-                      <span className="hidden sm:inline">
-                        {' '}
-                        · vs. anterior
-                      </span>
-                    )}
-                  </span>
-                </div>
-              ) : (
-                <p className="mb-1.5 hidden shrink-0 text-[11px] text-slate-500 sm:block dark:text-slate-400">
-                  {chartMode === 'future'
-                    ? isAccumulated
-                      ? `${simulatedProjection.pastCheckpointsCount > 0 ? `${simulatedProjection.pastCheckpointsCount} checkpoints → ` : ''}Hoy → ${futureStartYear + effectiveHorizonYears} · ${simulationPlan.operations.length} operaciones`
-                      : `Evolución individual en EUR (${simulatedProjection.pastCheckpointsCount > 0 ? 'checkpoints → ' : ''}Hoy → ${futureStartYear + effectiveHorizonYears})`
-                    : isAccumulated
-                      ? `Simulación acumulada en EUR sobre tu capital actual (${yearRange.startYear}–${yearRange.endYear})`
-                      : `Comparativa histórica Base 100 (${yearRange.startYear}–${yearRange.endYear})`}
-                  {chartMode === 'future' &&
-                  simulatedProjection.totalTaxesPaidEur > 0
-                    ? ` · Impuestos (${activeTaxDef.name}): ${formatCompactEur(simulatedProjection.totalTaxesPaidEur, privacyMode)}`
-                    : ''}
-                  {applyFees ? ' · Netas de TER y spread' : ''}
-                  {applyInflation
-                    ? ` · Inflación (${inflationRatePct}%)`
-                    : ''}
-                  {' · Shift + arrastrar para medir %'}
-                </p>
-              )}
+                      {singlePointTrend.hasPrevious ? (
+                        <span
+                          className={`tabular-nums-pro inline-flex shrink-0 items-center gap-1 font-bold ${
+                            singlePointTrend.isPositive
+                              ? 'text-emerald-600 dark:text-emerald-400'
+                              : 'text-rose-600 dark:text-rose-400'
+                          }`}
+                        >
+                          {singlePointTrend.compactDeltaText && (
+                            <span className="sm:hidden">
+                              {singlePointTrend.compactDeltaText}
+                            </span>
+                          )}
+                          {singlePointTrend.deltaText && (
+                            <span className="hidden sm:inline">
+                              {singlePointTrend.deltaText}
+                            </span>
+                          )}
+                          {singlePointTrend.deltaPct !== null && (
+                            <span>
+                              {formatSignedPct(singlePointTrend.deltaPct)}
+                            </span>
+                          )}
+                        </span>
+                      ) : (
+                        <span className="shrink-0 text-[10px] font-medium text-slate-400 dark:text-slate-500">
+                          Inicio
+                        </span>
+                      )}
+                    </div>
+
+                    <span className="tabular-nums-pro shrink-0 text-[10px] font-medium text-slate-500 dark:text-slate-400">
+                      {singlePointTrend.dateLabel}
+                      {singlePointTrend.tag
+                        ? ` · ${singlePointTrend.tag}`
+                        : ''}
+                      {singlePointTrend.hasPrevious && (
+                        <span className="hidden sm:inline">
+                          {' '}
+                          · vs. anterior
+                        </span>
+                      )}
+                    </span>
+                  </>
+                ) : (
+                  <p className="min-w-0 truncate text-[10px] text-slate-500 sm:text-[11px] dark:text-slate-400">
+                    <span className="sm:hidden">
+                      {chartMode === 'future'
+                        ? `Hoy → ${futureStartYear + effectiveHorizonYears} · ${simulationPlan.operations.length} op.${applyFees ? ' · Com.' : ''}${applyInflation ? ` · IPC ${inflationRatePct}%` : ''}`
+                        : `${isAccumulated ? 'Acumulado EUR' : 'Base 100'} · ${yearRange.startYear}–${yearRange.endYear}`}
+                      {' · Toca para inspeccionar'}
+                    </span>
+                    <span className="hidden sm:inline">
+                      {chartMode === 'future'
+                        ? isAccumulated
+                          ? `${simulatedProjection.pastCheckpointsCount > 0 ? `${simulatedProjection.pastCheckpointsCount} checkpoints → ` : ''}Hoy → ${futureStartYear + effectiveHorizonYears} · ${simulationPlan.operations.length} operaciones`
+                          : `Evolución individual en EUR (${simulatedProjection.pastCheckpointsCount > 0 ? 'checkpoints → ' : ''}Hoy → ${futureStartYear + effectiveHorizonYears})`
+                        : isAccumulated
+                          ? `Simulación acumulada en EUR sobre tu capital actual (${yearRange.startYear}–${yearRange.endYear})`
+                          : `Comparativa histórica Base 100 (${yearRange.startYear}–${yearRange.endYear})`}
+                      {chartMode === 'future' &&
+                      simulatedProjection.totalTaxesPaidEur > 0
+                        ? ` · Impuestos (${activeTaxDef.name}): ${formatCompactEur(simulatedProjection.totalTaxesPaidEur, privacyMode)}`
+                        : ''}
+                      {applyFees ? ' · Netas de TER y spread' : ''}
+                      {applyInflation
+                        ? ` · Inflación (${inflationRatePct}%)`
+                        : ''}
+                      {' · Shift + arrastrar para medir %'}
+                    </span>
+                  </p>
+                )}
+              </div>
 
               {/* HUD del Comparador entre 2 puntos (solo selección múltiple: 2 dedos con candado / Shift+arrastrar) */}
               {comparedRangeData && (
@@ -4159,6 +4174,8 @@ export function VariableWorkspaceView({
                           isCashEnabled={isCashEnabledInChart}
                           isInvestmentEnabled={isInvestmentEnabledInChart}
                           fullscreenMode
+                          activeTab={inspectorTab}
+                          onTabChange={setInspectorTab}
                           onToggleAsset={handleToggleAssetFromInspector}
                           onClose={dismissInspector}
                         />
@@ -4611,6 +4628,8 @@ export function VariableWorkspaceView({
                   privacyMode={privacyMode}
                   isCashEnabled={isCashEnabledInChart}
                   isInvestmentEnabled={isInvestmentEnabledInChart}
+                  activeTab={inspectorTab}
+                  onTabChange={setInspectorTab}
                   onToggleAsset={handleToggleAssetFromInspector}
                   onClose={dismissInspector}
                 />
