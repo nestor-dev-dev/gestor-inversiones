@@ -48,6 +48,7 @@ interface TimelinePointInspectorProps {
   readonly privacyMode: boolean;
   readonly isCashEnabled?: boolean;
   readonly isInvestmentEnabled?: boolean;
+  readonly fullscreenMode?: boolean;
   readonly onToggleAsset?: (assetId: string) => void;
   readonly onClose: () => void;
 }
@@ -60,6 +61,7 @@ export const TimelinePointInspector = memo(function TimelinePointInspector({
   privacyMode,
   isCashEnabled = true,
   isInvestmentEnabled = true,
+  fullscreenMode = false,
   onToggleAsset,
   onClose,
 }: TimelinePointInspectorProps) {
@@ -76,9 +78,20 @@ export const TimelinePointInspector = memo(function TimelinePointInspector({
       if (!el || typeof window === 'undefined') return;
 
       const vv = window.visualViewport;
-      let effectiveBottom = vv
-        ? vv.offsetTop + vv.height
-        : window.innerHeight;
+      const viewportH = vv ? vv.height : window.innerHeight;
+
+      if (fullscreenMode) {
+        const fsMax = Math.max(
+          170,
+          Math.min(isDesktop ? 500 : 440, Math.floor(viewportH * 0.54)),
+        );
+        setContainerMaxHeightPx((prev) =>
+          Math.abs(prev - fsMax) >= 4 ? fsMax : prev,
+        );
+        return;
+      }
+
+      let effectiveBottom = vv ? vv.offsetTop + vv.height : window.innerHeight;
 
       let ancestor = el.parentElement;
       while (
@@ -137,7 +150,7 @@ export const TimelinePointInspector = memo(function TimelinePointInspector({
       window.visualViewport?.removeEventListener('resize', scheduleUpdate);
       observer?.disconnect();
     };
-  }, [isDesktop]);
+  }, [fullscreenMode, isDesktop]);
 
   const categoryBreakdown = useMemo(() => {
     const totals = new Map<AssetCategoryId, number>();
@@ -353,7 +366,11 @@ export const TimelinePointInspector = memo(function TimelinePointInspector({
       data-highlight-keep="true"
       onPointerDown={(e) => e.stopPropagation()}
       style={{ maxHeight: `${containerMaxHeightPx}px` }}
-      className="absolute top-full right-0 left-0 z-30 mt-1.5 flex flex-col overflow-hidden rounded-2xl border border-indigo-500/40 bg-white/98 shadow-2xl dark:border-slate-700 dark:bg-slate-900/98"
+      className={`absolute z-30 flex flex-col overflow-hidden rounded-2xl border border-indigo-500/40 bg-white/98 shadow-2xl dark:border-slate-700 dark:bg-slate-900/98 ${
+        fullscreenMode
+          ? 'right-2 bottom-2 left-2 sm:right-3 sm:bottom-3 sm:left-3'
+          : 'top-full right-0 left-0 mt-1.5'
+      }`}
     >
       {/* Cabecera fija: touch-none evita que tocar aquí arrastre el scroll de fondo y cierre el panel */}
       <div className="flex shrink-0 touch-none items-start justify-between gap-2 border-b border-slate-100 bg-slate-50/90 px-3 py-2 select-none dark:border-slate-800 dark:bg-slate-950/85">

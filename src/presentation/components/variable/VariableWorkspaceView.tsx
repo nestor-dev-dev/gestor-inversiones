@@ -12,10 +12,15 @@ import {
   BookmarkCheck,
   CalendarClock,
   ChevronDown,
+  Flame,
   Globe,
   History,
   Info,
+  Layers,
   Lock,
+  Maximize2,
+  Minimize2,
+  Percent,
   Plus,
   RefreshCw,
   SlidersHorizontal,
@@ -490,6 +495,10 @@ export function VariableWorkspaceView({
       : true,
   );
 
+  // Modo pantalla completa del gráfico (móvil y PC) con barra inferior rápida + cajón de ajustes
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [fullscreenDrawerOpen, setFullscreenDrawerOpen] = useState(false);
+
   // Cabecera inteligente: evita saltos de línea convirtiendo los 3 botones en desplegable solo cuando no caben
   const [isHeaderCollapsed, setIsHeaderCollapsed] = useState<boolean>(() =>
     typeof window !== 'undefined' ? window.innerWidth < 900 : false,
@@ -561,6 +570,8 @@ export function VariableWorkspaceView({
   const chartCardRef = useRef<HTMLDivElement | null>(null);
   const inspectorScrollOriginRef = useRef<number>(0);
   const stickyChartHeightRef = useRef<number>(0);
+  const isFullscreenRef = useRef<boolean>(false);
+  isFullscreenRef.current = isFullscreen;
 
   const minYear = Math.min(HISTORICAL_MIN_YEAR, database.minYear);
   const maxYear = Math.max(HISTORICAL_MAX_YEAR, database.maxYear);
@@ -616,10 +627,41 @@ export function VariableWorkspaceView({
     [activeTaxConfig],
   );
 
-  // Altura fija óptima (0 redimensionados durante scroll = 120–155 FPS nativos)
+  // Altura fija óptima fuera de pantalla completa (0 redimensionados durante scroll = 120–155 FPS nativos)
   const chartHeight = isDesktop
     ? DESKTOP_FIXED_CHART_HEIGHT_PX
     : MOBILE_FIXED_CHART_HEIGHT_PX;
+
+  // Bloquea el scroll de fondo mientras está en pantalla completa y permite salir con Escape
+  useEffect(() => {
+    if (!isFullscreen || typeof document === 'undefined') return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (
+        event.key === 'Escape' &&
+        activeAxisValue === null &&
+        compareRange === null &&
+        !isTaxModalOpen
+      ) {
+        setIsFullscreen(false);
+        setFullscreenDrawerOpen(false);
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [activeAxisValue, compareRange, isFullscreen, isTaxModalOpen]);
+
+  const handleToggleFullscreen = useCallback(() => {
+    setIsHeaderMenuOpen(false);
+    setFullscreenDrawerOpen(false);
+    setIsFullscreen((prev) => !prev);
+  }, []);
 
   const getActiveScrollTop = useCallback((): number => {
     if (isDesktop && rightColumnRef.current) {
@@ -680,13 +722,14 @@ export function VariableWorkspaceView({
     simulationPlan.operations.length,
   ]);
 
-  // Sincroniza --sticky-chart-height directamente en el DOM (0 re-renders de React)
+  // Sincroniza --sticky-chart-height directamente en el DOM (0 re-renders; congelado en pantalla completa)
   useEffect(() => {
     const stickyEl = chartStickyWrapperRef.current;
     const secEl = sectionRef.current;
     if (!stickyEl || !secEl) return;
 
     const applyHeightVar = (rawHeight: number) => {
+      if (isFullscreenRef.current) return;
       const nextH = Math.max(0, Math.round(rawHeight));
       if (Math.abs(stickyChartHeightRef.current - nextH) < 1) return;
       stickyChartHeightRef.current = nextH;
@@ -699,6 +742,7 @@ export function VariableWorkspaceView({
       let rafId = 0;
       let latestH = stickyChartHeightRef.current;
       const observer = new ResizeObserver((entries) => {
+        if (isFullscreenRef.current) return;
         const entry = entries[entries.length - 1];
         if (!entry) return;
         const borderBox = entry.borderBoxSize?.[0]?.blockSize;
@@ -1149,31 +1193,35 @@ export function VariableWorkspaceView({
   // Scroll compensado exacto hacia el único panel montado en el DOM
   const scrollToElement = useCallback(
     (id: string) => {
-      const el = document.getElementById(id);
-      if (!el) return;
-      if (isDesktop) {
-        el.scrollIntoView({ behavior: 'smooth', block: 'start' });
-        return;
-      }
+      setIsFullscreen(false);
+      setFullscreenDrawerOpen(false);
+      window.requestAnimationFrame(() => {
+        const el = document.getElementById(id);
+        if (!el) return;
+        if (isDesktop) {
+          el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+          return;
+        }
 
-      const styles = getComputedStyle(el);
-      const headerHeight =
-        parseFloat(styles.getPropertyValue('--sticky-header-height')) || 56;
-      const chartCardHeight =
-        stickyChartHeightRef.current ||
-        parseFloat(styles.getPropertyValue('--sticky-chart-height')) ||
-        260;
+        const styles = getComputedStyle(el);
+        const headerHeight =
+          parseFloat(styles.getPropertyValue('--sticky-header-height')) || 56;
+        const chartCardHeight =
+          stickyChartHeightRef.current ||
+          parseFloat(styles.getPropertyValue('--sticky-chart-height')) ||
+          260;
 
-      const desiredTop =
-        el.getBoundingClientRect().top +
-        window.scrollY -
-        headerHeight -
-        chartCardHeight -
-        12;
+        const desiredTop =
+          el.getBoundingClientRect().top +
+          window.scrollY -
+          headerHeight -
+          chartCardHeight -
+          12;
 
-      window.scrollTo({
-        top: Math.max(0, desiredTop),
-        behavior: 'smooth',
+        window.scrollTo({
+          top: Math.max(0, desiredTop),
+          behavior: 'smooth',
+        });
       });
     },
     [isDesktop],
@@ -2322,8 +2370,11 @@ export function VariableWorkspaceView({
             opacity: 0.78,
           },
           label: {
-            show: isDesktop || futureOpMarkers.length <= 4,
-            formatter: truncateName(marker.op.name, isDesktop ? 15 : 10),
+            show: isDesktop || isFullscreen || futureOpMarkers.length <= 4,
+            formatter: truncateName(
+              marker.op.name,
+              isDesktop || isFullscreen ? 15 : 10,
+            ),
             position: 'insideEndTop',
             rotate: 0,
             distance: 4,
@@ -2868,6 +2919,7 @@ export function VariableWorkspaceView({
     isAccumulated,
     isDark,
     isDesktop,
+    isFullscreen,
     pinnedAxisValue,
     pinnedPointTrend,
     privacyMode,
@@ -3498,7 +3550,7 @@ export function VariableWorkspaceView({
         )}
       </div>
 
-      {/* Layout 2 columnas en PC (montaje único: nunca duplica paneles en el DOM) */}
+      {/* Layout 2 columnas en PC con scroll encadenado nativo (lg:overscroll-auto) */}
       <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-12">
         {isDesktop && (
           <div
@@ -3507,7 +3559,7 @@ export function VariableWorkspaceView({
                 'calc(100dvh - var(--sticky-header-height, 120px) - 5.25rem)',
               overflowAnchor: 'none',
             }}
-            className="lg:col-span-4 lg:overflow-y-auto lg:overscroll-contain lg:pr-1.5 lg:pb-6"
+            className="lg:col-span-4 lg:overflow-y-auto lg:overscroll-auto lg:pr-1.5 lg:pb-6"
           >
             {leftStackPanels}
           </div>
@@ -3524,20 +3576,26 @@ export function VariableWorkspaceView({
                 }
               : { overflowAnchor: 'none' }
           }
-          className="min-w-0 space-y-3 sm:space-y-4 lg:col-span-8 lg:overflow-y-auto lg:overscroll-contain lg:pr-1.5 lg:pb-6"
+          className="min-w-0 space-y-3 sm:space-y-4 lg:col-span-8 lg:overflow-y-auto lg:overscroll-auto lg:pr-1.5 lg:pb-6"
         >
-          {/* TARJETA UNIFICADA STICKY: GRÁFICA + BOTÓN DESPLEGABLE DE CONTROLES Y VENTANA */}
+          {/* TARJETA UNIFICADA STICKY / PANTALLA COMPLETA */}
           <div
             ref={chartStickyWrapperRef}
-            style={{ top: chartStickyTop }}
-            className="sticky z-20 bg-slate-50 pb-1.5 sm:pb-2 dark:bg-slate-950"
+            style={isFullscreen ? undefined : { top: chartStickyTop }}
+            className={
+              isFullscreen
+                ? 'fixed inset-0 z-50 flex h-[100dvh] w-screen flex-col bg-slate-50 p-2 pt-[max(0.5rem,env(safe-area-inset-top))] pb-[max(0.5rem,env(safe-area-inset-bottom))] sm:p-3 dark:bg-slate-950'
+                : 'sticky z-20 bg-slate-50 pb-1.5 sm:pb-2 dark:bg-slate-950'
+            }
           >
             <div
               ref={chartCardRef}
-              className="relative rounded-2xl border border-slate-200/90 bg-white p-2.5 shadow-sm sm:p-4 dark:border-slate-800/90 dark:bg-slate-900"
+              className={`relative rounded-2xl border border-slate-200/90 bg-white p-2.5 shadow-sm sm:p-4 dark:border-slate-800/90 dark:bg-slate-900 ${
+                isFullscreen ? 'flex min-h-0 flex-1 flex-col' : ''
+              }`}
             >
-              {/* HUD alternador Futuro / Pasado + Candado + Frescura en 1 sola fila */}
-              <div className="mb-1.5 flex items-center justify-between gap-1.5 sm:mb-2 sm:gap-2">
+              {/* HUD alternador Futuro / Pasado + Candado + Frescura + Pantalla Completa */}
+              <div className="mb-1.5 flex shrink-0 items-center justify-between gap-1.5 sm:mb-2 sm:gap-2">
                 <div
                   role="tablist"
                   aria-label="Selector de modo de gráfico"
@@ -3582,7 +3640,7 @@ export function VariableWorkspaceView({
                   </button>
                 </div>
 
-                <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
+                <div className="flex shrink-0 items-center gap-1 sm:gap-2">
                   {hasEnabledAssets && isAccumulated && (
                     <span className="tabular-nums-pro hidden rounded-lg border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] font-semibold text-slate-700 sm:inline-flex dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100">
                       Total{' '}
@@ -3622,11 +3680,44 @@ export function VariableWorkspaceView({
                     </span>
                   </button>
 
-                  <DataFreshnessPopover
-                    summary={freshnessSummary}
-                    isSyncing={isSyncing}
-                    onForceRefresh={handleForceRefresh}
-                  />
+                  {!isFullscreen && (
+                    <DataFreshnessPopover
+                      summary={freshnessSummary}
+                      isSyncing={isSyncing}
+                      onForceRefresh={handleForceRefresh}
+                    />
+                  )}
+
+                  {/* Botón Pantalla Completa */}
+                  <button
+                    type="button"
+                    onClick={handleToggleFullscreen}
+                    aria-pressed={isFullscreen}
+                    aria-label={
+                      isFullscreen
+                        ? 'Salir de pantalla completa'
+                        : 'Ver gráfico a pantalla completa'
+                    }
+                    title={
+                      isFullscreen
+                        ? 'Salir de pantalla completa (Esc)'
+                        : 'Ver gráfico a pantalla completa'
+                    }
+                    className={`inline-flex h-7 items-center gap-1 rounded-full border px-2 text-[11px] font-semibold transition-colors ${
+                      isFullscreen
+                        ? 'border-indigo-500/60 bg-indigo-600 text-white shadow-xs hover:bg-indigo-500'
+                        : 'border-slate-200 bg-slate-50/90 text-slate-500 hover:border-indigo-400/60 hover:text-indigo-600 dark:border-slate-700/80 dark:bg-slate-800/80 dark:text-slate-300 dark:hover:text-indigo-300'
+                    }`}
+                  >
+                    {isFullscreen ? (
+                      <>
+                        <Minimize2 className="h-3.5 w-3.5 shrink-0" />
+                        <span className="text-[10px]">Salir</span>
+                      </>
+                    ) : (
+                      <Maximize2 className="h-3.5 w-3.5 shrink-0" />
+                    )}
+                  </button>
                 </div>
               </div>
 
@@ -3634,7 +3725,7 @@ export function VariableWorkspaceView({
               {singlePointTrend ? (
                 <div
                   data-chart-inspector="true"
-                  className="mb-1.5 flex min-h-[18px] items-center justify-between gap-2 text-[11px]"
+                  className="mb-1.5 flex min-h-[18px] shrink-0 items-center justify-between gap-2 text-[11px]"
                 >
                   <div className="flex min-w-0 items-center gap-1.5">
                     <span
@@ -3698,7 +3789,7 @@ export function VariableWorkspaceView({
                   </span>
                 </div>
               ) : (
-                <p className="mb-1.5 hidden text-[11px] text-slate-500 sm:block dark:text-slate-400">
+                <p className="mb-1.5 hidden shrink-0 text-[11px] text-slate-500 sm:block dark:text-slate-400">
                   {chartMode === 'future'
                     ? isAccumulated
                       ? `${simulatedProjection.pastCheckpointsCount > 0 ? `${simulatedProjection.pastCheckpointsCount} checkpoints → ` : ''}Hoy → ${futureStartYear + effectiveHorizonYears} · ${simulationPlan.operations.length} operaciones`
@@ -3722,7 +3813,7 @@ export function VariableWorkspaceView({
               {comparedRangeData && (
                 <div
                   data-chart-inspector="true"
-                  className="mb-2 space-y-1.5"
+                  className="mb-2 shrink-0 space-y-1.5"
                 >
                   <div className="relative grid grid-cols-3 gap-1.5 pr-6 sm:gap-2 sm:pr-7">
                     {/* Tarjeta 1: Inicio */}
@@ -3875,10 +3966,11 @@ export function VariableWorkspaceView({
               )}
 
               {/* Aviso automático si el último checkpoint tiene más de 3 meses de antigüedad */}
-              {chartMode === 'future' &&
+              {!isFullscreen &&
+                chartMode === 'future' &&
                 checkpointStaleness.isStale &&
                 checkpointStaleness.latestDate && (
-                  <div className="mb-1.5 flex items-center justify-between gap-2 rounded-lg border border-amber-500/45 bg-amber-500/12 px-2.5 py-1 text-[10px] font-semibold text-amber-800 sm:text-[11px] dark:text-amber-200">
+                  <div className="mb-1.5 flex shrink-0 items-center justify-between gap-2 rounded-lg border border-amber-500/45 bg-amber-500/12 px-2.5 py-1 text-[10px] font-semibold text-amber-800 sm:text-[11px] dark:text-amber-200">
                     <div className="flex min-w-0 items-center gap-1.5">
                       <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-500" />
                       <span className="truncate">
@@ -3907,7 +3999,7 @@ export function VariableWorkspaceView({
               {chartMode === 'future' &&
                 simulatedProjection.hasAnyDeficit &&
                 firstDeficit && (
-                  <div className="mb-1.5 flex items-center gap-1.5 rounded-lg border border-rose-500/45 bg-rose-500/12 px-2.5 py-1 text-[10px] font-semibold text-rose-700 sm:text-[11px] dark:text-rose-300">
+                  <div className="mb-1.5 flex shrink-0 items-center gap-1.5 rounded-lg border border-rose-500/45 bg-rose-500/12 px-2.5 py-1 text-[10px] font-semibold text-rose-700 sm:text-[11px] dark:text-rose-300">
                     <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-rose-500" />
                     <span className="truncate">
                       Efectivo total agotado (0 €) en{' '}
@@ -3922,8 +4014,10 @@ export function VariableWorkspaceView({
               {state.holdings.length === 0 &&
               simulationPlan.operations.length === 0 ? (
                 <div
-                  style={{ height: chartHeight }}
-                  className="flex flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-slate-200 bg-slate-50/60 px-4 text-center dark:border-slate-800 dark:bg-slate-950/40"
+                  style={isFullscreen ? undefined : { height: chartHeight }}
+                  className={`flex flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-slate-200 bg-slate-50/60 px-4 text-center dark:border-slate-800 dark:bg-slate-950/40 ${
+                    isFullscreen ? 'min-h-[160px] flex-1' : ''
+                  }`}
                 >
                   <Sparkles className="h-5 w-5 text-indigo-400 sm:h-6 sm:w-6" />
                   <p className="text-xs font-semibold text-slate-700 dark:text-slate-200">
@@ -3933,7 +4027,10 @@ export function VariableWorkspaceView({
                   {onOpenAddAsset && (
                     <button
                       type="button"
-                      onClick={onOpenAddAsset}
+                      onClick={() => {
+                        setIsFullscreen(false);
+                        onOpenAddAsset();
+                      }}
                       className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-500"
                     >
                       <Plus className="h-3.5 w-3.5" />
@@ -3943,8 +4040,10 @@ export function VariableWorkspaceView({
                 </div>
               ) : !hasEnabledAssets ? (
                 <div
-                  style={{ height: chartHeight }}
-                  className="flex flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-slate-200 bg-slate-50/60 px-4 text-center dark:border-slate-800 dark:bg-slate-950/40"
+                  style={isFullscreen ? undefined : { height: chartHeight }}
+                  className={`flex flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-slate-200 bg-slate-50/60 px-4 text-center dark:border-slate-800 dark:bg-slate-950/40 ${
+                    isFullscreen ? 'min-h-[160px] flex-1' : ''
+                  }`}
                 >
                   <p className="text-xs font-semibold text-slate-700 dark:text-slate-200">
                     Activa al menos un activo en la lista inferior para verlo en
@@ -3960,114 +4059,234 @@ export function VariableWorkspaceView({
                 </div>
               ) : (
                 <>
-                  <EChartCanvas
-                    option={chartOption}
-                    height={chartHeight}
-                    enableZoomControls
-                    isPanLocked={isPanLocked}
-                    zoomWindow={activeZoom}
-                    minZoomSpan={chartMode === 'future' ? 0.05 : 8}
-                    onZoomChange={handleActiveZoomChange}
-                    onAxisPointChange={handleAxisHover}
-                    onAxisPointPin={handleAxisPin}
-                    onAxisRangeChange={handleAxisRangeChange}
-                    clearPointerToken={clearPointerToken}
-                  />
+                  <div
+                    className={
+                      isFullscreen
+                        ? 'relative min-h-[140px] w-full flex-1'
+                        : 'w-full'
+                    }
+                  >
+                    <EChartCanvas
+                      option={chartOption}
+                      height={isFullscreen ? '100%' : chartHeight}
+                      enableZoomControls
+                      isPanLocked={isPanLocked}
+                      zoomWindow={activeZoom}
+                      minZoomSpan={chartMode === 'future' ? 0.05 : 8}
+                      onZoomChange={handleActiveZoomChange}
+                      onAxisPointChange={handleAxisHover}
+                      onAxisPointPin={handleAxisPin}
+                      onAxisRangeChange={handleAxisRangeChange}
+                      clearPointerToken={clearPointerToken}
+                    />
+                  </div>
 
-                  <TimelineZoomSlider
-                    window={activeZoom}
-                    minSpan={chartMode === 'future' ? 0.05 : 8}
-                    startLabel={zoomStartLabel}
-                    endLabel={zoomEndLabel}
-                    presets={chartMode === 'future' ? futureZoomPresets : []}
-                    activePresetId={
-                      chartMode === 'future' ? activeFuturePresetId : undefined
-                    }
-                    isDesktop={isDesktop}
-                    onChange={handleActiveZoomChange}
-                    onSelectPreset={
-                      chartMode === 'future'
-                        ? handleSelectFuturePreset
-                        : undefined
-                    }
-                  />
+                  <div className="shrink-0">
+                    <TimelineZoomSlider
+                      window={activeZoom}
+                      minSpan={chartMode === 'future' ? 0.05 : 8}
+                      startLabel={zoomStartLabel}
+                      endLabel={zoomEndLabel}
+                      presets={chartMode === 'future' ? futureZoomPresets : []}
+                      activePresetId={
+                        chartMode === 'future'
+                          ? activeFuturePresetId
+                          : undefined
+                      }
+                      isDesktop={isDesktop}
+                      onChange={handleActiveZoomChange}
+                      onSelectPreset={
+                        chartMode === 'future'
+                          ? handleSelectFuturePreset
+                          : undefined
+                      }
+                    />
+                  </div>
                 </>
               )}
 
-              {/* SECCIONES 2 Y 3 UNIFICADAS: botón limpio bajo demanda (0 cambios de altura al hacer scroll) */}
-              <div className="mt-2 border-t border-slate-200/80 pt-2 dark:border-slate-800/80">
-                <button
-                  type="button"
-                  aria-expanded={controlsOpen}
-                  onClick={() => setControlsOpen((prev) => !prev)}
-                  className="flex w-full items-center justify-between gap-2 rounded-xl border border-slate-200/80 bg-slate-50/90 px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 transition-colors hover:border-indigo-400/60 hover:bg-indigo-500/8 dark:border-slate-800 dark:bg-slate-950/70 dark:text-slate-200 dark:hover:border-indigo-500/50"
-                >
-                  <span className="flex min-w-0 items-center gap-1.5">
-                    <SlidersHorizontal className="h-3.5 w-3.5 shrink-0 text-indigo-500" />
-                    <span className="truncate">
-                      Opciones y ventana ({yearRange.startYear}–
-                      {yearRange.endYear})
-                    </span>
-                    <span className="hidden items-center gap-1 sm:inline-flex">
-                      {isAccumulated && (
-                        <span className="rounded bg-indigo-500/15 px-1.5 py-0 text-[9px] font-semibold text-indigo-600 dark:text-indigo-300">
-                          Acum.
-                        </span>
-                      )}
-                      {applyFees && (
-                        <span className="rounded bg-amber-500/15 px-1.5 py-0 text-[9px] font-semibold text-amber-700 dark:text-amber-300">
-                          Com.
-                        </span>
-                      )}
-                      {applyInflation && (
-                        <span className="tabular-nums-pro rounded bg-rose-500/15 px-1.5 py-0 text-[9px] font-semibold text-rose-700 dark:text-rose-300">
-                          IPC {inflationRatePct}%
-                        </span>
-                      )}
-                    </span>
-                  </span>
+              {/* SECCIONES 2 Y 3 UNIFICADAS */}
+              {isFullscreen ? (
+                /* En Pantalla Completa: margen inferior compacto con 1-tap toggles + cajón de ajustes y ventana */
+                <div className="mt-2 shrink-0 border-t border-slate-200/80 pt-2 dark:border-slate-800/80">
+                  {fullscreenDrawerOpen && (
+                    <div className="mb-2 max-h-[42dvh] space-y-2 overflow-y-auto overscroll-contain pr-0.5">
+                      <VariableControlsBar
+                        holdings={performanceSummary.items.map(
+                          (i) => i.holding,
+                        )}
+                        isAccumulated={isAccumulated}
+                        onToggleAccumulated={handleToggleAccumulated}
+                        applyFees={applyFees}
+                        onToggleFees={() => setApplyFees((prev) => !prev)}
+                        feeOverrides={feeOverrides}
+                        onChangeFeeOverride={handleChangeFeeOverride}
+                        onResetFeeOverrides={handleResetFeeOverrides}
+                        spreadOverrides={spreadOverrides}
+                        onChangeSpreadOverride={handleChangeSpreadOverride}
+                        onResetSpreadOverrides={handleResetSpreadOverrides}
+                        applyInflation={applyInflation}
+                        onToggleInflation={() =>
+                          setApplyInflation((prev) => !prev)
+                        }
+                        inflationRatePct={inflationRatePct}
+                        onChangeInflationRate={setInflationRatePct}
+                      />
 
-                  <span className="inline-flex shrink-0 items-center gap-1 text-[10px] font-semibold text-indigo-600 dark:text-indigo-300">
-                    <span>{controlsOpen ? 'Ocultar' : 'Mostrar'}</span>
-                    <ChevronDown
-                      className={`h-3.5 w-3.5 transition-transform duration-150 ${
-                        controlsOpen ? 'rotate-180' : ''
+                      <DualYearRangeSlider
+                        minYear={minYear}
+                        maxYear={maxYear}
+                        value={yearRange}
+                        onChange={handleYearRangeChange}
+                      />
+                    </div>
+                  )}
+
+                  <div className="flex flex-wrap items-center justify-between gap-1.5">
+                    <div className="flex flex-wrap items-center gap-1">
+                      <button
+                        type="button"
+                        aria-pressed={isAccumulated}
+                        onClick={handleToggleAccumulated}
+                        className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[10px] font-semibold transition-colors sm:text-[11px] ${
+                          isAccumulated
+                            ? 'border-indigo-500/50 bg-indigo-500/15 text-indigo-700 dark:text-indigo-200'
+                            : 'border-slate-200 bg-slate-50 text-slate-600 dark:border-slate-700 dark:bg-slate-800/80 dark:text-slate-300'
+                        }`}
+                      >
+                        <Layers className="h-3 w-3 shrink-0" />
+                        <span>Acumular</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        aria-pressed={applyFees}
+                        onClick={() => setApplyFees((prev) => !prev)}
+                        className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[10px] font-semibold transition-colors sm:text-[11px] ${
+                          applyFees
+                            ? 'border-amber-500/50 bg-amber-500/15 text-amber-800 dark:text-amber-200'
+                            : 'border-slate-200 bg-slate-50 text-slate-600 dark:border-slate-700 dark:bg-slate-800/80 dark:text-slate-300'
+                        }`}
+                      >
+                        <Percent className="h-3 w-3 shrink-0" />
+                        <span>Comisiones</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        aria-pressed={applyInflation}
+                        onClick={() => setApplyInflation((prev) => !prev)}
+                        className={`tabular-nums-pro inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[10px] font-semibold transition-colors sm:text-[11px] ${
+                          applyInflation
+                            ? 'border-rose-500/50 bg-rose-500/15 text-rose-800 dark:text-rose-200'
+                            : 'border-slate-200 bg-slate-50 text-slate-600 dark:border-slate-700 dark:bg-slate-800/80 dark:text-slate-300'
+                        }`}
+                      >
+                        <Flame className="h-3 w-3 shrink-0" />
+                        <span>IPC {inflationRatePct}%</span>
+                      </button>
+                    </div>
+
+                    <button
+                      type="button"
+                      aria-expanded={fullscreenDrawerOpen}
+                      onClick={() => setFullscreenDrawerOpen((prev) => !prev)}
+                      className={`tabular-nums-pro inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[10px] font-semibold transition-colors sm:text-[11px] ${
+                        fullscreenDrawerOpen
+                          ? 'border-indigo-500/60 bg-indigo-500/15 text-indigo-700 dark:text-indigo-200'
+                          : 'border-slate-200 bg-slate-50 text-slate-700 hover:border-indigo-400/60 dark:border-slate-700 dark:bg-slate-800/80 dark:text-slate-200'
                       }`}
-                    />
-                  </span>
-                </button>
-
-                {controlsOpen && (
-                  <div className="mt-2 space-y-2">
-                    <VariableControlsBar
-                      holdings={performanceSummary.items.map((i) => i.holding)}
-                      isAccumulated={isAccumulated}
-                      onToggleAccumulated={handleToggleAccumulated}
-                      applyFees={applyFees}
-                      onToggleFees={() => setApplyFees((prev) => !prev)}
-                      feeOverrides={feeOverrides}
-                      onChangeFeeOverride={handleChangeFeeOverride}
-                      onResetFeeOverrides={handleResetFeeOverrides}
-                      spreadOverrides={spreadOverrides}
-                      onChangeSpreadOverride={handleChangeSpreadOverride}
-                      onResetSpreadOverrides={handleResetSpreadOverrides}
-                      applyInflation={applyInflation}
-                      onToggleInflation={() =>
-                        setApplyInflation((prev) => !prev)
-                      }
-                      inflationRatePct={inflationRatePct}
-                      onChangeInflationRate={setInflationRatePct}
-                    />
-
-                    <DualYearRangeSlider
-                      minYear={minYear}
-                      maxYear={maxYear}
-                      value={yearRange}
-                      onChange={handleYearRangeChange}
-                    />
+                    >
+                      <SlidersHorizontal className="h-3 w-3 shrink-0 text-indigo-500" />
+                      <span>
+                        {yearRange.startYear}–{yearRange.endYear}
+                      </span>
+                      <ChevronDown
+                        className={`h-3.5 w-3.5 transition-transform duration-150 ${
+                          fullscreenDrawerOpen ? '' : 'rotate-180'
+                        }`}
+                      />
+                    </button>
                   </div>
-                )}
-              </div>
+                </div>
+              ) : (
+                /* Modo normal: botón desplegable limpio bajo demanda (0 cambios de altura al scrollear) */
+                <div className="mt-2 border-t border-slate-200/80 pt-2 dark:border-slate-800/80">
+                  <button
+                    type="button"
+                    aria-expanded={controlsOpen}
+                    onClick={() => setControlsOpen((prev) => !prev)}
+                    className="flex w-full items-center justify-between gap-2 rounded-xl border border-slate-200/80 bg-slate-50/90 px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 transition-colors hover:border-indigo-400/60 hover:bg-indigo-500/8 dark:border-slate-800 dark:bg-slate-950/70 dark:text-slate-200 dark:hover:border-indigo-500/50"
+                  >
+                    <span className="flex min-w-0 items-center gap-1.5">
+                      <SlidersHorizontal className="h-3.5 w-3.5 shrink-0 text-indigo-500" />
+                      <span className="truncate">
+                        Opciones y ventana ({yearRange.startYear}–
+                        {yearRange.endYear})
+                      </span>
+                      <span className="hidden items-center gap-1 sm:inline-flex">
+                        {isAccumulated && (
+                          <span className="rounded bg-indigo-500/15 px-1.5 py-0 text-[9px] font-semibold text-indigo-600 dark:text-indigo-300">
+                            Acum.
+                          </span>
+                        )}
+                        {applyFees && (
+                          <span className="rounded bg-amber-500/15 px-1.5 py-0 text-[9px] font-semibold text-amber-700 dark:text-amber-300">
+                            Com.
+                          </span>
+                        )}
+                        {applyInflation && (
+                          <span className="tabular-nums-pro rounded bg-rose-500/15 px-1.5 py-0 text-[9px] font-semibold text-rose-700 dark:text-rose-300">
+                            IPC {inflationRatePct}%
+                          </span>
+                        )}
+                      </span>
+                    </span>
+
+                    <span className="inline-flex shrink-0 items-center gap-1 text-[10px] font-semibold text-indigo-600 dark:text-indigo-300">
+                      <span>{controlsOpen ? 'Ocultar' : 'Mostrar'}</span>
+                      <ChevronDown
+                        className={`h-3.5 w-3.5 transition-transform duration-150 ${
+                          controlsOpen ? 'rotate-180' : ''
+                        }`}
+                      />
+                    </span>
+                  </button>
+
+                  {controlsOpen && (
+                    <div className="mt-2 space-y-2">
+                      <VariableControlsBar
+                        holdings={performanceSummary.items.map(
+                          (i) => i.holding,
+                        )}
+                        isAccumulated={isAccumulated}
+                        onToggleAccumulated={handleToggleAccumulated}
+                        applyFees={applyFees}
+                        onToggleFees={() => setApplyFees((prev) => !prev)}
+                        feeOverrides={feeOverrides}
+                        onChangeFeeOverride={handleChangeFeeOverride}
+                        onResetFeeOverrides={handleResetFeeOverrides}
+                        spreadOverrides={spreadOverrides}
+                        onChangeSpreadOverride={handleChangeSpreadOverride}
+                        onResetSpreadOverrides={handleResetSpreadOverrides}
+                        applyInflation={applyInflation}
+                        onToggleInflation={() =>
+                          setApplyInflation((prev) => !prev)
+                        }
+                        inflationRatePct={inflationRatePct}
+                        onChangeInflationRate={setInflationRatePct}
+                      />
+
+                      <DualYearRangeSlider
+                        minYear={minYear}
+                        maxYear={maxYear}
+                        value={yearRange}
+                        onChange={handleYearRangeChange}
+                      />
+                    </div>
+                  )}
+                </div>
+              )}
 
               {/* INSPECTOR EXTERNO PERSISTENTE CON TOGGLE DE ACTIVOS EN ORDEN FIJO Y 2 DONUTS */}
               {inspectedPoint && (
@@ -4079,6 +4298,7 @@ export function VariableWorkspaceView({
                   privacyMode={privacyMode}
                   isCashEnabled={isCashEnabledInChart}
                   isInvestmentEnabled={isInvestmentEnabledInChart}
+                  fullscreenMode={isFullscreen}
                   onToggleAsset={handleToggleAssetFromInspector}
                   onClose={dismissInspector}
                 />
