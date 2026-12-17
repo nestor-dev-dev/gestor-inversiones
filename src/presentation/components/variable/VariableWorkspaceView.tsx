@@ -99,8 +99,6 @@ interface VariableWorkspaceViewProps {
     message: string,
     tone?: 'success' | 'error' | 'info',
   ) => void;
-  /** Notifica a App.tsx cuándo la vista móvil de Variable está plegada tras hacer scroll */
-  readonly onMobileCompactChange?: (isCompact: boolean) => void;
 }
 
 interface ComparedRangeAssetDelta {
@@ -165,6 +163,9 @@ const OPERATION_LINE_COLORS: Record<OperationKind, string> = {
 };
 
 const FULL_ZOOM: ChartZoomWindow = { start: 0, end: 100 };
+
+const MOBILE_FIXED_CHART_HEIGHT_PX = 165;
+const DESKTOP_FIXED_CHART_HEIGHT_PX = 235;
 
 const VALID_FUTURE_ZOOM_PRESETS = new Set<FutureZoomPresetId>([
   'past-today',
@@ -451,7 +452,6 @@ function computeAvailableYearRangeReturn(
 export function VariableWorkspaceView({
   onOpenAddAsset,
   onNotify,
-  onMobileCompactChange,
 }: VariableWorkspaceViewProps) {
   const {
     state,
@@ -469,17 +469,24 @@ export function VariableWorkspaceView({
   const [isSyncing, setIsSyncing] = useState(false);
   const [isTaxModalOpen, setIsTaxModalOpen] = useState(false);
 
+  const [isDesktop, setIsDesktop] = useState<boolean>(() =>
+    typeof window !== 'undefined'
+      ? window.matchMedia('(min-width: 1024px)').matches
+      : true,
+  );
+
   // Cabecera inteligente: evita saltos de línea convirtiendo los 3 botones en desplegable solo cuando no caben
   const [isHeaderCollapsed, setIsHeaderCollapsed] = useState<boolean>(() =>
     typeof window !== 'undefined' ? window.innerWidth < 900 : false,
   );
   const [isHeaderMenuOpen, setIsHeaderMenuOpen] = useState(false);
 
-  // Estado discreto de scroll (con dirección + histéresis + animación rápida 150ms) sin saltos fantasmas
-  const [isScrolledDown, setIsScrolledDown] = useState(false);
-  const [controlsManuallyOpen, setControlsManuallyOpen] = useState(false);
-  const [lowerControlsOverflowVisible, setLowerControlsOverflowVisible] =
-    useState(true);
+  // Opciones y ventana unificadas dentro de la tarjeta: plegadas por defecto en móvil (0 saltos de scroll), abiertas en PC
+  const [controlsOpen, setControlsOpen] = useState<boolean>(() =>
+    typeof window !== 'undefined'
+      ? window.matchMedia('(min-width: 1024px)').matches
+      : true,
+  );
 
   const [chartMode, setChartMode] = useState<VariableChartMode>(
     initialVarUi.chartMode,
@@ -526,16 +533,6 @@ export function VariableWorkspaceView({
     Readonly<Record<string, boolean>>
   >(initialVarUi.enabledOverrides);
 
-  const [isDesktop, setIsDesktop] = useState<boolean>(() =>
-    typeof window !== 'undefined'
-      ? window.matchMedia('(min-width: 1024px)').matches
-      : true,
-  );
-
-  const [viewportHeight, setViewportHeight] = useState<number>(() =>
-    typeof window !== 'undefined' ? window.innerHeight : 800,
-  );
-
   const sectionRef = useRef<HTMLElement | null>(null);
   const headerRowRef = useRef<HTMLDivElement | null>(null);
   const titleMeasureRef = useRef<HTMLHeadingElement | null>(null);
@@ -545,7 +542,6 @@ export function VariableWorkspaceView({
   const chartStickyWrapperRef = useRef<HTMLDivElement | null>(null);
   const chartCardRef = useRef<HTMLDivElement | null>(null);
   const inspectorScrollOriginRef = useRef<number>(0);
-  const lastScrollFlipTimeRef = useRef<number>(0);
   const stickyChartHeightRef = useRef<number>(0);
 
   const minYear = Math.min(HISTORICAL_MIN_YEAR, database.minYear);
@@ -555,21 +551,24 @@ export function VariableWorkspaceView({
 
   const [yearRange, setYearRange] = useState<YearRange>(initialVarUi.yearRange);
 
-  // Persiste automáticamente todo el estado de controles de Gráfico Variable en localStorage
+  // Persistencia diferida (180ms) de los controles de Gráfico Variable para no bloquear frames al arrastrar sliders
   useEffect(() => {
-    patchVariableWorkspaceUiState({
-      chartMode,
-      accumulateFuture,
-      accumulatePast,
-      applyFees,
-      feeOverrides,
-      applyInflation,
-      inflationRatePct,
-      enabledOverrides,
-      yearRange,
-      isPanLocked,
-      futureZoomPresetId: savedFuturePresetId,
-    });
+    const timer = window.setTimeout(() => {
+      patchVariableWorkspaceUiState({
+        chartMode,
+        accumulateFuture,
+        accumulatePast,
+        applyFees,
+        feeOverrides,
+        applyInflation,
+        inflationRatePct,
+        enabledOverrides,
+        yearRange,
+        isPanLocked,
+        futureZoomPresetId: savedFuturePresetId,
+      });
+    }, 180);
+    return () => window.clearTimeout(timer);
   }, [
     accumulateFuture,
     accumulatePast,
@@ -584,17 +583,6 @@ export function VariableWorkspaceView({
     yearRange,
   ]);
 
-  // Sincroniza el modo compacto del header móvil de App.tsx en el mismo frame
-  useEffect(() => {
-    onMobileCompactChange?.(!isDesktop && isScrolledDown);
-  }, [isDesktop, isScrolledDown, onMobileCompactChange]);
-
-  useEffect(() => {
-    return () => {
-      onMobileCompactChange?.(false);
-    };
-  }, [onMobileCompactChange]);
-
   const isDark = state.uiPreferences.theme === 'dark';
   const privacyMode = state.uiPreferences.privacyMode;
   const isAccumulated =
@@ -608,95 +596,16 @@ export function VariableWorkspaceView({
     [activeTaxConfig],
   );
 
-  // Altura estable del gráfico: grande arriba en móvil y compacto al bajar (1 sola transición rápida 150ms)
-  const compactMobileChartHeight = Math.max(
-    108,
-    Math.min(130, Math.round(viewportHeight * 0.16)),
-  );
-  const heroMobileChartHeight = Math.max(
-    190,
-    Math.min(280, Math.round(viewportHeight * 0.33)),
-  );
+  // Altura fija óptima (0 redimensionados durante scroll = 120–155 FPS nativos)
   const chartHeight = isDesktop
-    ? 235
-    : isScrolledDown
-      ? compactMobileChartHeight
-      : heroMobileChartHeight;
-
-  const showUnifiedLowerControls = !isScrolledDown || controlsManuallyOpen;
-
-  // Permite overflow visible al finalizar la apertura (para no recortar popovers de comisiones/inflación)
-  useEffect(() => {
-    if (!showUnifiedLowerControls) {
-      setLowerControlsOverflowVisible(false);
-      return;
-    }
-    const timer = window.setTimeout(() => {
-      setLowerControlsOverflowVisible(true);
-    }, 170);
-    return () => window.clearTimeout(timer);
-  }, [showUnifiedLowerControls]);
+    ? DESKTOP_FIXED_CHART_HEIGHT_PX
+    : MOBILE_FIXED_CHART_HEIGHT_PX;
 
   const getActiveScrollTop = useCallback((): number => {
     if (isDesktop && rightColumnRef.current) {
       return rightColumnRef.current.scrollTop;
     }
     return typeof window !== 'undefined' ? window.scrollY : 0;
-  }, [isDesktop]);
-
-  // Detección direccional de scroll con cooldown: al subir en móvil NO expande hasta volver arriba del todo
-  useEffect(() => {
-    const target: Window | HTMLDivElement | null = isDesktop
-      ? rightColumnRef.current
-      : typeof window !== 'undefined'
-        ? window
-        : null;
-    if (!target) return;
-
-    const collapseThreshold = isDesktop ? 135 : 140;
-    const expandThreshold = isDesktop ? 16 : 6;
-    let prevPos = isDesktop
-      ? (rightColumnRef.current?.scrollTop ?? 0)
-      : window.scrollY;
-    let rafId = 0;
-
-    const evaluateScroll = () => {
-      rafId = 0;
-      const now = Date.now();
-      const pos = isDesktop
-        ? (rightColumnRef.current?.scrollTop ?? 0)
-        : window.scrollY;
-      const scrollingDown = pos > prevPos + 1;
-      const scrollingUp = pos < prevPos - 1;
-      prevPos = pos;
-
-      setIsScrolledDown((prev) => {
-        if (!prev && pos >= collapseThreshold && scrollingDown) {
-          if (now - lastScrollFlipTimeRef.current < 420) return prev;
-          lastScrollFlipTimeRef.current = now;
-          setControlsManuallyOpen(false);
-          return true;
-        }
-        if (prev && pos <= expandThreshold && (scrollingUp || pos === 0)) {
-          if (now - lastScrollFlipTimeRef.current < 420) return prev;
-          lastScrollFlipTimeRef.current = now;
-          setControlsManuallyOpen(false);
-          return false;
-        }
-        return prev;
-      });
-    };
-
-    const handleScroll = () => {
-      if (rafId !== 0) return;
-      rafId = window.requestAnimationFrame(evaluateScroll);
-    };
-
-    target.addEventListener('scroll', handleScroll, { passive: true });
-    return () => {
-      target.removeEventListener('scroll', handleScroll);
-      if (rafId !== 0) window.cancelAnimationFrame(rafId);
-    };
   }, [isDesktop]);
 
   // Medición exacta de la cabecera: cambia al desplegable JUSTO antes de que salte de línea
@@ -751,7 +660,7 @@ export function VariableWorkspaceView({
     simulationPlan.operations.length,
   ]);
 
-  // Sincroniza --sticky-chart-height directamente en el DOM (CERO re-renders de React al animar/redimensionar)
+  // Sincroniza --sticky-chart-height directamente en el DOM (0 re-renders de React)
   useEffect(() => {
     const stickyEl = chartStickyWrapperRef.current;
     const secEl = sectionRef.current;
@@ -1027,35 +936,19 @@ export function VariableWorkspaceView({
     setCompareRange(null);
   }, []);
 
-  // En móvil ignoramos cambios solo de altura (barra URL de Chrome apareciendo/desapareciendo al hacer scroll)
+  // Solo escucha cambios de breakpoint lg (sin reaccionar a la barra URL móvil)
   useEffect(() => {
     if (typeof window === 'undefined') return;
     const mq = window.matchMedia('(min-width: 1024px)');
-    let lastWidth = window.innerWidth;
-
     const handleMediaChange = (e: MediaQueryListEvent) => {
       setIsDesktop(e.matches);
-      lastWidth = window.innerWidth;
-      setViewportHeight(window.innerHeight);
-    };
-
-    const handleResize = () => {
-      const nextW = window.innerWidth;
-      if (!mq.matches && Math.abs(nextW - lastWidth) < 20) {
-        return;
-      }
-      lastWidth = nextW;
-      setViewportHeight(window.innerHeight);
+      setControlsOpen(e.matches);
     };
 
     setIsDesktop(mq.matches);
-    setViewportHeight(window.innerHeight);
-
     mq.addEventListener('change', handleMediaChange);
-    window.addEventListener('resize', handleResize, { passive: true });
     return () => {
       mq.removeEventListener('change', handleMediaChange);
-      window.removeEventListener('resize', handleResize);
     };
   }, []);
 
@@ -1222,7 +1115,7 @@ export function VariableWorkspaceView({
     setIsTaxModalOpen(true);
   }, []);
 
-  // Scroll compensado para aterrizar exactamente debajo del HUD principal + tarjeta compacta
+  // Scroll compensado exacto hacia el único panel montado en el DOM
   const scrollToElement = useCallback(
     (id: string) => {
       const el = document.getElementById(id);
@@ -1232,18 +1125,19 @@ export function VariableWorkspaceView({
         return;
       }
 
-      setControlsManuallyOpen(false);
-      const estimatedCompactHeader = 56;
-      const estimatedCompactCard = compactMobileChartHeight + 135;
-      const collapseShift = isScrolledDown
-        ? 0
-        : Math.max(0, stickyChartHeightRef.current - estimatedCompactCard);
+      const styles = getComputedStyle(el);
+      const headerHeight =
+        parseFloat(styles.getPropertyValue('--sticky-header-height')) || 56;
+      const chartCardHeight =
+        stickyChartHeightRef.current ||
+        parseFloat(styles.getPropertyValue('--sticky-chart-height')) ||
+        260;
+
       const desiredTop =
         el.getBoundingClientRect().top +
         window.scrollY -
-        collapseShift -
-        estimatedCompactHeader -
-        estimatedCompactCard -
+        headerHeight -
+        chartCardHeight -
         12;
 
       window.scrollTo({
@@ -1251,7 +1145,7 @@ export function VariableWorkspaceView({
         behavior: 'smooth',
       });
     },
-    [compactMobileChartHeight, isDesktop, isScrolledDown],
+    [isDesktop],
   );
 
   const freshnessSummary = useMemo(
@@ -2548,7 +2442,9 @@ export function VariableWorkspaceView({
           ? '#10b981'
           : '#f43f5e';
 
-        const totalData = totalPoints.map(([ts, val]) => {
+        // Curva ligera: solo crea objetos de estilo para los pocos puntos con marcador visible
+        const totalData = totalPoints.map((pt) => {
+          const ts = pt[0];
           const meta = timelineMetaByTs.get(ts);
           const isCompareEndpoint =
             ts === compareStartTs || ts === compareEndTs;
@@ -2563,9 +2459,11 @@ export function VariableWorkspaceView({
             isToday ||
             (showCheckpointDots && isCp);
 
+          if (!showDot) return pt;
+
           return {
-            value: [ts, val] as [number, number],
-            symbol: showDot ? 'circle' : 'none',
+            value: pt,
+            symbol: 'circle',
             symbolSize:
               isCompareEndpoint || isPinnedSingle
                 ? 8
@@ -2606,6 +2504,7 @@ export function VariableWorkspaceView({
           name: 'Total Acumulado',
           type: 'line' as const,
           smooth: false,
+          symbol: 'none',
           showSymbol: true,
           clip: true,
           z: 20,
@@ -3009,7 +2908,7 @@ export function VariableWorkspaceView({
     );
   }, [chartMode, enabledHoldingIds, state.holdings, visibleFutureWindow.series]);
 
-  // Memorizado para que mover el ratón, hacer zoom o scrollear NO re-renderice los paneles laterales/inferiores
+  // Memorizado y montado UNA SOLA VEZ en el DOM (nunca duplicado entre móvil y PC)
   const leftStackPanels = useMemo(
     () => (
       <div className="space-y-4">
@@ -3530,25 +3429,21 @@ export function VariableWorkspaceView({
         )}
       </div>
 
-      {/* Layout 2 columnas con SCROLL INDEPENDIENTE en PC (lg+) */}
+      {/* Layout 2 columnas en PC (montaje único: nunca duplica paneles en el DOM) */}
       <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-12">
-        {/* Columna izquierda en PC con scroll independiente */}
-        <div
-          style={
-            isDesktop
-              ? {
-                  height:
-                    'calc(100dvh - var(--sticky-header-height, 120px) - 5.25rem)',
-                  overflowAnchor: 'none',
-                }
-              : undefined
-          }
-          className="hidden lg:col-span-4 lg:block lg:overflow-y-auto lg:overscroll-contain lg:pr-1.5 lg:pb-6"
-        >
-          {leftStackPanels}
-        </div>
+        {isDesktop && (
+          <div
+            style={{
+              height:
+                'calc(100dvh - var(--sticky-header-height, 120px) - 5.25rem)',
+              overflowAnchor: 'none',
+            }}
+            className="lg:col-span-4 lg:overflow-y-auto lg:overscroll-contain lg:pr-1.5 lg:pb-6"
+          >
+            {leftStackPanels}
+          </div>
+        )}
 
-        {/* Columna derecha en PC (scroll independiente) / Flujo principal en móvil */}
         <div
           ref={rightColumnRef}
           style={
@@ -3562,7 +3457,7 @@ export function VariableWorkspaceView({
           }
           className="min-w-0 space-y-3 sm:space-y-4 lg:col-span-8 lg:overflow-y-auto lg:overscroll-contain lg:pr-1.5 lg:pb-6"
         >
-          {/* TARJETA UNIFICADA STICKY: GRÁFICA + CONTROLES + VENTANA HISTÓRICA */}
+          {/* TARJETA UNIFICADA STICKY: GRÁFICA + BOTÓN DESPLEGABLE DE CONTROLES Y VENTANA */}
           <div
             ref={chartStickyWrapperRef}
             style={{ top: chartStickyTop }}
@@ -3950,7 +3845,7 @@ export function VariableWorkspaceView({
               simulationPlan.operations.length === 0 ? (
                 <div
                   style={{ height: chartHeight }}
-                  className="flex flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-slate-200 bg-slate-50/60 px-4 text-center transition-[height] duration-150 ease-out dark:border-slate-800 dark:bg-slate-950/40"
+                  className="flex flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-slate-200 bg-slate-50/60 px-4 text-center dark:border-slate-800 dark:bg-slate-950/40"
                 >
                   <Sparkles className="h-5 w-5 text-indigo-400 sm:h-6 sm:w-6" />
                   <p className="text-xs font-semibold text-slate-700 dark:text-slate-200">
@@ -3971,7 +3866,7 @@ export function VariableWorkspaceView({
               ) : !hasEnabledAssets ? (
                 <div
                   style={{ height: chartHeight }}
-                  className="flex flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-slate-200 bg-slate-50/60 px-4 text-center transition-[height] duration-150 ease-out dark:border-slate-800 dark:bg-slate-950/40"
+                  className="flex flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-slate-200 bg-slate-50/60 px-4 text-center dark:border-slate-800 dark:bg-slate-950/40"
                 >
                   <p className="text-xs font-semibold text-slate-700 dark:text-slate-200">
                     Activa al menos un activo en la lista inferior para verlo en
@@ -3990,7 +3885,6 @@ export function VariableWorkspaceView({
                   <EChartCanvas
                     option={chartOption}
                     height={chartHeight}
-                    className="transition-[height] duration-150 ease-out"
                     enableZoomControls
                     isPanLocked={isPanLocked}
                     zoomWindow={activeZoom}
@@ -4022,108 +3916,76 @@ export function VariableWorkspaceView({
                 </>
               )}
 
-              {/* SECCIONES 2 Y 3 UNIFICADAS: animación rápida 150ms al bajar/subir */}
+              {/* SECCIONES 2 Y 3 UNIFICADAS: botón limpio bajo demanda (0 cambios de altura al hacer scroll) */}
               <div className="mt-2 border-t border-slate-200/80 pt-2 dark:border-slate-800/80">
-                <div
-                  className={`grid transition-[grid-template-rows,opacity] duration-150 ease-out ${
-                    isScrolledDown
-                      ? 'grid-rows-[1fr] opacity-100'
-                      : 'pointer-events-none grid-rows-[0fr] opacity-0'
-                  }`}
+                <button
+                  type="button"
+                  aria-expanded={controlsOpen}
+                  onClick={() => setControlsOpen((prev) => !prev)}
+                  className="flex w-full items-center justify-between gap-2 rounded-xl border border-slate-200/80 bg-slate-50/90 px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 transition-colors hover:border-indigo-400/60 hover:bg-indigo-500/8 dark:border-slate-800 dark:bg-slate-950/70 dark:text-slate-200 dark:hover:border-indigo-500/50"
                 >
-                  <div className="overflow-hidden">
-                    <button
-                      type="button"
-                      tabIndex={isScrolledDown ? 0 : -1}
-                      aria-expanded={controlsManuallyOpen}
-                      onClick={() => setControlsManuallyOpen((prev) => !prev)}
-                      className="flex w-full items-center justify-between gap-2 rounded-xl border border-slate-200/80 bg-slate-50/90 px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 transition-colors hover:border-indigo-400/60 hover:bg-indigo-500/8 dark:border-slate-800 dark:bg-slate-950/70 dark:text-slate-200 dark:hover:border-indigo-500/50"
-                    >
-                      <span className="flex min-w-0 items-center gap-1.5">
-                        <SlidersHorizontal className="h-3.5 w-3.5 shrink-0 text-indigo-500" />
-                        <span className="truncate">
-                          Opciones y ventana ({yearRange.startYear}–
-                          {yearRange.endYear})
+                  <span className="flex min-w-0 items-center gap-1.5">
+                    <SlidersHorizontal className="h-3.5 w-3.5 shrink-0 text-indigo-500" />
+                    <span className="truncate">
+                      Opciones y ventana ({yearRange.startYear}–
+                      {yearRange.endYear})
+                    </span>
+                    <span className="hidden items-center gap-1 sm:inline-flex">
+                      {isAccumulated && (
+                        <span className="rounded bg-indigo-500/15 px-1.5 py-0 text-[9px] font-semibold text-indigo-600 dark:text-indigo-300">
+                          Acum.
                         </span>
-                        <span className="hidden items-center gap-1 sm:inline-flex">
-                          {isAccumulated && (
-                            <span className="rounded bg-indigo-500/15 px-1.5 py-0 text-[9px] font-semibold text-indigo-600 dark:text-indigo-300">
-                              Acum.
-                            </span>
-                          )}
-                          {applyFees && (
-                            <span className="rounded bg-amber-500/15 px-1.5 py-0 text-[9px] font-semibold text-amber-700 dark:text-amber-300">
-                              Com.
-                            </span>
-                          )}
-                          {applyInflation && (
-                            <span className="tabular-nums-pro rounded bg-rose-500/15 px-1.5 py-0 text-[9px] font-semibold text-rose-700 dark:text-rose-300">
-                              IPC {inflationRatePct}%
-                            </span>
-                          )}
+                      )}
+                      {applyFees && (
+                        <span className="rounded bg-amber-500/15 px-1.5 py-0 text-[9px] font-semibold text-amber-700 dark:text-amber-300">
+                          Com.
                         </span>
-                      </span>
+                      )}
+                      {applyInflation && (
+                        <span className="tabular-nums-pro rounded bg-rose-500/15 px-1.5 py-0 text-[9px] font-semibold text-rose-700 dark:text-rose-300">
+                          IPC {inflationRatePct}%
+                        </span>
+                      )}
+                    </span>
+                  </span>
 
-                      <span className="inline-flex shrink-0 items-center gap-1 text-[10px] font-semibold text-indigo-600 dark:text-indigo-300">
-                        <span>
-                          {controlsManuallyOpen ? 'Ocultar' : 'Mostrar'}
-                        </span>
-                        <ChevronDown
-                          className={`h-3.5 w-3.5 transition-transform duration-150 ${
-                            controlsManuallyOpen ? 'rotate-180' : ''
-                          }`}
-                        />
-                      </span>
-                    </button>
+                  <span className="inline-flex shrink-0 items-center gap-1 text-[10px] font-semibold text-indigo-600 dark:text-indigo-300">
+                    <span>{controlsOpen ? 'Ocultar' : 'Mostrar'}</span>
+                    <ChevronDown
+                      className={`h-3.5 w-3.5 transition-transform duration-150 ${
+                        controlsOpen ? 'rotate-180' : ''
+                      }`}
+                    />
+                  </span>
+                </button>
+
+                {controlsOpen && (
+                  <div className="mt-2 space-y-2">
+                    <VariableControlsBar
+                      holdings={performanceSummary.items.map((i) => i.holding)}
+                      isAccumulated={isAccumulated}
+                      onToggleAccumulated={handleToggleAccumulated}
+                      applyFees={applyFees}
+                      onToggleFees={() => setApplyFees((prev) => !prev)}
+                      feeOverrides={feeOverrides}
+                      onChangeFeeOverride={handleChangeFeeOverride}
+                      onResetFeeOverrides={handleResetFeeOverrides}
+                      applyInflation={applyInflation}
+                      onToggleInflation={() =>
+                        setApplyInflation((prev) => !prev)
+                      }
+                      inflationRatePct={inflationRatePct}
+                      onChangeInflationRate={setInflationRatePct}
+                    />
+
+                    <DualYearRangeSlider
+                      minYear={minYear}
+                      maxYear={maxYear}
+                      value={yearRange}
+                      onChange={handleYearRangeChange}
+                    />
                   </div>
-                </div>
-
-                <div
-                  aria-hidden={!showUnifiedLowerControls}
-                  className={`grid transition-[grid-template-rows,opacity] duration-150 ease-out ${
-                    showUnifiedLowerControls
-                      ? 'grid-rows-[1fr] opacity-100'
-                      : 'pointer-events-none grid-rows-[0fr] opacity-0'
-                  }`}
-                >
-                  <div
-                    className={
-                      lowerControlsOverflowVisible && showUnifiedLowerControls
-                        ? 'overflow-visible'
-                        : 'overflow-hidden'
-                    }
-                  >
-                    <div
-                      className={`space-y-2 ${isScrolledDown ? 'pt-2' : ''}`}
-                    >
-                      <VariableControlsBar
-                        holdings={performanceSummary.items.map(
-                          (i) => i.holding,
-                        )}
-                        isAccumulated={isAccumulated}
-                        onToggleAccumulated={handleToggleAccumulated}
-                        applyFees={applyFees}
-                        onToggleFees={() => setApplyFees((prev) => !prev)}
-                        feeOverrides={feeOverrides}
-                        onChangeFeeOverride={handleChangeFeeOverride}
-                        onResetFeeOverrides={handleResetFeeOverrides}
-                        applyInflation={applyInflation}
-                        onToggleInflation={() =>
-                          setApplyInflation((prev) => !prev)
-                        }
-                        inflationRatePct={inflationRatePct}
-                        onChangeInflationRate={setInflationRatePct}
-                      />
-
-                      <DualYearRangeSlider
-                        minYear={minYear}
-                        maxYear={maxYear}
-                        value={yearRange}
-                        onChange={handleYearRangeChange}
-                      />
-                    </div>
-                  </div>
-                </div>
+                )}
               </div>
 
               {/* INSPECTOR EXTERNO PERSISTENTE CON TOGGLE DE ACTIVOS EN ORDEN FIJO Y 2 DONUTS */}
@@ -4146,8 +4008,8 @@ export function VariableWorkspaceView({
           {/* ZONA INFERIOR: LISTA DE ACTIVOS CON BANNER CONGELADO (memorizada) */}
           {assetListSection}
 
-          {/* En móvil (<lg): Checkpoints -> Sueldo y Gastos -> Operaciones debajo de la lista */}
-          <div className="lg:hidden">{leftStackPanels}</div>
+          {/* Montaje único en móvil (<lg): Checkpoints -> Sueldo y Gastos -> Operaciones debajo de la lista */}
+          {!isDesktop && <div>{leftStackPanels}</div>}
         </div>
       </div>
 

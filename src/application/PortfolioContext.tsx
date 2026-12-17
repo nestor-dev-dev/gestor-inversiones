@@ -177,6 +177,13 @@ interface PortfolioProviderProps {
   readonly savedRepository?: SavedPortfoliosRepository;
 }
 
+function cloneStateFast(state: PortfolioState): PortfolioState {
+  if (typeof structuredClone === 'function') {
+    return structuredClone(state);
+  }
+  return clonePortfolioState(state);
+}
+
 function buildExportDateStamp(): string {
   return new Date().toISOString().slice(0, 10);
 }
@@ -545,20 +552,57 @@ export function PortfolioProvider({
     savedRepository.load(),
   );
 
+  const latestStateRef = useRef<PortfolioState>(state);
+  const latestSavedStoreRef = useRef<SavedPortfoliosStore>(savedStore);
   const lastSyncedStateRef = useRef<PortfolioState>(state);
   const skipNextAutoSaveRef = useRef(false);
+  const stateDirtyRef = useRef(false);
+  const savedStoreDirtyRef = useRef(false);
 
-  // Persistencia automática de la cartera activa en localStorage
+  latestStateRef.current = state;
+  latestSavedStoreRef.current = savedStore;
+
+  // Persistencia diferida (200ms) para no bloquear frames al mover sliders + volcado garantizado al salir
   useEffect(() => {
-    repository.save(state);
+    stateDirtyRef.current = true;
+    const timer = window.setTimeout(() => {
+      stateDirtyRef.current = false;
+      repository.save(latestStateRef.current);
+    }, 200);
+    return () => window.clearTimeout(timer);
   }, [repository, state]);
 
-  // Persistencia automática de la librería de carteras guardadas en localStorage
   useEffect(() => {
-    savedRepository.save(savedStore);
+    savedStoreDirtyRef.current = true;
+    const timer = window.setTimeout(() => {
+      savedStoreDirtyRef.current = false;
+      savedRepository.save(latestSavedStoreRef.current);
+    }, 200);
+    return () => window.clearTimeout(timer);
   }, [savedRepository, savedStore]);
 
-  // Autoguardado seguro sobre el perfil guardado activo (solo si tiene autoSave === true)
+  useEffect(() => {
+    const flushAll = () => {
+      if (stateDirtyRef.current) {
+        stateDirtyRef.current = false;
+        repository.save(latestStateRef.current);
+      }
+      if (savedStoreDirtyRef.current) {
+        savedStoreDirtyRef.current = false;
+        savedRepository.save(latestSavedStoreRef.current);
+      }
+    };
+
+    window.addEventListener('pagehide', flushAll);
+    window.addEventListener('beforeunload', flushAll);
+    return () => {
+      window.removeEventListener('pagehide', flushAll);
+      window.removeEventListener('beforeunload', flushAll);
+      flushAll();
+    };
+  }, [repository, savedRepository]);
+
+  // Autoguardado diferido (350ms) con structuredClone para no clonar ~420 checkpoints en cada tick de slider
   useEffect(() => {
     if (lastSyncedStateRef.current === state) return;
     lastSyncedStateRef.current = state;
@@ -568,22 +612,28 @@ export function PortfolioProvider({
       return;
     }
 
-    setSavedStore((prev) => {
-      if (!prev.activeProfileId) return prev;
-      const idx = prev.profiles.findIndex((p) => p.id === prev.activeProfileId);
-      if (idx < 0) return prev;
-      const current = prev.profiles[idx];
-      if (!current.autoSave) return prev;
+    const timer = window.setTimeout(() => {
+      setSavedStore((prev) => {
+        if (!prev.activeProfileId) return prev;
+        const idx = prev.profiles.findIndex(
+          (p) => p.id === prev.activeProfileId,
+        );
+        if (idx < 0) return prev;
+        const current = prev.profiles[idx];
+        if (!current.autoSave) return prev;
 
-      const updated: SavedLocalPortfolio = {
-        ...current,
-        updatedAt: new Date().toISOString(),
-        state: clonePortfolioState(state),
-      };
-      const nextProfiles = [...prev.profiles];
-      nextProfiles[idx] = updated;
-      return { ...prev, profiles: nextProfiles };
-    });
+        const updated: SavedLocalPortfolio = {
+          ...current,
+          updatedAt: new Date().toISOString(),
+          state: cloneStateFast(latestStateRef.current),
+        };
+        const nextProfiles = [...prev.profiles];
+        nextProfiles[idx] = updated;
+        return { ...prev, profiles: nextProfiles };
+      });
+    }, 350);
+
+    return () => window.clearTimeout(timer);
   }, [state]);
 
   // Sincronización automática del modo oscuro/claro en <html>
@@ -864,7 +914,7 @@ export function PortfolioProvider({
       readonly autoSave: boolean;
     }): SavedLocalPortfolio => {
       const nowIso = new Date().toISOString();
-      const snapshotState = clonePortfolioState({
+      const snapshotState = cloneStateFast({
         ...state,
         simulationPlan,
       });
@@ -899,7 +949,7 @@ export function PortfolioProvider({
       dispatch({
         type: 'REPLACE_STATE',
         payload: {
-          ...clonePortfolioState(found.state),
+          ...cloneStateFast(found.state),
           uiPreferences: state.uiPreferences,
         },
       });
@@ -935,7 +985,7 @@ export function PortfolioProvider({
         ...(isActiveEnablingAutoSave
           ? {
               updatedAt: new Date().toISOString(),
-              state: clonePortfolioState({ ...state, simulationPlan }),
+              state: cloneStateFast({ ...state, simulationPlan }),
             }
           : {}),
       };
@@ -957,7 +1007,7 @@ export function PortfolioProvider({
       const updated: SavedLocalPortfolio = {
         ...existing,
         updatedAt: new Date().toISOString(),
-        state: clonePortfolioState({ ...state, simulationPlan }),
+        state: cloneStateFast({ ...state, simulationPlan }),
       };
 
       setSavedStore((prev) => ({
@@ -985,7 +1035,7 @@ export function PortfolioProvider({
         autoSave: false,
         createdAt: nowIso,
         updatedAt: nowIso,
-        state: clonePortfolioState(source.state),
+        state: cloneStateFast(source.state),
       };
 
       setSavedStore((prev) => {

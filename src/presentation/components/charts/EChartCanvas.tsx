@@ -277,6 +277,8 @@ export const EChartCanvas = memo(function EChartCanvas({
   const legendSelectedRef = useRef<Record<string, boolean>>({});
   const cachedBoxRef = useRef<CachedBox | null>(null);
   const lastResizedDimsRef = useRef<{ w: number; h: number }>({ w: 0, h: 0 });
+  /** Evita despachar hideTip/downplay en cada scroll cuando no hay ningún tooltip o crosshair activo */
+  const hasActiveVisualsRef = useRef(false);
 
   const clickHandlerRef = useRef(onElementClick);
   const blankClickHandlerRef = useRef(onBlankClick);
@@ -389,6 +391,11 @@ export const EChartCanvas = memo(function EChartCanvas({
   };
 
   const dismissChartVisuals = (notifyNull: boolean) => {
+    if (!hasActiveVisualsRef.current && lastReportedAxisValRef.current === null) {
+      return;
+    }
+
+    hasActiveVisualsRef.current = false;
     const chart = chartInstanceRef.current;
     if (chart) {
       try {
@@ -422,6 +429,7 @@ export const EChartCanvas = memo(function EChartCanvas({
     if (!box || !chart) return;
     const localX = Math.max(0, Math.min(box.width, clientX - box.left));
     const localY = Math.max(0, Math.min(box.height, clientY - box.top));
+    hasActiveVisualsRef.current = true;
 
     try {
       chart.dispatchAction({
@@ -475,6 +483,7 @@ export const EChartCanvas = memo(function EChartCanvas({
     inspectAtClientPoint(clientX, clientY);
     const val = pixelToAxisX(clientX, clientY) ?? lastReportedAxisValRef.current;
     if (val !== null) {
+      hasActiveVisualsRef.current = true;
       lastReportedAxisValRef.current = val;
       lastReportedRangeRef.current = null;
       lastScrollYRef.current =
@@ -570,10 +579,17 @@ export const EChartCanvas = memo(function EChartCanvas({
       };
     }
 
+    const markVisualsActive = () => {
+      hasActiveVisualsRef.current = true;
+    };
+
     const handleClick = (params: ECElementEvent) => {
+      hasActiveVisualsRef.current = true;
       clickHandlerRef.current?.(params);
     };
     chart.on('click', handleClick);
+    chart.on('mouseover', markVisualsActive);
+    chart.on('highlight', markVisualsActive);
 
     const handleLegendSelectChanged = (rawEvent: unknown) => {
       const ev = rawEvent as { selected?: Record<string, boolean> };
@@ -592,6 +608,7 @@ export const EChartCanvas = memo(function EChartCanvas({
       };
       const val = ev.axesInfo?.[0]?.value;
       if (typeof val === 'number' || typeof val === 'string') {
+        hasActiveVisualsRef.current = true;
         if (lastReportedAxisValRef.current === val) return;
         lastReportedAxisValRef.current = val;
         pendingHoverValRef.current = val;
@@ -606,6 +623,7 @@ export const EChartCanvas = memo(function EChartCanvas({
 
     const handleGlobalOut = () => {
       if (Date.now() - lastTouchTimeRef.current < 900) return;
+      hasActiveVisualsRef.current = false;
       if (lastReportedAxisValRef.current !== null) {
         lastReportedAxisValRef.current = null;
         pendingHoverValRef.current = null;
@@ -626,7 +644,16 @@ export const EChartCanvas = memo(function EChartCanvas({
     };
     zr.on('click', handleZrClick);
 
-    // Oculta tooltips/crosshair al tocar limpiamente fuera (no al deslizar para scrollear)
+    const handleContainerPointerDown = () => {
+      if (!enableZoomRef.current) {
+        hasActiveVisualsRef.current = true;
+      }
+    };
+    container.addEventListener('pointerdown', handleContainerPointerDown, {
+      passive: true,
+    });
+
+    // Oculta tooltips/crosshair al tocar limpiamente fuera (solo si hay algo activo)
     let outsideTap: {
       readonly pointerId: number;
       readonly startX: number;
@@ -634,6 +661,13 @@ export const EChartCanvas = memo(function EChartCanvas({
     } | null = null;
 
     const handleOutsidePointerDown = (event: PointerEvent) => {
+      if (
+        !hasActiveVisualsRef.current &&
+        lastReportedAxisValRef.current === null
+      ) {
+        outsideTap = null;
+        return;
+      }
       const target = event.target as Node | null;
       if (target && container.contains(target)) {
         outsideTap = null;
@@ -682,7 +716,15 @@ export const EChartCanvas = memo(function EChartCanvas({
       outsideTap = null;
     };
 
+    // Fast-path en scroll: si no hay tooltip/crosshair abierto, sale en O(1) sin tocar el DOM ni ECharts
     const handleGlobalScroll = (event: Event) => {
+      if (
+        !hasActiveVisualsRef.current &&
+        lastReportedAxisValRef.current === null
+      ) {
+        return;
+      }
+
       const target = event.target;
       const isInspectorScroll =
         target instanceof Element &&
@@ -722,7 +764,7 @@ export const EChartCanvas = memo(function EChartCanvas({
     });
     window.addEventListener('blur', handleWindowBlur);
 
-    // ResizeObserver anti-tormenta: ancho inmediato en rAF; altura limitada a ~20Hz + ajuste final limpio
+    // ResizeObserver limpio: solo redimensiona si el tamaño cambia >= 2px (0 llamadas durante scroll normal)
     let resizeRafId = 0;
     let settleTimerId = 0;
     let lastResizeAt = 0;
@@ -788,6 +830,7 @@ export const EChartCanvas = memo(function EChartCanvas({
       }
       cancelPendingGestureFrames();
       observer.disconnect();
+      container.removeEventListener('pointerdown', handleContainerPointerDown);
       document.removeEventListener(
         'pointerdown',
         handleOutsidePointerDown,
@@ -809,6 +852,8 @@ export const EChartCanvas = memo(function EChartCanvas({
       });
       window.removeEventListener('blur', handleWindowBlur);
       chart.off('click', handleClick);
+      chart.off('mouseover', markVisualsActive);
+      chart.off('highlight', markVisualsActive);
       chart.off('legendselectchanged', handleLegendSelectChanged);
       chart.off('updateAxisPointer', handleAxisPointer);
       chart.off('globalout', handleGlobalOut);

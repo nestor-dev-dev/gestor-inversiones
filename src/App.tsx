@@ -59,7 +59,11 @@ export default function App() {
     );
   const [hudHighlight, setHudHighlight] = useState<HudHighlight>(null);
   const [toast, setToast] = useState<ToastMessage | null>(null);
-  const [isMobileVariableCompact, setIsMobileVariableCompact] = useState(false);
+  const [isMdDesktop, setIsMdDesktop] = useState<boolean>(() =>
+    typeof window !== 'undefined'
+      ? window.matchMedia('(min-width: 768px)').matches
+      : true,
+  );
 
   const appRootRef = useRef<HTMLDivElement | null>(null);
   const stickyHeaderRef = useRef<HTMLDivElement | null>(null);
@@ -72,9 +76,8 @@ export default function App() {
   const [editingHolding, setEditingHolding] =
     useState<PortfolioHolding | null>(null);
 
-  // Solo activo en móvil dentro de Gráfico Variable cuando el usuario ha bajado
-  const compactHeaderActive =
-    activeSection === 'variable' && isMobileVariableCompact;
+  // Solo en móvil (<md) + pestaña Variable: Logo/botones y KPIs hacen scroll natural y solo el HUD de 5 iconos queda sticky
+  const isMobileVariableSplit = activeSection === 'variable' && !isMdDesktop;
 
   // KPIs interactivos en Gráficos, Cartera y Plataformas y Colchón
   const isHighlightInteractive =
@@ -90,12 +93,21 @@ export default function App() {
   );
 
   useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const mq = window.matchMedia('(min-width: 768px)');
+    const handleChange = (e: MediaQueryListEvent) => setIsMdDesktop(e.matches);
+    setIsMdDesktop(mq.matches);
+    mq.addEventListener('change', handleChange);
+    return () => mq.removeEventListener('change', handleChange);
+  }, []);
+
+  useEffect(() => {
     if (!toast) return;
     const timer = window.setTimeout(() => setToast(null), 4000);
     return () => window.clearTimeout(timer);
   }, [toast]);
 
-  // Desactiva el scroll-anchoring automático del navegador para evitar saltos fantasmas al plegar secciones
+  // Desactiva el scroll-anchoring automático del navegador para evitar saltos fantasmas al desplegar paneles
   useEffect(() => {
     if (typeof document === 'undefined') return;
     const prevHtml = document.documentElement.style.overflowAnchor;
@@ -110,11 +122,10 @@ export default function App() {
 
   // Cada sección arranca siempre arriba del todo
   useEffect(() => {
-    setIsMobileVariableCompact(false);
     scrollPageToTop();
   }, [activeSection]);
 
-  // Sincroniza --sticky-header-height directo en el DOM (0 re-renders de React durante la animación de 150ms)
+  // Sincroniza --sticky-header-height directo en el DOM (0 re-renders de React)
   useEffect(() => {
     const headerEl = stickyHeaderRef.current;
     const rootEl = appRootRef.current;
@@ -157,7 +168,7 @@ export default function App() {
       applyHeight(headerEl.getBoundingClientRect().height);
     window.addEventListener('resize', handleResize);
     return () => window.removeEventListener('resize', handleResize);
-  }, [activeSection]);
+  }, [activeSection, isMobileVariableSplit]);
 
   // Limpia el resaltado activo SOLO con un toque limpio fuera (NO al deslizar/scrollear en móvil)
   useEffect(() => {
@@ -226,7 +237,6 @@ export default function App() {
 
   const handleSelectSection = useCallback((section: HudSection) => {
     setHudHighlight(null);
-    setIsMobileVariableCompact(false);
     setActiveSection(section);
     patchWorkspaceUiState({ activeSection: section });
     scrollPageToTop();
@@ -325,40 +335,70 @@ export default function App() {
       style={{ overflowAnchor: 'none' }}
       className="min-h-screen overflow-x-clip bg-slate-50 text-slate-900 transition-colors dark:bg-slate-950 dark:text-slate-100"
     >
-      {/* Cabecera fija sin backdrop-blur; en móvil + Variable oculta logo/botones/KPIs hasta volver arriba */}
-      <div
-        ref={stickyHeaderRef}
-        className="sticky top-0 z-30 border-b border-slate-200/80 bg-slate-50/98 dark:border-slate-800/80 dark:bg-slate-950/98"
-      >
-        <TopNavbar
-          activeSection={activeSection}
-          onSelectSection={handleSelectSection}
-          onOpenAddAsset={() => handleOpenAddAsset()}
-          onNotify={notify}
-          sticky={false}
-          compactMobile={compactHeaderActive}
-        />
+      {isMobileVariableSplit ? (
+        <>
+          {/* Móvil + Variable: Marca y botones se ocultan con scroll nativo (0 JS, 120 FPS) */}
+          <TopNavbar
+            activeSection={activeSection}
+            onSelectSection={handleSelectSection}
+            onOpenAddAsset={() => handleOpenAddAsset()}
+            onNotify={notify}
+            sticky={false}
+            renderPart="brand"
+          />
 
-        <div
-          aria-hidden={compactHeaderActive}
-          className={`grid transition-[grid-template-rows,opacity] duration-150 ease-out md:block ${
-            compactHeaderActive
-              ? 'pointer-events-none grid-rows-[0fr] opacity-0 md:pointer-events-auto md:opacity-100'
-              : 'grid-rows-[1fr] opacity-100'
-          }`}
-        >
-          <div className="overflow-hidden md:overflow-visible">
-            <div className="mx-auto max-w-[1600px] px-3 py-1.5 sm:px-6 sm:py-2.5">
+          {/* Única barra fija arriba: HUD principal de 5 iconos */}
+          <div
+            ref={stickyHeaderRef}
+            className="sticky top-0 z-30 border-b border-slate-200/80 bg-white/98 dark:border-slate-800/80 dark:bg-slate-950/98"
+          >
+            <TopNavbar
+              activeSection={activeSection}
+              onSelectSection={handleSelectSection}
+              onOpenAddAsset={() => handleOpenAddAsset()}
+              onNotify={notify}
+              sticky={false}
+              renderPart="nav"
+            />
+          </div>
+
+          {/* 4 KPIs: desaparecen bajo el HUD al bajar y solo reaparecen al llegar arriba del todo */}
+          <div className="border-b border-slate-200/80 bg-slate-50/98 dark:border-slate-800/80 dark:bg-slate-950/98">
+            <div className="mx-auto max-w-[1600px] px-3 py-1.5">
               <KpiBar
                 layout="pinned"
-                highlight={isHighlightInteractive ? hudHighlight : null}
+                highlight={null}
                 onHighlightChange={setHudHighlight}
-                interactive={isHighlightInteractive}
+                interactive={false}
               />
             </div>
           </div>
+        </>
+      ) : (
+        /* PC (md+) y resto de pestañas en móvil: cabecera unificada fija */
+        <div
+          ref={stickyHeaderRef}
+          className="sticky top-0 z-30 border-b border-slate-200/80 bg-slate-50/98 dark:border-slate-800/80 dark:bg-slate-950/98"
+        >
+          <TopNavbar
+            activeSection={activeSection}
+            onSelectSection={handleSelectSection}
+            onOpenAddAsset={() => handleOpenAddAsset()}
+            onNotify={notify}
+            sticky={false}
+            renderPart="full"
+          />
+
+          <div className="mx-auto max-w-[1600px] px-3 py-1.5 sm:px-6 sm:py-2.5">
+            <KpiBar
+              layout="pinned"
+              highlight={isHighlightInteractive ? hudHighlight : null}
+              onHighlightChange={setHudHighlight}
+              interactive={isHighlightInteractive}
+            />
+          </div>
         </div>
-      </div>
+      )}
 
       {/* Notificación flotante (Toast) */}
       {toast && (
@@ -441,7 +481,6 @@ export default function App() {
           <VariableWorkspaceView
             onOpenAddAsset={() => handleOpenAddAsset()}
             onNotify={notify}
-            onMobileCompactChange={setIsMobileVariableCompact}
           />
         )}
 
