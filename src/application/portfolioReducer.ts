@@ -75,6 +75,12 @@ function sanitizeOptionalReturnPct(value?: number): number | undefined {
   return Math.round((clamped + Number.EPSILON) * 100) / 100;
 }
 
+function sanitizeOptionalSpreadPct(value?: number): number | undefined {
+  if (value === undefined || !Number.isFinite(value)) return undefined;
+  const clamped = Math.max(0, Math.min(25, value));
+  return Math.round((clamped + Number.EPSILON) * 100) / 100;
+}
+
 /**
  * Mantiene los checkpoints sincronizados tras cualquier cambio en las posiciones:
  * - Si la cartera venía de un día anterior sin checkpoints, conserva primero ese estado previo.
@@ -152,6 +158,7 @@ export function portfolioReducer(
         ...action.payload,
         id: action.payload.id ?? generateHoldingId(),
         amountEur: sanitizeAmount(action.payload.amountEur),
+        spreadPct: sanitizeOptionalSpreadPct(action.payload.spreadPct),
         expectedAnnualReturnPct: sanitizeOptionalReturnPct(
           action.payload.expectedAnnualReturnPct,
         ),
@@ -177,6 +184,10 @@ export function portfolioReducer(
             patch.amountEur !== undefined
               ? sanitizeAmount(patch.amountEur)
               : h.amountEur,
+          spreadPct:
+            'spreadPct' in patch
+              ? sanitizeOptionalSpreadPct(patch.spreadPct)
+              : h.spreadPct,
           expectedAnnualReturnPct:
             'expectedAnnualReturnPct' in patch
               ? sanitizeOptionalReturnPct(patch.expectedAnnualReturnPct)

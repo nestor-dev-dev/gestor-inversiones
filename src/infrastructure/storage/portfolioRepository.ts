@@ -147,6 +147,14 @@ function sanitizeHolding(raw: unknown): PortfolioHolding | null {
       ? raw.ter
       : undefined;
 
+  const spreadPct =
+    typeof raw.spreadPct === 'number' &&
+    Number.isFinite(raw.spreadPct) &&
+    raw.spreadPct >= 0 &&
+    raw.spreadPct <= 25
+      ? Math.round((raw.spreadPct + Number.EPSILON) * 100) / 100
+      : undefined;
+
   const expectedAnnualReturnPct =
     typeof raw.expectedAnnualReturnPct === 'number' &&
     Number.isFinite(raw.expectedAnnualReturnPct) &&
@@ -168,6 +176,7 @@ function sanitizeHolding(raw: unknown): PortfolioHolding | null {
     isin: asOptionalString(raw.isin),
     ticker: asOptionalString(raw.ticker),
     ter,
+    spreadPct,
     expectedAnnualReturnPct,
     taxTreatment,
     platform: asOptionalString(raw.platform) ?? 'Sin plataforma',

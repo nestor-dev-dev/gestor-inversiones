@@ -10,6 +10,7 @@ import {
 } from 'lucide-react';
 import {
   TAX_TREATMENT_LABELS,
+  resolveConfiguredSpreadPct,
   type PortfolioHolding,
   type TaxTreatment,
 } from '../../../domain/models/asset';
@@ -181,6 +182,7 @@ export function HoldingRow({
   onNotify,
 }: HoldingRowProps) {
   const { holding, percentOfCategory, percentOfTotal } = metric;
+  const effectiveSpreadPct = resolveConfiguredSpreadPct(holding);
   const {
     isEditingAmount,
     draftAmount,
@@ -265,9 +267,17 @@ export function HoldingRow({
         </span>
       </td>
 
-      {/* TER */}
-      <td className="tabular-nums-pro px-3 py-3 text-right text-xs text-slate-600 dark:text-slate-300">
-        {formatTer(holding.ter)}
+      {/* TER anual + Spread / comisión de operación */}
+      <td
+        title={`TER anual: ${formatTer(holding.ter)} · Spread / com. por operación: ${formatTer(effectiveSpreadPct)}`}
+        className="tabular-nums-pro px-3 py-3 text-right text-xs text-slate-600 dark:text-slate-300"
+      >
+        <div>{formatTer(holding.ter)}</div>
+        {effectiveSpreadPct > 0 && (
+          <div className="text-[10px] font-medium text-amber-600 dark:text-amber-400">
+            Spr. {formatTer(effectiveSpreadPct)}
+          </div>
+        )}
       </td>
 
       {/* Rentabilidad anual media */}
@@ -385,6 +395,7 @@ export function HoldingMobileCard({
   onNotify,
 }: HoldingRowProps) {
   const { holding, percentOfCategory, percentOfTotal } = metric;
+  const effectiveSpreadPct = resolveConfiguredSpreadPct(holding);
   const {
     isEditingAmount,
     draftAmount,
@@ -497,6 +508,14 @@ export function HoldingMobileCard({
           <span className="tabular-nums-pro rounded-md bg-slate-100 px-1.5 py-0.5 text-[10px] text-slate-600 dark:bg-slate-800 dark:text-slate-300">
             TER {formatTer(holding.ter)}
           </span>
+          {effectiveSpreadPct > 0 && (
+            <span
+              title="Spread / comisión estimada por operación (compra o venta)"
+              className="tabular-nums-pro rounded-md bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-700 dark:text-amber-300"
+            >
+              Spread {formatTer(effectiveSpreadPct)}
+            </span>
+          )}
           {holding.isin && (
             <button
               type="button"

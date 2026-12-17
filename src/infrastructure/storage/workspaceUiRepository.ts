@@ -31,6 +31,7 @@ export interface VariableWorkspaceUiState {
   readonly accumulatePast: boolean;
   readonly applyFees: boolean;
   readonly feeOverrides: Readonly<Record<string, number>>;
+  readonly spreadOverrides: Readonly<Record<string, number>>;
   readonly applyInflation: boolean;
   readonly inflationRatePct: number;
   readonly enabledOverrides: Readonly<Record<string, boolean>>;
@@ -69,6 +70,7 @@ export const DEFAULT_VARIABLE_WORKSPACE_UI_STATE: VariableWorkspaceUiState = {
   accumulatePast: false,
   applyFees: false,
   feeOverrides: {},
+  spreadOverrides: {},
   applyInflation: false,
   inflationRatePct: DEFAULT_INFLATION_RATE_PCT,
   enabledOverrides: {},
@@ -109,7 +111,7 @@ function sanitizeFeeOverrides(raw: unknown): Readonly<Record<string, number>> {
   const result: Record<string, number> = {};
   for (const [key, val] of Object.entries(raw)) {
     if (typeof val === 'number' && Number.isFinite(val) && val >= 0) {
-      result[key] = Math.min(20, val);
+      result[key] = Math.min(25, val);
     }
   }
   return result;
@@ -231,6 +233,7 @@ export function parseAndSanitizeWorkspaceUiState(
           ? rawVar.applyFees
           : DEFAULT_VARIABLE_WORKSPACE_UI_STATE.applyFees,
       feeOverrides: sanitizeFeeOverrides(rawVar.feeOverrides),
+      spreadOverrides: sanitizeFeeOverrides(rawVar.spreadOverrides),
       applyInflation:
         typeof rawVar.applyInflation === 'boolean'
           ? rawVar.applyInflation

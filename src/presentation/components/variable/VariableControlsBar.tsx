@@ -8,6 +8,8 @@ import {
 } from 'lucide-react';
 import {
   CATEGORY_METADATA,
+  getDefaultSpreadPct,
+  resolveConfiguredSpreadPct,
   type PortfolioHolding,
 } from '../../../domain/models/asset';
 import { DEFAULT_INFLATION_RATE_PCT } from '../../../domain/models/historical';
@@ -22,6 +24,9 @@ interface VariableControlsBarProps {
   readonly feeOverrides: Readonly<Record<string, number>>;
   readonly onChangeFeeOverride: (holdingId: string, nextPct: number) => void;
   readonly onResetFeeOverrides: () => void;
+  readonly spreadOverrides?: Readonly<Record<string, number>>;
+  readonly onChangeSpreadOverride?: (holdingId: string, nextPct: number) => void;
+  readonly onResetSpreadOverrides?: () => void;
   readonly applyInflation: boolean;
   readonly onToggleInflation: () => void;
   readonly inflationRatePct: number;
@@ -31,6 +36,7 @@ interface VariableControlsBarProps {
 type OpenSettingsPanel = 'fees' | 'inflation' | null;
 
 const INFLATION_PRESETS = [1.5, 2, 2.5, 3, 4] as const;
+const EMPTY_OVERRIDES: Readonly<Record<string, number>> = {};
 
 export function VariableControlsBar({
   holdings,
@@ -41,6 +47,9 @@ export function VariableControlsBar({
   feeOverrides,
   onChangeFeeOverride,
   onResetFeeOverrides,
+  spreadOverrides = EMPTY_OVERRIDES,
+  onChangeSpreadOverride,
+  onResetSpreadOverrides,
   applyInflation,
   onToggleInflation,
   inflationRatePct,
@@ -48,10 +57,18 @@ export function VariableControlsBar({
 }: VariableControlsBarProps) {
   const [openPanel, setOpenPanel] = useState<OpenSettingsPanel>(null);
 
-  const overridesCount = Object.keys(feeOverrides).length;
+  const overridesCount = new Set([
+    ...Object.keys(feeOverrides),
+    ...Object.keys(spreadOverrides),
+  ]).size;
 
   const togglePanel = (panel: Exclude<OpenSettingsPanel, null>) => {
     setOpenPanel((prev) => (prev === panel ? null : panel));
+  };
+
+  const handleResetAllFees = () => {
+    onResetFeeOverrides();
+    onResetSpreadOverrides?.();
   };
 
   return (
@@ -76,7 +93,7 @@ export function VariableControlsBar({
           <span>Acumular</span>
         </label>
 
-        {/* 2. Check Quitar comisiones + Botón de ajuste por activo */}
+        {/* 2. Check Quitar comisiones (TER anual + Spread) + Botón de ajuste por activo */}
         <div
           className={`inline-flex items-center overflow-hidden rounded-xl border transition-all ${
             applyFees
@@ -97,7 +114,7 @@ export function VariableControlsBar({
           <button
             type="button"
             onClick={() => togglePanel('fees')}
-            title="Ajustar comisión anual de cada activo"
+            title="Ajustar TER anual y spread por operación de cada activo"
             aria-expanded={openPanel === 'fees'}
             className={`inline-flex items-center gap-1 border-l px-2.5 py-1.5 text-[11px] font-semibold transition-colors ${
               openPanel === 'fees'
@@ -155,29 +172,29 @@ export function VariableControlsBar({
         </div>
       </div>
 
-      {/* Subpanel desplegable: Ajuste de comisiones por activo */}
+      {/* Subpanel desplegable: Ajuste de TER anual y Spread por operación */}
       {openPanel === 'fees' && (
         <div className="space-y-2.5 rounded-xl border border-amber-500/30 bg-amber-500/5 p-3 dark:bg-slate-950/60">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <p className="text-xs font-semibold text-slate-900 dark:text-white">
-                Comisión anual por activo (% / año)
+                Comisiones por activo: TER anual y Spread por operación
               </p>
               <p className="text-[11px] text-slate-500 dark:text-slate-400">
                 {applyFees
-                  ? 'Se descuenta cada año en ambos gráficos (TER + custodia/gestión).'
-                  : 'Activa la casilla «Quitar comisiones» para ver el impacto en los gráficos.'}
+                  ? 'El TER anual se descuenta cada año sobre el saldo; el Spread se descuenta 1 vez al comprar, vender o traspasar.'
+                  : 'Activa la casilla «Quitar comisiones» para ver el impacto de TER y Spread en los gráficos.'}
               </p>
             </div>
 
             {overridesCount > 0 && (
               <button
                 type="button"
-                onClick={onResetFeeOverrides}
+                onClick={handleResetAllFees}
                 className="inline-flex items-center gap-1 rounded-lg border border-amber-500/40 bg-amber-500/15 px-2.5 py-1 text-[11px] font-semibold text-amber-800 hover:bg-amber-500/25 dark:text-amber-200"
               >
                 <RotateCcw className="h-3 w-3" />
-                <span>Restaurar TER</span>
+                <span>Restaurar</span>
               </button>
             )}
           </div>
@@ -187,19 +204,38 @@ export function VariableControlsBar({
               No hay posiciones en tu cartera todavía.
             </p>
           ) : (
-            <div className="max-h-56 divide-y divide-slate-200/70 overflow-y-auto rounded-lg border border-slate-200/80 bg-white/80 dark:divide-slate-800 dark:border-slate-800 dark:bg-slate-900/70">
+            <div className="max-h-60 divide-y divide-slate-200/70 overflow-y-auto rounded-lg border border-slate-200/80 bg-white/80 dark:divide-slate-800 dark:border-slate-800 dark:bg-slate-900/70">
+              {/* Cabecera de columnas en escritorio */}
+              <div className="hidden items-center justify-between gap-2 bg-slate-50/90 px-3 py-1.5 text-[10px] font-semibold tracking-wide text-slate-400 uppercase sm:flex dark:bg-slate-950/60 dark:text-slate-500">
+                <span>Activo</span>
+                <div className="flex shrink-0 items-center gap-2">
+                  <span className="w-20 text-right">TER / año</span>
+                  {onChangeSpreadOverride && (
+                    <span className="w-20 text-right">Spread / op.</span>
+                  )}
+                </div>
+              </div>
+
               {holdings.map((holding) => {
                 const catMeta = CATEGORY_METADATA[holding.category];
                 const currentFee = resolveConfiguredFeePct(
                   holding,
                   feeOverrides,
                 );
-                const isOverridden = holding.id in feeOverrides;
+                const currentSpread = resolveConfiguredSpreadPct(
+                  holding,
+                  spreadOverrides,
+                );
+                const baseSpread =
+                  holding.spreadPct ??
+                  getDefaultSpreadPct(holding.category, holding.platform);
+                const isOverridden =
+                  holding.id in feeOverrides || holding.id in spreadOverrides;
 
                 return (
                   <div
                     key={holding.id}
-                    className="flex items-center justify-between gap-2 px-3 py-2 text-xs"
+                    className="flex flex-col justify-between gap-2 px-3 py-2 text-xs sm:flex-row sm:items-center"
                   >
                     <div className="flex min-w-0 items-center gap-2">
                       <span
@@ -210,40 +246,84 @@ export function VariableControlsBar({
                         <p className="truncate font-medium text-slate-800 dark:text-slate-100">
                           {holding.name}
                         </p>
-                        <p className="text-[10px] text-slate-400 dark:text-slate-500">
-                          {catMeta.shortLabel} · TER base{' '}
+                        <p className="truncate text-[10px] text-slate-400 dark:text-slate-500">
+                          {catMeta.shortLabel} · TER{' '}
                           {(holding.ter ?? 0).toLocaleString('es-ES', {
                             minimumFractionDigits: 2,
                             maximumFractionDigits: 2,
                           })}
-                          %
-                          {isOverridden ? ' (editada)' : ''}
+                          % · Spread{' '}
+                          {baseSpread.toLocaleString('es-ES', {
+                            minimumFractionDigits: 2,
+                            maximumFractionDigits: 2,
+                          })}
+                          %{isOverridden ? ' (editado)' : ''}
                         </p>
                       </div>
                     </div>
 
-                    <div className="relative shrink-0">
-                      <input
-                        type="number"
-                        min={0}
-                        max={10}
-                        step={0.05}
-                        value={currentFee}
-                        aria-label={`Comisión anual para ${holding.name}`}
-                        onChange={(e) => {
-                          const parsed = Number(e.target.value);
-                          onChangeFeeOverride(
-                            holding.id,
-                            Number.isFinite(parsed) && parsed >= 0
-                              ? Math.min(10, parsed)
-                              : 0,
-                          );
-                        }}
-                        className="tabular-nums-pro w-20 rounded-lg border border-slate-300 bg-white py-1 pr-6 pl-2 text-right text-xs font-semibold text-slate-900 focus:border-amber-500 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-white"
-                      />
-                      <span className="pointer-events-none absolute top-1/2 right-2 -translate-y-1/2 text-[10px] font-semibold text-slate-400">
-                        %
-                      </span>
+                    <div className="flex shrink-0 items-center justify-end gap-2">
+                      {/* Input TER anual */}
+                      <div className="flex items-center gap-1">
+                        <span className="text-[10px] font-medium text-slate-400 sm:hidden">
+                          TER
+                        </span>
+                        <div className="relative">
+                          <input
+                            type="number"
+                            min={0}
+                            max={10}
+                            step={0.05}
+                            value={currentFee}
+                            aria-label={`TER anual para ${holding.name}`}
+                            onChange={(e) => {
+                              const parsed = Number(e.target.value);
+                              onChangeFeeOverride(
+                                holding.id,
+                                Number.isFinite(parsed) && parsed >= 0
+                                  ? Math.min(10, parsed)
+                                  : 0,
+                              );
+                            }}
+                            className="tabular-nums-pro w-20 rounded-lg border border-slate-300 bg-white py-1 pr-6 pl-2 text-right text-xs font-semibold text-slate-900 focus:border-amber-500 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                          />
+                          <span className="pointer-events-none absolute top-1/2 right-2 -translate-y-1/2 text-[10px] font-semibold text-slate-400">
+                            %
+                          </span>
+                        </div>
+                      </div>
+
+                      {/* Input Spread por operación */}
+                      {onChangeSpreadOverride && (
+                        <div className="flex items-center gap-1">
+                          <span className="text-[10px] font-medium text-slate-400 sm:hidden">
+                            Spr.
+                          </span>
+                          <div className="relative">
+                            <input
+                              type="number"
+                              min={0}
+                              max={25}
+                              step={0.05}
+                              value={currentSpread}
+                              aria-label={`Spread por operación para ${holding.name}`}
+                              onChange={(e) => {
+                                const parsed = Number(e.target.value);
+                                onChangeSpreadOverride(
+                                  holding.id,
+                                  Number.isFinite(parsed) && parsed >= 0
+                                    ? Math.min(25, parsed)
+                                    : 0,
+                                );
+                              }}
+                              className="tabular-nums-pro w-20 rounded-lg border border-slate-300 bg-white py-1 pr-6 pl-2 text-right text-xs font-semibold text-slate-900 focus:border-amber-500 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                            />
+                            <span className="pointer-events-none absolute top-1/2 right-2 -translate-y-1/2 text-[10px] font-semibold text-slate-400">
+                              %
+                            </span>
+                          </div>
+                        </div>
+                      )}
                     </div>
                   </div>
                 );

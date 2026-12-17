@@ -14,6 +14,7 @@ import {
   ASSET_CATEGORIES,
   CATEGORY_METADATA,
   TAX_TREATMENT_LABELS,
+  getDefaultSpreadPct,
   type AssetCategoryId,
   type CatalogProduct,
   type CatalogProviderVariant,
@@ -99,6 +100,13 @@ export function HoldingDetailsForm({
         ? String(selectedVariant.ter)
         : '',
   );
+  const [spreadText, setSpreadText] = useState<string>(
+    existingHolding?.spreadPct !== undefined
+      ? String(existingHolding.spreadPct)
+      : selectedVariant?.spreadPct !== undefined
+        ? String(selectedVariant.spreadPct)
+        : '',
+  );
   const [expectedReturnText, setExpectedReturnText] = useState<string>(() => {
     if (existingHolding?.expectedAnnualReturnPct !== undefined) {
       return String(existingHolding.expectedAnnualReturnPct);
@@ -123,6 +131,25 @@ export function HoldingDetailsForm({
   const showTopReturnField =
     mode === 'custom' ||
     (mode === 'catalog' && category === 'remunerated_account');
+
+  const autoSpreadPct = useMemo(
+    () =>
+      selectedVariant?.spreadPct ??
+      getDefaultSpreadPct(
+        category,
+        platform || selectedVariant?.defaultPlatform,
+      ),
+    [category, platform, selectedVariant],
+  );
+
+  const previewSpreadPct = useMemo(() => {
+    const clean = spreadText.replace(',', '.').trim();
+    if (clean.length > 0) {
+      const parsed = Number(clean);
+      if (Number.isFinite(parsed) && parsed >= 0) return parsed;
+    }
+    return autoSpreadPct;
+  }, [autoSpreadPct, spreadText]);
 
   const quickPickPlatforms = useMemo(
     () =>
@@ -182,6 +209,19 @@ export function HoldingDetailsForm({
       parsedTer = numTer;
     }
 
+    let parsedSpread: number | undefined;
+    const cleanSpread = spreadText.replace(',', '.').trim();
+    if (cleanSpread.length > 0) {
+      const numSpread = Number(cleanSpread);
+      if (!Number.isFinite(numSpread) || numSpread < 0 || numSpread > 25) {
+        setErrorMessage(
+          'El spread / comisión de operación debe estar entre 0% y 25%.',
+        );
+        return;
+      }
+      parsedSpread = numSpread;
+    }
+
     let parsedExpectedReturn: number | undefined;
     const cleanReturn = expectedReturnText.replace(',', '.').trim();
     if (mode === 'custom' && cleanReturn.length === 0) {
@@ -213,6 +253,7 @@ export function HoldingDetailsForm({
       isin: isin.trim().toUpperCase() || undefined,
       ticker: ticker.trim().toUpperCase() || undefined,
       ter: parsedTer,
+      spreadPct: parsedSpread,
       expectedAnnualReturnPct: parsedExpectedReturn,
       taxTreatment,
       platform: platform.trim() || 'Sin plataforma',
@@ -264,7 +305,13 @@ export function HoldingDetailsForm({
               </span>
             )}
             <span className="tabular-nums-pro rounded bg-white/80 px-2 py-0.5 dark:bg-slate-900">
-              TER: {formatTer(selectedVariant.ter)}
+              TER anual: {formatTer(selectedVariant.ter)}
+            </span>
+            <span
+              title="Coste estimado por compra o venta (spread + tarifa del bróker)"
+              className="tabular-nums-pro rounded bg-white/80 px-2 py-0.5 dark:bg-slate-900"
+            >
+              Spread/op.: {formatTer(previewSpreadPct)}
             </span>
           </div>
         </div>
@@ -430,7 +477,7 @@ export function HoldingDetailsForm({
           <span>
             {showAdvanced
               ? 'Ocultar datos técnicos precargados'
-              : 'Editar nombre, ISIN, TER, rentabilidad estimada, fiscalidad o región'}
+              : 'Editar nombre, ISIN, TER, spread, rentabilidad estimada, fiscalidad o región'}
           </span>
         </button>
       )}
@@ -538,7 +585,7 @@ export function HoldingDetailsForm({
                 htmlFor="holding-ter"
                 className="mb-1 block text-[11px] font-medium text-slate-600 dark:text-slate-300"
               >
-                TER anual % (opcional)
+                TER anual % (gestión)
               </label>
               <input
                 id="holding-ter"
@@ -551,31 +598,53 @@ export function HoldingDetailsForm({
               />
             </div>
 
-            {!showTopReturnField && (
-              <div>
-                <label
-                  htmlFor="holding-expected-return"
-                  className="mb-1 block text-[11px] font-medium text-slate-600 dark:text-slate-300"
-                >
-                  Rentabilidad media %{' '}
-                  {isCustomAsset
-                    ? '(personalizado)'
-                    : category === 'remunerated_account'
-                      ? '(TAE)'
-                      : '(opcional)'}
-                </label>
-                <input
-                  id="holding-expected-return"
-                  type="text"
-                  inputMode="decimal"
-                  value={expectedReturnText}
-                  onChange={(e) => setExpectedReturnText(e.target.value)}
-                  placeholder={category === 'remunerated_account' ? '2,5' : 'Ej: 7,5'}
-                  className="tabular-nums-pro w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 focus:border-indigo-500 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
-                />
-              </div>
-            )}
+            <div>
+              <label
+                htmlFor="holding-spread"
+                title="Coste puntual al comprar o vender (diferencial bid-ask + tarifa del bróker)"
+                className="mb-1 block text-[11px] font-medium text-slate-600 dark:text-slate-300"
+              >
+                Spread / Com. op. %
+              </label>
+              <input
+                id="holding-spread"
+                type="text"
+                inputMode="decimal"
+                value={spreadText}
+                onChange={(e) => setSpreadText(e.target.value)}
+                placeholder={`${autoSpreadPct.toLocaleString('es-ES', {
+                  minimumFractionDigits: 2,
+                  maximumFractionDigits: 2,
+                })} (auto)`}
+                className="tabular-nums-pro w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 placeholder:text-slate-400 focus:border-indigo-500 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+              />
+            </div>
           </div>
+
+          {!showTopReturnField && (
+            <div>
+              <label
+                htmlFor="holding-expected-return"
+                className="mb-1 block text-[11px] font-medium text-slate-600 dark:text-slate-300"
+              >
+                Rentabilidad media anual %{' '}
+                {isCustomAsset
+                  ? '(personalizado)'
+                  : category === 'remunerated_account'
+                    ? '(TAE)'
+                    : '(opcional · vacío = histórico EUR)'}
+              </label>
+              <input
+                id="holding-expected-return"
+                type="text"
+                inputMode="decimal"
+                value={expectedReturnText}
+                onChange={(e) => setExpectedReturnText(e.target.value)}
+                placeholder={category === 'remunerated_account' ? '2,5' : 'Ej: 7,5'}
+                className="tabular-nums-pro w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 focus:border-indigo-500 focus:outline-none sm:w-48 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+              />
+            </div>
+          )}
 
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div>

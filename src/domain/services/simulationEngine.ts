@@ -1,6 +1,7 @@
 import { resolveSeriesIdForHolding } from '../../data/historical/catalogSeriesMap';
 import {
   CATEGORY_METADATA,
+  resolveConfiguredSpreadPct,
   type AssetCategoryId,
   type PortfolioHolding,
   type TaxTreatment,
@@ -897,7 +898,7 @@ export function buildTimelineLayoutLanes(
 }
 
 // =============================================================================
-// 6. MOTOR CONTINUO MENSUAL (COMPRAS, VENTAS, TRASPASOS Y GASTOS FIJOS/VARIABLES)
+// 6. MOTOR CONTINUO MENSUAL (TER ANUAL + SPREAD POR OPERACIÓN + IMPUESTOS)
 // =============================================================================
 
 interface SimAssetState {
@@ -907,6 +908,8 @@ interface SimAssetState {
   readonly taxTreatment: TaxTreatment;
   readonly nominalAnnualRatePct: number;
   readonly monthlyFactor: number;
+  /** Spread / comisión de operación (%) descontada 1 vez al comprar o vender (0 si applyFees=false) */
+  readonly spreadPct: number;
   readonly isCashAsset: boolean;
   readonly isActiveInSimulation: boolean;
   readonly isHistoricalClosed?: boolean;
@@ -990,6 +993,7 @@ export function buildSimulatedTimelineProjection(params: {
   readonly yearRange: YearRange;
   readonly applyFees: boolean;
   readonly feeOverrides?: Readonly<Record<string, number>>;
+  readonly spreadOverrides?: Readonly<Record<string, number>>;
   readonly applyInflation: boolean;
   readonly inflationRatePct?: number;
   readonly todayDateKey?: string;
@@ -1004,6 +1008,7 @@ export function buildSimulatedTimelineProjection(params: {
     yearRange,
     applyFees,
     feeOverrides,
+    spreadOverrides,
     applyInflation,
   } = params;
 
@@ -1059,8 +1064,10 @@ export function buildSimulatedTimelineProjection(params: {
     readonly category: AssetCategoryId;
     readonly taxTreatment?: TaxTreatment;
     readonly catalogProductId?: string;
+    readonly platform?: string;
     readonly customAnnualReturnPct?: number;
     readonly ter?: number;
+    readonly spreadPct?: number;
     readonly initialBalanceEur?: number;
     readonly isActiveInSimulation?: boolean;
   }): SimAssetState => {
@@ -1082,6 +1089,22 @@ export function buildSimulatedTimelineProjection(params: {
       ? roundTo2(sanitizeNonNegative(spec.initialBalanceEur ?? 0))
       : 0;
 
+    const resolvedSpreadPct =
+      !applyFees || cash
+        ? 0
+        : Math.min(
+            25,
+            resolveConfiguredSpreadPct(
+              {
+                id: spec.id,
+                category: spec.category,
+                platform: spec.platform ?? '',
+                spreadPct: spec.spreadPct,
+              },
+              spreadOverrides,
+            ),
+          );
+
     const created: SimAssetState = {
       id: spec.id,
       name: spec.name,
@@ -1090,6 +1113,7 @@ export function buildSimulatedTimelineProjection(params: {
         spec.taxTreatment ?? CATEGORY_METADATA[spec.category].defaultTaxTreatment,
       nominalAnnualRatePct: nominalRatePct,
       monthlyFactor,
+      spreadPct: resolvedSpreadPct,
       isCashAsset: cash,
       isActiveInSimulation: active,
       balanceEur: initBal,
@@ -1123,8 +1147,10 @@ export function buildSimulatedTimelineProjection(params: {
       category: perf.holding.category,
       taxTreatment: perf.holding.taxTreatment,
       catalogProductId: perf.holding.catalogProductId,
+      platform: perf.holding.platform,
       customAnnualReturnPct: perf.holding.expectedAnnualReturnPct,
       ter: perf.holding.ter,
+      spreadPct: perf.holding.spreadPct,
       initialBalanceEur: startAmountEur,
       isActiveInSimulation: isActive,
     });
@@ -1510,13 +1536,25 @@ export function buildSimulatedTimelineProjection(params: {
 
       const computeGrossNominalForDesiredNet = (
         desiredNetNominal: number,
-        gainFraction: number,
+        gainFractionOnProceeds: number,
+        spreadFraction = 0,
       ): number => {
-        if (!opPaysTaxes || desiredNetNominal <= 1e-9) return desiredNetNominal;
+        if (desiredNetNominal <= 1e-9) return 0;
+        const netRatio = Math.max(
+          0.01,
+          1 - Math.max(0, Math.min(0.25, spreadFraction)),
+        );
+
+        if (!opPaysTaxes) {
+          return desiredNetNominal / netRatio;
+        }
+
         const mFrac = effectiveTaxOnAll
           ? 1
-          : Math.max(0, Math.min(1, gainFraction));
-        if (mFrac <= 1e-9) return desiredNetNominal;
+          : Math.max(0, Math.min(1, gainFractionOnProceeds));
+        if (mFrac <= 1e-9) {
+          return desiredNetNominal / netRatio;
+        }
 
         if (isFlatTaxOverride) {
           const pct =
@@ -1525,21 +1563,23 @@ export function buildSimulatedTimelineProjection(params: {
               ? Math.max(0, Math.min(99, op.customTaxRatePct))
               : DEFAULT_CUSTOM_TAX_RATE_PCT;
           const rate = (pct / 100) * mFrac;
-          return rate < 1 ? desiredNetNominal / (1 - rate) : desiredNetNominal;
+          const proceedsNeeded =
+            rate < 1 ? desiredNetNominal / (1 - rate) : desiredNetNominal;
+          return proceedsNeeded / netRatio;
         }
 
         const desiredNetReal = desiredNetNominal / cumulativeInflation;
         const priorBaseReal = yearlyTaxBaseReal.get(currentYear) ?? 0;
-        const grossReal = calculateGrossForNetReal(
+        const proceedsReal = calculateGrossForNetReal(
           taxDef,
           desiredNetReal,
-          gainFraction,
+          gainFractionOnProceeds,
           priorBaseReal,
         );
-        return grossReal * cumulativeInflation;
+        return (proceedsReal * cumulativeInflation) / netRatio;
       };
 
-      // ----- COMPRA (en € o % del máximo invertible / cuenta origen) -----
+      // ----- COMPRA (en € o % del máximo invertible / cuenta origen + descuento puntual de spread) -----
       if (op.kind === 'buy') {
         capturePreOpBalancesIfFirst(op.id);
 
@@ -1607,14 +1647,19 @@ export function buildSimulatedTimelineProjection(params: {
             if (amt <= 0) continue;
             const dest = assetsMap.get(item.line.assetId);
             if (dest) {
-              dest.balanceEur += amt;
+              const spreadFrac = Math.max(
+                0,
+                Math.min(0.25, dest.spreadPct / 100),
+              );
+              const netBoughtEur = amt * (1 - spreadFrac);
+              dest.balanceEur += netBoughtEur;
               dest.costBasisEur += amt;
             }
           }
         }
       }
 
-      // ----- VENTA / RETIRADA (en € o %, proporcional o por activo) -----
+      // ----- VENTA / RETIRADA (en € o %, proporcional o por activo + descuento puntual de spread) -----
       else if (op.kind === 'sell') {
         capturePreOpBalancesIfFirst(op.id);
 
@@ -1641,6 +1686,7 @@ export function buildSimulatedTimelineProjection(params: {
 
         const executedLegs: SaleLeg[] = [];
         let totalGrossSoldNominal = 0;
+        let totalProceedsAfterSpreadNominal = 0;
         let totalTaxableBaseNominal = 0;
 
         if (isProportional) {
@@ -1674,14 +1720,30 @@ export function buildSimulatedTimelineProjection(params: {
                 ) * opInflationMult;
 
           if (requestedAmount > 0 && totalPoolVal > 1e-6) {
-            let weightedGainFrac = 0;
+            let weightedSpreadFrac = 0;
+            let weightedGainOverGross = 0;
             for (const a of candidateAssets) {
-              const q = Math.max(0, Math.min(1, 1 - a.costBasisEur / a.balanceEur));
-              weightedGainFrac += (a.balanceEur / totalPoolVal) * q;
+              const wAsset = a.balanceEur / totalPoolVal;
+              const sp = Math.max(0, Math.min(0.25, a.spreadPct / 100));
+              weightedSpreadFrac += wAsset * sp;
+              const gainOverGross = Math.max(
+                0,
+                Math.min(1, 1 - sp - a.costBasisEur / a.balanceEur),
+              );
+              weightedGainOverGross += wAsset * gainOverGross;
             }
+            const poolNetRatio = Math.max(0.01, 1 - weightedSpreadFrac);
+            const weightedGainOnProceeds = Math.min(
+              1,
+              weightedGainOverGross / poolNetRatio,
+            );
 
             const targetGrossNominal = isNetBasis
-              ? computeGrossNominalForDesiredNet(requestedAmount, weightedGainFrac)
+              ? computeGrossNominalForDesiredNet(
+                  requestedAmount,
+                  weightedGainOnProceeds,
+                  weightedSpreadFrac,
+                )
               : requestedAmount;
 
             const actualGrossTotal = Math.min(targetGrossNominal, totalPoolVal);
@@ -1692,15 +1754,21 @@ export function buildSimulatedTimelineProjection(params: {
               const grossOut = balBefore * sellFractionOfPool;
               if (grossOut <= 1e-9) continue;
 
+              const sp = Math.max(0, Math.min(0.25, src.spreadPct / 100));
+              const proceedsAfterSpread = grossOut * (1 - sp);
               const basisConsumed = src.costBasisEur * sellFractionOfPool;
-              const realizedGain = Math.max(0, grossOut - basisConsumed);
+              const realizedGain = Math.max(
+                0,
+                proceedsAfterSpread - basisConsumed,
+              );
 
               src.balanceEur = Math.max(0, balBefore - grossOut);
               src.costBasisEur = Math.max(0, src.costBasisEur - basisConsumed);
 
               totalGrossSoldNominal += grossOut;
+              totalProceedsAfterSpreadNominal += proceedsAfterSpread;
               totalTaxableBaseNominal += effectiveTaxOnAll
-                ? grossOut
+                ? proceedsAfterSpread
                 : realizedGain;
               executedLegs.push({
                 asset: src,
@@ -1741,18 +1809,27 @@ export function buildSimulatedTimelineProjection(params: {
 
           let grossMultiplier = 1;
           if (isNetBasis && totalRequested > 0) {
-            let weightedGainFrac = 0;
+            let weightedSpreadFrac = 0;
+            let weightedGainOverGross = 0;
             for (const { src, baseReq } of activeLines) {
               const wLine = baseReq / totalRequested;
-              const q = Math.max(
+              const sp = Math.max(0, Math.min(0.25, src.spreadPct / 100));
+              weightedSpreadFrac += wLine * sp;
+              const gainOverGross = Math.max(
                 0,
-                Math.min(1, 1 - src.costBasisEur / src.balanceEur),
+                Math.min(1, 1 - sp - src.costBasisEur / src.balanceEur),
               );
-              weightedGainFrac += wLine * q;
+              weightedGainOverGross += wLine * gainOverGross;
             }
+            const netRatio = Math.max(0.01, 1 - weightedSpreadFrac);
+            const weightedGainOnProceeds = Math.min(
+              1,
+              weightedGainOverGross / netRatio,
+            );
             const neededGross = computeGrossNominalForDesiredNet(
               totalRequested,
-              weightedGainFrac,
+              weightedGainOnProceeds,
+              weightedSpreadFrac,
             );
             grossMultiplier = neededGross / totalRequested;
           }
@@ -1763,16 +1840,22 @@ export function buildSimulatedTimelineProjection(params: {
             const grossOut = Math.min(reqGross, balBefore);
             if (grossOut <= 1e-9) continue;
 
+            const sp = Math.max(0, Math.min(0.25, src.spreadPct / 100));
+            const proceedsAfterSpread = grossOut * (1 - sp);
             const outFraction = grossOut / balBefore;
             const basisConsumed = src.costBasisEur * outFraction;
-            const realizedGain = Math.max(0, grossOut - basisConsumed);
+            const realizedGain = Math.max(
+              0,
+              proceedsAfterSpread - basisConsumed,
+            );
 
             src.balanceEur = Math.max(0, balBefore - grossOut);
             src.costBasisEur = Math.max(0, src.costBasisEur - basisConsumed);
 
             totalGrossSoldNominal += grossOut;
+            totalProceedsAfterSpreadNominal += proceedsAfterSpread;
             totalTaxableBaseNominal += effectiveTaxOnAll
-              ? grossOut
+              ? proceedsAfterSpread
               : realizedGain;
             executedLegs.push({
               asset: src,
@@ -1788,7 +1871,7 @@ export function buildSimulatedTimelineProjection(params: {
         );
         const netIntoCashNominal = Math.max(
           0,
-          totalGrossSoldNominal - taxPaidNominal,
+          totalProceedsAfterSpreadNominal - taxPaidNominal,
         );
 
         destCash.balanceEur += netIntoCashNominal;
@@ -1876,7 +1959,7 @@ export function buildSimulatedTimelineProjection(params: {
         }
       }
 
-      // ----- TRANSFERENCIA / TRASPASO (ORÍGENES Y DESTINOS CON %/€ INDEPENDIENTES) -----
+      // ----- TRANSFERENCIA / TRASPASO (ORÍGENES Y DESTINOS CON %/€ + SPREAD) -----
       else if (op.kind === 'transfer') {
         capturePreOpBalancesIfFirst(op.id);
 
@@ -1923,6 +2006,7 @@ export function buildSimulatedTimelineProjection(params: {
           readonly asset: SimAssetState;
           readonly balanceBefore: number;
           readonly grossOut: number;
+          readonly afterSrcSpread: number;
           readonly basisOut: number;
           readonly realizedGain: number;
         }
@@ -1957,9 +2041,11 @@ export function buildSimulatedTimelineProjection(params: {
             const grossOut = Math.min(requestedOut, remainingAvail);
             if (grossOut <= 1e-9) continue;
 
+            const spSrc = Math.max(0, Math.min(0.25, src.spreadPct / 100));
+            const afterSrcSpread = grossOut * (1 - spSrc);
             const outFracOfRemaining = grossOut / remainingAvail;
             const basisOut = src.costBasisEur * outFracOfRemaining;
-            const realizedGain = Math.max(0, grossOut - basisOut);
+            const realizedGain = Math.max(0, afterSrcSpread - basisOut);
 
             src.balanceEur = Math.max(0, remainingAvail - grossOut);
             src.costBasisEur = Math.max(0, src.costBasisEur - basisOut);
@@ -1968,6 +2054,7 @@ export function buildSimulatedTimelineProjection(params: {
               asset: src,
               balanceBefore: initialAvail,
               grossOut,
+              afterSrcSpread,
               basisOut,
               realizedGain,
             });
@@ -1980,12 +2067,13 @@ export function buildSimulatedTimelineProjection(params: {
         );
 
         let totalTaxPaidNominal = 0;
+        let totalNetReceivedNominal = 0;
         const destReceivedByAssetId = new Map<string, number>();
 
         if (totalGrossMovedNominal > 1e-9 && totalDestWeight > 0) {
           interface TransferPair {
             readonly dest: SimAssetState;
-            readonly gross: number;
+            readonly afterSrcSpread: number;
             readonly basis: number;
             readonly taxable: boolean;
             readonly taxableBase: number;
@@ -1997,7 +2085,7 @@ export function buildSimulatedTimelineProjection(params: {
           for (const srcLeg of executedSources) {
             for (const destEntry of activeDestEntries) {
               const wDest = destEntry.rawWeight / totalDestWeight;
-              const pairGross = srcLeg.grossOut * wDest;
+              const pairAfterSrcSpread = srcLeg.afterSrcSpread * wDest;
               const pairBasis = srcLeg.basisOut * wDest;
               const pairGain = srcLeg.realizedGain * wDest;
 
@@ -2021,14 +2109,14 @@ export function buildSimulatedTimelineProjection(params: {
 
               const taxableBase = pairTaxable
                 ? effectiveTaxOnAll
-                  ? pairGross
+                  ? pairAfterSrcSpread
                   : pairGain
                 : 0;
               totalTaxableBaseNominal += taxableBase;
 
               pairs.push({
                 dest: destEntry.dest,
-                gross: pairGross,
+                afterSrcSpread: pairAfterSrcSpread,
                 basis: pairBasis,
                 taxable: pairTaxable,
                 taxableBase,
@@ -2047,21 +2135,27 @@ export function buildSimulatedTimelineProjection(params: {
                 ? totalTaxPaidNominal *
                   (pair.taxableBase / totalTaxableBaseNominal)
                 : 0;
-            const netIn = Math.max(0, pair.gross - pairTax);
+            const netBeforeDestSpread = Math.max(
+              0,
+              pair.afterSrcSpread - pairTax,
+            );
+            const spDst = Math.max(
+              0,
+              Math.min(0.25, pair.dest.spreadPct / 100),
+            );
+            const netIn = netBeforeDestSpread * (1 - spDst);
 
             pair.dest.balanceEur += netIn;
-            pair.dest.costBasisEur += pair.taxable ? netIn : pair.basis;
+            pair.dest.costBasisEur += pair.taxable
+              ? netBeforeDestSpread
+              : pair.basis;
+            totalNetReceivedNominal += netIn;
             destReceivedByAssetId.set(
               pair.dest.id,
               (destReceivedByAssetId.get(pair.dest.id) ?? 0) + netIn,
             );
           }
         }
-
-        const totalNetReceivedNominal = Math.max(
-          0,
-          totalGrossMovedNominal - totalTaxPaidNominal,
-        );
 
         const sourceMetricsByAsset = new Map<
           string,

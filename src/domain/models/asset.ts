@@ -149,6 +149,7 @@ export interface CatalogProviderVariant {
   readonly isin?: string;
   readonly ticker?: string;
   readonly ter?: number; // En porcentaje anual (ej: 0.16 significa 0,16%)
+  readonly spreadPct?: number; // Spread / comisión puntual por compra o venta (%)
   readonly taxTreatment: TaxTreatment;
   readonly defaultPlatform?: string;
   readonly defaultRegion?: PlatformRegion;
@@ -185,6 +186,8 @@ export interface PortfolioHolding {
   readonly isin?: string;
   readonly ticker?: string;
   readonly ter?: number;
+  /** Spread + comisión de compraventa por operación (%) — se paga 1 vez al comprar o vender */
+  readonly spreadPct?: number;
   /** Rentabilidad anual media estimada (%) — preparada para el Gráfico Variable */
   readonly expectedAnnualReturnPct?: number;
   readonly taxTreatment: TaxTreatment;
@@ -192,4 +195,87 @@ export interface PortfolioHolding {
   readonly platformRegion: PlatformRegion;
   readonly notes?: string;
   readonly updatedAt: string;
+}
+
+/**
+ * Estimación de referencia del spread + comisión de compraventa (%) por operación
+ * según el tipo de activo y el bróker/exchange (siempre editable por el usuario).
+ */
+export function getDefaultSpreadPct(
+  category: AssetCategoryId,
+  platform?: string,
+): number {
+  const normPlatform = (platform ?? '').toLowerCase();
+
+  switch (category) {
+    case 'remunerated_account':
+    case 'non_remunerated_account':
+    case 'equity_funds':
+    case 'fixed_income_funds':
+    case 'other':
+      return 0;
+    case 'fixed_income':
+      return normPlatform.includes('tesoro') || normPlatform.includes('facto')
+        ? 0
+        : 0.05;
+    case 'etfs':
+      return 0.08;
+    case 'gold':
+      if (normPlatform.includes('física') || normPlatform.includes('fisica')) {
+        return 2.5;
+      }
+      return 0.08;
+    case 'stocks':
+      if (normPlatform.includes('interactive')) return 0.05;
+      if (normPlatform.includes('trade republic') || normPlatform.includes('xtb')) {
+        return 0.1;
+      }
+      return 0.15;
+    case 'crypto':
+      if (normPlatform.includes('trade republic')) return 1.0;
+      if (normPlatform.includes('coinbase') || normPlatform.includes('bit2me')) {
+        return 0.6;
+      }
+      if (normPlatform.includes('bitvavo')) return 0.25;
+      if (
+        normPlatform.includes('revolut') ||
+        normPlatform.includes('okx') ||
+        normPlatform.includes('binance') ||
+        normPlatform.includes('kraken')
+      ) {
+        return 0.15;
+      }
+      if (normPlatform.includes('cold wallet') || normPlatform.includes('custodia')) {
+        return 0.15;
+      }
+      return 0.2;
+    default:
+      return 0;
+  }
+}
+
+/**
+ * Resuelve el spread/comisión de operación (%) configurado para una posición:
+ * prioridad: override del panel Variable > valor guardado en cartera > referencia por categoría/plataforma.
+ */
+export function resolveConfiguredSpreadPct(
+  holding: Pick<PortfolioHolding, 'id' | 'category' | 'platform' | 'spreadPct'>,
+  spreadOverrides?: Readonly<Record<string, number>>,
+): number {
+  const override = spreadOverrides?.[holding.id];
+  if (
+    typeof override === 'number' &&
+    Number.isFinite(override) &&
+    override >= 0
+  ) {
+    return override;
+  }
+  if (
+    typeof holding.spreadPct === 'number' &&
+    Number.isFinite(holding.spreadPct) &&
+    holding.spreadPct >= 0
+  ) {
+    return holding.spreadPct;
+  }
+  return getDefaultSpreadPct(holding.category, holding.platform);
 }

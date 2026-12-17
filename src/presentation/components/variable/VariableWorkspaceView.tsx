@@ -29,6 +29,7 @@ import {
 import { usePortfolio } from '../../../application/PortfolioContext';
 import {
   CATEGORY_METADATA,
+  resolveConfiguredSpreadPct,
   type AssetCategoryId,
   type PortfolioHolding,
 } from '../../../domain/models/asset';
@@ -388,12 +389,17 @@ function buildAssetColorMap(
   return map;
 }
 
-/** Calcula variación total y media anual (CAGR) usando los años disponibles dentro de [startIdx..endIdx] */
+/**
+ * Calcula variación total acumulada y CAGR usando los años disponibles dentro de [startIdx..endIdx].
+ * Si el activo nació después de `startIdx` (`firstIdx > startIdx`) y se indica `originBaseValue`
+ * (ej. Base 100), calcula la subida completa desde su origen real hasta `lastIdx`.
+ */
 function computeAvailableYearRangeReturn(
   values: readonly (number | null)[],
   years: readonly number[],
   startIdx: number,
   endIdx: number,
+  originBaseValue?: number,
 ): {
   readonly deltaPct: number | null;
   readonly cagrPct: number | null;
@@ -422,11 +428,17 @@ function computeAvailableYearRangeReturn(
     };
   }
 
-  const vA = values[firstIdx]!;
-  const vB = values[lastIdx]!;
   const isPartial = firstIdx > startIdx || lastIdx < endIdx;
+  const startsFromOrigin =
+    firstIdx > startIdx &&
+    typeof originBaseValue === 'number' &&
+    Number.isFinite(originBaseValue) &&
+    originBaseValue > 0;
 
-  if (firstIdx === lastIdx) {
+  const vA = startsFromOrigin ? originBaseValue : values[firstIdx]!;
+  const vB = values[lastIdx]!;
+
+  if (!startsFromOrigin && firstIdx === lastIdx) {
     return {
       deltaPct: 0,
       cagrPct: 0,
@@ -437,7 +449,10 @@ function computeAvailableYearRangeReturn(
   }
 
   const deltaPct = ((vB - vA) / vA) * 100;
-  const spanYears = Math.max(1, years[lastIdx] - years[firstIdx]);
+  const spanYears = Math.max(
+    1,
+    years[lastIdx] - years[firstIdx] + (startsFromOrigin ? 1 : 0),
+  );
   const cagrPct = (Math.pow(vB / vA, 1 / spanYears) - 1) * 100;
 
   return {
@@ -522,6 +537,9 @@ export function VariableWorkspaceView({
   const [feeOverrides, setFeeOverrides] = useState<
     Readonly<Record<string, number>>
   >(initialVarUi.feeOverrides);
+  const [spreadOverrides, setSpreadOverrides] = useState<
+    Readonly<Record<string, number>>
+  >(initialVarUi.spreadOverrides);
   const [applyInflation, setApplyInflation] = useState(
     initialVarUi.applyInflation,
   );
@@ -560,6 +578,7 @@ export function VariableWorkspaceView({
         accumulatePast,
         applyFees,
         feeOverrides,
+        spreadOverrides,
         applyInflation,
         inflationRatePct,
         enabledOverrides,
@@ -580,6 +599,7 @@ export function VariableWorkspaceView({
     inflationRatePct,
     isPanLocked,
     savedFuturePresetId,
+    spreadOverrides,
     yearRange,
   ]);
 
@@ -1111,6 +1131,17 @@ export function VariableWorkspaceView({
     setFeeOverrides({});
   }, []);
 
+  const handleChangeSpreadOverride = useCallback(
+    (holdingId: string, nextPct: number) => {
+      setSpreadOverrides((prev) => ({ ...prev, [holdingId]: nextPct }));
+    },
+    [],
+  );
+
+  const handleResetSpreadOverrides = useCallback(() => {
+    setSpreadOverrides({});
+  }, []);
+
   const handleOpenTaxModal = useCallback(() => {
     setIsTaxModalOpen(true);
   }, []);
@@ -1188,6 +1219,7 @@ export function VariableWorkspaceView({
         yearRange,
         applyFees,
         feeOverrides,
+        spreadOverrides,
         applyInflation,
         inflationRatePct,
         todayDateKey,
@@ -1204,6 +1236,7 @@ export function VariableWorkspaceView({
       isSalaryCashEnabled,
       performanceSummary.items,
       simulationPlan,
+      spreadOverrides,
       todayDateKey,
       yearRange,
     ],
@@ -1605,7 +1638,7 @@ export function VariableWorkspaceView({
       };
     }
 
-    // MODO SECUNDARIO: HISTÓRICO MERCADO — usa los años disponibles si algún activo nació más tarde
+    // MODO SECUNDARIO: HISTÓRICO MERCADO — subida acumulada total desde el origen real de cada activo
     const { years, totalValues, base100Series, stackedSeries } =
       visiblePastWindow;
     if (years.length < 2) return null;
@@ -1639,27 +1672,48 @@ export function VariableWorkspaceView({
       ? `Datos ${years[effStartIdx]}–${years[effEndIdx]}`
       : undefined;
 
-    const sourceList = !isAccumulated ? base100Series : stackedSeries;
-    const assetDeltas: ComparedRangeAssetDelta[] = sourceList.map((s) => {
-      const res = computeAvailableYearRangeReturn(
-        s.values,
-        years,
-        startIdx,
-        endIdx,
-      );
-      return {
-        id: s.holdingId,
-        name: s.name,
-        color: s.color,
-        deltaPct: res.deltaPct,
-        cagrPct: res.cagrPct,
-        ...(res.isPartial && res.firstIdx !== -1 && res.lastIdx !== -1
-          ? {
-              partialRangeLabel: `${years[res.firstIdx]}–${String(years[res.lastIdx]).slice(-2)}`,
-            }
-          : {}),
-      };
-    });
+    const assetDeltas: ComparedRangeAssetDelta[] = !isAccumulated
+      ? base100Series.map((s) => {
+          const res = computeAvailableYearRangeReturn(
+            s.values,
+            years,
+            startIdx,
+            endIdx,
+            100,
+          );
+          return {
+            id: s.holdingId,
+            name: s.name,
+            color: s.color,
+            deltaPct: res.deltaPct,
+            cagrPct: res.cagrPct,
+            ...(res.isPartial && res.firstIdx !== -1 && res.lastIdx !== -1
+              ? {
+                  partialRangeLabel: `${years[res.firstIdx]}–${String(years[res.lastIdx]).slice(-2)}`,
+                }
+              : {}),
+          };
+        })
+      : stackedSeries.map((s) => {
+          const res = computeAvailableYearRangeReturn(
+            s.values,
+            years,
+            startIdx,
+            endIdx,
+          );
+          return {
+            id: s.holdingId,
+            name: s.name,
+            color: s.color,
+            deltaPct: res.deltaPct,
+            cagrPct: res.cagrPct,
+            ...(res.isPartial && res.firstIdx !== -1 && res.lastIdx !== -1
+              ? {
+                  partialRangeLabel: `${years[res.firstIdx]}–${String(years[res.lastIdx]).slice(-2)}`,
+                }
+              : {}),
+          };
+        });
 
     if (!isAccumulated && assetDeltas.length === 1) {
       const solo = assetDeltas[0];
@@ -3073,6 +3127,9 @@ export function VariableWorkspaceView({
                 holdingColors.get(item.holding.id) ?? catMeta.color;
               const checked = enabledHoldingIds.has(item.holding.id);
               const cagr = item.result.cagrPct;
+              const spreadAppliedPct = applyFees
+                ? resolveConfiguredSpreadPct(item.holding, spreadOverrides)
+                : 0;
               const weightPct =
                 performanceSummary.totalAmountEur > 0
                   ? (item.holding.amountEur /
@@ -3133,8 +3190,19 @@ export function VariableWorkspaceView({
                       <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[10px] text-slate-400 dark:text-slate-500">
                         <span className="truncate">{item.seriesLabel}</span>
                         {applyFees && item.terAppliedPct > 0 && (
-                          <span className="tabular-nums-pro rounded bg-amber-500/15 px-1.5 py-0.5 font-medium text-amber-700 dark:text-amber-300">
-                            Com. -{formatTer(item.terAppliedPct)}
+                          <span
+                            title="TER anual descontado cada año sobre el saldo"
+                            className="tabular-nums-pro rounded bg-amber-500/15 px-1.5 py-0.5 font-medium text-amber-700 dark:text-amber-300"
+                          >
+                            TER -{formatTer(item.terAppliedPct)}/a
+                          </span>
+                        )}
+                        {applyFees && spreadAppliedPct > 0 && (
+                          <span
+                            title="Spread / comisión puntual descontada al comprar, vender o traspasar"
+                            className="tabular-nums-pro rounded bg-orange-500/15 px-1.5 py-0.5 font-medium text-orange-700 dark:text-orange-300"
+                          >
+                            Spread -{formatTer(spreadAppliedPct)}/op.
                           </span>
                         )}
                         {applyInflation && item.inflationAppliedPct > 0 && (
@@ -3263,6 +3331,7 @@ export function VariableWorkspaceView({
       selectionCagrBadgeTone,
       simulatedProjection.monthlyInvertibleTodayEur,
       simulationPlan.operations.length,
+      spreadOverrides,
       yearRange.endYear,
       yearRange.startYear,
     ],
@@ -3641,7 +3710,7 @@ export function VariableWorkspaceView({
                   simulatedProjection.totalTaxesPaidEur > 0
                     ? ` · Impuestos (${activeTaxDef.name}): ${formatCompactEur(simulatedProjection.totalTaxesPaidEur, privacyMode)}`
                     : ''}
-                  {applyFees ? ' · Netas de comisiones' : ''}
+                  {applyFees ? ' · Netas de TER y spread' : ''}
                   {applyInflation
                     ? ` · Inflación (${inflationRatePct}%)`
                     : ''}
@@ -3754,16 +3823,26 @@ export function VariableWorkspaceView({
                     </button>
                   </div>
 
-                  {/* Desglose por activo en modo no acumulado / Histórico Mercado Base 100 */}
+                  {/* Desglose por activo: muestra SIEMPRE la subida acumulada total (desde su origen si nació después) */}
                   {comparedRangeData.showAssetBreakdown &&
                     comparedRangeData.assetDeltas.length > 0 && (
                       <div className="flex flex-wrap items-center gap-1">
                         {comparedRangeData.assetDeltas.map((asset) => {
                           const pos =
                             asset.deltaPct === null || asset.deltaPct >= 0;
+                          const pctDecimals =
+                            asset.deltaPct !== null &&
+                            Math.abs(asset.deltaPct) >= 1000
+                              ? 0
+                              : 1;
                           return (
                             <span
                               key={asset.id}
+                              title={
+                                asset.partialRangeLabel
+                                  ? `Subida acumulada total desde su origen (${asset.partialRangeLabel})`
+                                  : undefined
+                              }
                               className="tabular-nums-pro inline-flex items-center gap-1 rounded-md border border-slate-200/80 bg-slate-50/90 px-1.5 py-0.5 text-[9px] font-semibold text-slate-700 sm:text-[10px] dark:border-slate-800 dark:bg-slate-950/70 dark:text-slate-200"
                             >
                               <span
@@ -3782,11 +3861,10 @@ export function VariableWorkspaceView({
                                       : 'text-rose-600 dark:text-rose-400'
                                 }
                               >
-                                {asset.partialRangeLabel &&
-                                asset.cagrPct !== undefined &&
-                                asset.cagrPct !== null
-                                  ? `${formatSignedPct(asset.cagrPct, 1)}/a (${asset.partialRangeLabel})`
-                                  : formatSignedPct(asset.deltaPct, 1)}
+                                {formatSignedPct(asset.deltaPct, pctDecimals)}
+                                {asset.partialRangeLabel
+                                  ? ` (${asset.partialRangeLabel})`
+                                  : ''}
                               </span>
                             </span>
                           );
@@ -3970,6 +4048,9 @@ export function VariableWorkspaceView({
                       feeOverrides={feeOverrides}
                       onChangeFeeOverride={handleChangeFeeOverride}
                       onResetFeeOverrides={handleResetFeeOverrides}
+                      spreadOverrides={spreadOverrides}
+                      onChangeSpreadOverride={handleChangeSpreadOverride}
+                      onResetSpreadOverrides={handleResetSpreadOverrides}
                       applyInflation={applyInflation}
                       onToggleInflation={() =>
                         setApplyInflation((prev) => !prev)
