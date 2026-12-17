@@ -54,6 +54,8 @@ interface TimelinePointInspectorProps {
   readonly onClose: () => void;
 }
 
+type FullscreenMobileTab = 'assets' | 'donuts';
+
 export const TimelinePointInspector = memo(function TimelinePointInspector({
   data,
   isPinned,
@@ -68,6 +70,7 @@ export const TimelinePointInspector = memo(function TimelinePointInspector({
 }: TimelinePointInspectorProps) {
   const wrapperRef = useRef<HTMLDivElement | null>(null);
   const [containerMaxHeightPx, setContainerMaxHeightPx] = useState<number>(420);
+  const [mobileFsTab, setMobileFsTab] = useState<FullscreenMobileTab>('assets');
 
   // En modo normal calcula la altura máxima disponible; en fullscreen la fija el cajón padre
   useEffect(() => {
@@ -184,6 +187,16 @@ export const TimelinePointInspector = memo(function TimelinePointInspector({
     };
   }, [data.rows]);
 
+  const isCompactFullscreenDonut = fullscreenMode;
+  const donutRadius: [string, string] = isCompactFullscreenDonut
+    ? ['63%', '88%']
+    : ['58%', '84%'];
+  const donutCenterFontSize = isCompactFullscreenDonut
+    ? isDesktop
+      ? 11
+      : 10
+    : 13;
+
   const categoryDonutOption = useMemo<EChartsOption>(() => {
     const textPrimary = isDark ? '#f8fafc' : '#0f172a';
     const textSecondary = isDark ? '#94a3b8' : '#475569';
@@ -212,18 +225,18 @@ export const TimelinePointInspector = memo(function TimelinePointInspector({
       },
       title: {
         text: formatCompactEur(investVsCash.total, privacyMode),
-        subtext: 'PATRIMONIO',
+        subtext: 'TOTAL',
         left: 'center',
-        top: fullscreenMode ? '37%' : '39%',
-        itemGap: 2,
+        top: isCompactFullscreenDonut ? '36%' : '39%',
+        itemGap: 1,
         textStyle: {
-          fontSize: fullscreenMode ? 12 : 13,
+          fontSize: donutCenterFontSize,
           fontWeight: 700,
           color: textPrimary,
           fontFamily: 'JetBrains Mono, monospace',
         },
         subtextStyle: {
-          fontSize: 8,
+          fontSize: isCompactFullscreenDonut ? 7.5 : 8,
           fontWeight: 600,
           color: textSecondary,
         },
@@ -232,16 +245,16 @@ export const TimelinePointInspector = memo(function TimelinePointInspector({
         {
           name: 'Categorías',
           type: 'pie',
-          radius: ['58%', '84%'],
+          radius: donutRadius,
           center: ['50%', '50%'],
           padAngle: categoryBreakdown.length > 1 ? 2 : 0,
           itemStyle: {
-            borderRadius: 5,
+            borderRadius: 4,
             borderColor: surfaceBg,
             borderWidth: 1.5,
           },
           label: { show: false },
-          emphasis: { scale: true, scaleSize: 4 },
+          emphasis: { scale: true, scaleSize: 3 },
           data: categoryBreakdown.map((item) => ({
             name: item.label,
             value: item.amountEur,
@@ -250,7 +263,15 @@ export const TimelinePointInspector = memo(function TimelinePointInspector({
         },
       ],
     };
-  }, [categoryBreakdown, fullscreenMode, investVsCash.total, isDark, privacyMode]);
+  }, [
+    categoryBreakdown,
+    donutCenterFontSize,
+    donutRadius,
+    investVsCash.total,
+    isCompactFullscreenDonut,
+    isDark,
+    privacyMode,
+  ]);
 
   const investVsCashDonutOption = useMemo<EChartsOption>(() => {
     const textPrimary = isDark ? '#f8fafc' : '#0f172a';
@@ -307,16 +328,16 @@ export const TimelinePointInspector = memo(function TimelinePointInspector({
         ),
         subtext: showCashCenter ? 'EFECTIVO' : 'INVERTIDO',
         left: 'center',
-        top: fullscreenMode ? '37%' : '39%',
-        itemGap: 2,
+        top: isCompactFullscreenDonut ? '36%' : '39%',
+        itemGap: 1,
         textStyle: {
-          fontSize: fullscreenMode ? 12 : 14,
+          fontSize: isCompactFullscreenDonut ? donutCenterFontSize + 1 : 14,
           fontWeight: 700,
           color: textPrimary,
           fontFamily: 'JetBrains Mono, monospace',
         },
         subtextStyle: {
-          fontSize: 8,
+          fontSize: isCompactFullscreenDonut ? 7.5 : 8,
           fontWeight: 600,
           color: textSecondary,
         },
@@ -325,24 +346,26 @@ export const TimelinePointInspector = memo(function TimelinePointInspector({
         {
           name: 'Inversión vs Efectivo',
           type: 'pie',
-          radius: ['58%', '84%'],
+          radius: donutRadius,
           center: ['50%', '50%'],
           padAngle: slices.length > 1 ? 2 : 0,
           itemStyle: {
-            borderRadius: 5,
+            borderRadius: 4,
             borderColor: surfaceBg,
             borderWidth: 1.5,
           },
           label: { show: false },
-          emphasis: { scale: true, scaleSize: 4 },
+          emphasis: { scale: true, scaleSize: 3 },
           data: slices,
         },
       ],
     };
   }, [
-    fullscreenMode,
+    donutCenterFontSize,
+    donutRadius,
     investVsCash,
     isCashEnabled,
+    isCompactFullscreenDonut,
     isDark,
     isInvestmentEnabled,
     privacyMode,
@@ -352,7 +375,95 @@ export const TimelinePointInspector = memo(function TimelinePointInspector({
   const hasAnyToggleable = Boolean(
     onToggleAsset && data.rows.some((r) => r.toggleable !== false),
   );
-  const donutHeight = fullscreenMode ? 115 : 145;
+
+  const renderAssetRow = (row: InspectorAssetSlice, compact: boolean) => {
+    const isEnabled = row.enabled !== false;
+    const canToggle = Boolean(onToggleAsset && row.toggleable !== false);
+
+    const inner = (
+      <>
+        <span className="flex min-w-0 items-center gap-1.5">
+          <span
+            className={`h-2 w-2 shrink-0 rounded-full transition-opacity ${
+              isEnabled ? 'opacity-100' : 'opacity-35'
+            }`}
+            style={{ backgroundColor: row.color }}
+          />
+          <span
+            className={`truncate ${
+              isEnabled
+                ? 'font-medium text-slate-700 dark:text-slate-200'
+                : 'text-slate-400 line-through dark:text-slate-500'
+            }`}
+          >
+            {row.name}
+          </span>
+        </span>
+
+        <div className="flex shrink-0 items-center gap-1">
+          {isEnabled ? (
+            <>
+              <span className="tabular-nums-pro font-semibold text-slate-900 dark:text-slate-100">
+                {row.valueText}
+              </span>
+              {row.shareText && (
+                <span
+                  title="Peso sobre el total de activos seleccionados en este punto"
+                  className="tabular-nums-pro rounded bg-slate-100 px-1 py-0 text-[9px] font-medium text-slate-600 sm:text-[10px] dark:bg-slate-800 dark:text-slate-300"
+                >
+                  {row.shareText}
+                </span>
+              )}
+            </>
+          ) : (
+            <span className="rounded bg-slate-200/80 px-1.5 py-0 text-[9px] font-semibold text-slate-500 dark:bg-slate-800 dark:text-slate-400">
+              Oculto
+            </span>
+          )}
+          {canToggle &&
+            (isEnabled ? (
+              <Eye className="h-3 w-3 shrink-0 text-indigo-500/75 dark:text-indigo-400/75" />
+            ) : (
+              <EyeOff className="h-3 w-3 shrink-0 text-slate-400 dark:text-slate-500" />
+            ))}
+        </div>
+      </>
+    );
+
+    const padClass = compact ? 'px-2 py-1 text-[10.5px]' : 'px-2 py-1 text-[11px]';
+
+    if (canToggle) {
+      return (
+        <button
+          key={row.id}
+          type="button"
+          aria-pressed={isEnabled}
+          title={
+            isEnabled
+              ? `Ocultar ${row.name} del gráfico`
+              : `Mostrar ${row.name} en el gráfico`
+          }
+          onClick={() => onToggleAsset?.(row.id)}
+          className={`flex w-full items-center justify-between gap-2 rounded-lg border text-left transition-colors active:scale-[0.99] ${padClass} ${
+            isEnabled
+              ? 'border-slate-200/80 bg-white hover:border-indigo-400/60 hover:bg-indigo-500/8 dark:border-slate-800 dark:bg-slate-900/75 dark:hover:border-indigo-500/50 dark:hover:bg-indigo-500/10'
+              : 'border-dashed border-slate-200/70 bg-transparent opacity-65 hover:border-slate-300 hover:opacity-100 dark:border-slate-800/80 dark:hover:border-slate-700'
+          }`}
+        >
+          {inner}
+        </button>
+      );
+    }
+
+    return (
+      <div
+        key={row.id}
+        className={`flex items-center justify-between gap-2 rounded-lg border border-transparent ${padClass}`}
+      >
+        {inner}
+      </div>
+    );
+  };
 
   return (
     <div
@@ -374,10 +485,10 @@ export const TimelinePointInspector = memo(function TimelinePointInspector({
       {/* Cabecera fija */}
       <div
         className={`flex shrink-0 touch-none items-center justify-between gap-2 border-b border-slate-200/80 bg-white/90 select-none dark:border-slate-800 dark:bg-slate-900/90 ${
-          fullscreenMode ? 'px-2.5 py-1.5' : 'px-3 py-2'
+          fullscreenMode ? 'px-2.5 py-1' : 'px-3 py-2'
         }`}
       >
-        <div className="flex min-w-0 flex-1 flex-wrap items-center justify-between gap-x-3 gap-y-0.5">
+        <div className="flex min-w-0 flex-1 flex-wrap items-center justify-between gap-x-2.5 gap-y-0.5">
           <div className="flex min-w-0 flex-wrap items-center gap-1.5">
             <span className="tabular-nums-pro text-xs font-bold text-slate-900 dark:text-white">
               {data.title}
@@ -402,23 +513,61 @@ export const TimelinePointInspector = memo(function TimelinePointInspector({
               </span>
             ) : (
               isDesktop && (
-                <span className="text-[10px] text-slate-400 dark:text-slate-500">
+                <span className="hidden text-[10px] text-slate-400 xl:inline dark:text-slate-500">
                   · Clic en el gráfico para fijar y activar/desactivar activos
                 </span>
               )
             )}
             {data.note && (
-              <span className="truncate text-[10px] text-slate-500 dark:text-slate-400">
+              <span className="hidden truncate text-[10px] text-slate-500 sm:inline dark:text-slate-400">
                 · {data.note}
               </span>
             )}
           </div>
 
-          {data.totalText && (
-            <span className="tabular-nums-pro shrink-0 text-xs font-bold text-indigo-600 dark:text-cyan-300">
-              Total: {data.totalText}
-            </span>
-          )}
+          <div className="flex shrink-0 items-center gap-2">
+            {/* En móvil fullscreen: conmutador rápido Activos | Donuts para ver ambos sin cortes */}
+            {fullscreenMode && !isDesktop && hasPositiveTotal && (
+              <div
+                role="tablist"
+                aria-label="Vista del inspector"
+                className="inline-flex rounded-lg border border-slate-200 bg-slate-100 p-0.5 dark:border-slate-700 dark:bg-slate-800"
+              >
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={mobileFsTab === 'assets'}
+                  onClick={() => setMobileFsTab('assets')}
+                  className={`rounded-md px-2 py-0.5 text-[10px] font-semibold transition-colors ${
+                    mobileFsTab === 'assets'
+                      ? 'bg-white text-indigo-600 shadow-xs dark:bg-slate-900 dark:text-indigo-300'
+                      : 'text-slate-500 dark:text-slate-400'
+                  }`}
+                >
+                  Activos
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={mobileFsTab === 'donuts'}
+                  onClick={() => setMobileFsTab('donuts')}
+                  className={`rounded-md px-2 py-0.5 text-[10px] font-semibold transition-colors ${
+                    mobileFsTab === 'donuts'
+                      ? 'bg-white text-indigo-600 shadow-xs dark:bg-slate-900 dark:text-indigo-300'
+                      : 'text-slate-500 dark:text-slate-400'
+                  }`}
+                >
+                  Donuts
+                </button>
+              </div>
+            )}
+
+            {data.totalText && (
+              <span className="tabular-nums-pro shrink-0 text-xs font-bold text-indigo-600 dark:text-cyan-300">
+                Total: {data.totalText}
+              </span>
+            )}
+          </div>
         </div>
 
         <button
@@ -431,238 +580,371 @@ export const TimelinePointInspector = memo(function TimelinePointInspector({
         </button>
       </div>
 
-      {/* Cuerpo deslizable con overscroll-contain */}
-      <div
-        className={`min-h-0 flex-1 overflow-y-auto overscroll-contain touch-pan-y ${
-          fullscreenMode ? 'space-y-2 p-2 pb-3' : 'space-y-3 p-3 pb-6'
-        }`}
-      >
-        {data.deficitWarning && (
-          <div className="flex items-center gap-1.5 rounded-lg bg-rose-500/12 px-2.5 py-1.5 text-[10px] font-semibold text-rose-700 dark:text-rose-300">
-            <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-rose-500" />
-            <span>{data.deficitWarning}</span>
-          </div>
-        )}
+      {/* CUERPO: Layout horizontal equilibrado en Pantalla Completa vs. apilado en modo normal */}
+      {fullscreenMode ? (
+        isDesktop ? (
+          /* PC PANTALLA COMPLETA: 3 columnas horizontales que ocupan 100% de la altura sin cortar nada */
+          <div className="grid min-h-0 flex-1 grid-cols-12 gap-2 p-2">
+            {/* Columna 1: Lista compacta de activos con scroll propio */}
+            <div
+              className={`flex min-h-0 flex-col gap-1 overflow-y-auto overscroll-contain pr-0.5 ${
+                hasPositiveTotal
+                  ? 'col-span-4 xl:col-span-5'
+                  : 'col-span-12'
+              }`}
+            >
+              {data.deficitWarning && (
+                <div className="flex shrink-0 items-center gap-1.5 rounded-lg bg-rose-500/12 px-2 py-1 text-[10px] font-semibold text-rose-700 dark:text-rose-300">
+                  <AlertTriangle className="h-3 w-3 shrink-0 text-rose-500" />
+                  <span className="truncate">{data.deficitWarning}</span>
+                </div>
+              )}
 
-        {/* Desglose por activo (orden fijo: pulsa para activar o desactivar sin moverlo de sitio) */}
-        <div className="space-y-1">
-          {hasAnyToggleable && !fullscreenMode && (
-            <p className="text-[10px] text-slate-400 dark:text-slate-500">
-              Pulsa un activo para activarlo o desactivarlo en el gráfico
-            </p>
-          )}
+              <div className="grid grid-cols-1 gap-1 xl:grid-cols-2">
+                {data.rows.map((row) => renderAssetRow(row, true))}
+              </div>
+            </div>
 
-          <div className="grid grid-cols-1 gap-1 sm:grid-cols-2 lg:grid-cols-3">
-            {data.rows.map((row) => {
-              const isEnabled = row.enabled !== false;
-              const canToggle = Boolean(onToggleAsset && row.toggleable !== false);
+            {/* Columna 2: Distribución por Categoría (Donut + leyenda a la derecha) */}
+            {hasPositiveTotal && (
+              <div className="col-span-4 flex min-h-0 flex-col rounded-xl border border-slate-200/80 bg-white/90 p-2 dark:border-slate-800 dark:bg-slate-900/75">
+                <div className="mb-1 flex shrink-0 items-center justify-between gap-1">
+                  <h4 className="truncate text-[11px] font-semibold text-slate-900 dark:text-white">
+                    Distribución por Categoría
+                  </h4>
+                  <span className="shrink-0 text-[10px] text-slate-400">
+                    {categoryBreakdown.length} activas
+                  </span>
+                </div>
 
-              const inner = (
-                <>
-                  <span className="flex min-w-0 items-center gap-1.5">
-                    <span
-                      className={`h-2 w-2 shrink-0 rounded-full transition-opacity ${
-                        isEnabled ? 'opacity-100' : 'opacity-35'
-                      }`}
-                      style={{ backgroundColor: row.color }}
+                <div className="flex min-h-0 flex-1 items-center gap-2">
+                  <div className="h-[132px] w-[132px] shrink-0">
+                    <EChartCanvas
+                      option={categoryDonutOption}
+                      height={132}
                     />
-                    <span
-                      className={`truncate ${
-                        isEnabled
-                          ? 'font-medium text-slate-700 dark:text-slate-200'
-                          : 'text-slate-400 line-through dark:text-slate-500'
+                  </div>
+
+                  <div className="min-h-0 flex-1 space-y-1 overflow-y-auto overscroll-contain pr-0.5">
+                    {categoryBreakdown.map((item) => (
+                      <div
+                        key={item.category}
+                        className="tabular-nums-pro flex items-center justify-between gap-1.5 rounded-md border border-slate-200/70 bg-slate-50/80 px-1.5 py-0.5 text-[10px] dark:border-slate-800 dark:bg-slate-950/60"
+                      >
+                        <span className="flex min-w-0 items-center gap-1.5">
+                          <span
+                            className="h-2 w-2 shrink-0 rounded-full"
+                            style={{ backgroundColor: item.color }}
+                          />
+                          <span className="truncate font-medium text-slate-700 dark:text-slate-200">
+                            {item.label}
+                          </span>
+                        </span>
+                        <span className="shrink-0 font-semibold text-slate-500 dark:text-slate-300">
+                          {item.pct < 0.1
+                            ? '<0,1%'
+                            : formatPercent(item.pct, 1)}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* Columna 3: Inversión vs. Efectivo (Donut + tarjetas apiladas a la derecha) */}
+            {hasPositiveTotal && (
+              <div className="col-span-4 xl:col-span-3 flex min-h-0 flex-col rounded-xl border border-slate-200/80 bg-white/90 p-2 dark:border-slate-800 dark:bg-slate-900/75">
+                <div className="mb-1 flex shrink-0 items-center justify-between gap-1">
+                  <h4 className="truncate text-[11px] font-semibold text-slate-900 dark:text-white">
+                    Inversión vs. Efectivo
+                  </h4>
+                  <span className="shrink-0 text-[10px] text-slate-400">
+                    Selección
+                  </span>
+                </div>
+
+                <div className="flex min-h-0 flex-1 items-center gap-2">
+                  <div className="h-[132px] w-[132px] shrink-0">
+                    <EChartCanvas
+                      option={investVsCashDonutOption}
+                      height={132}
+                    />
+                  </div>
+
+                  <div className="flex min-w-0 flex-1 flex-col gap-1.5">
+                    <div
+                      className={`rounded-lg border px-2 py-1.5 transition-opacity ${
+                        isInvestmentEnabled
+                          ? 'border-violet-500/25 bg-violet-500/10'
+                          : 'border-violet-500/20 bg-violet-500/5 opacity-35'
                       }`}
                     >
-                      {row.name}
-                    </span>
-                  </span>
-
-                  <div className="flex shrink-0 items-center gap-1.5">
-                    {isEnabled ? (
-                      <>
-                        <span className="tabular-nums-pro font-semibold text-slate-900 dark:text-slate-100">
-                          {row.valueText}
-                        </span>
-                        {row.shareText && (
-                          <span
-                            title="Peso sobre el total de activos seleccionados en este punto"
-                            className="tabular-nums-pro rounded bg-slate-100 px-1.5 py-0 text-[10px] font-medium text-slate-600 dark:bg-slate-800 dark:text-slate-300"
-                          >
-                            {row.shareText}
+                      <div className="flex items-center gap-1 text-[10px] font-medium text-violet-700 dark:text-violet-300">
+                        <span className="h-2 w-2 shrink-0 rounded-full bg-violet-500" />
+                        <span className="truncate">Inversión</span>
+                      </div>
+                      {isInvestmentEnabled ? (
+                        <div className="tabular-nums-pro mt-0.5 flex items-baseline justify-between gap-1">
+                          <span className="truncate text-[11px] font-bold text-slate-900 dark:text-white">
+                            {formatCompactEur(
+                              investVsCash.investedEur,
+                              privacyMode,
+                            )}
                           </span>
-                        )}
-                      </>
-                    ) : (
-                      <span className="rounded bg-slate-200/80 px-1.5 py-0 text-[9px] font-semibold text-slate-500 dark:bg-slate-800 dark:text-slate-400">
-                        Oculto
-                      </span>
-                    )}
-                    {canToggle &&
-                      (isEnabled ? (
-                        <Eye className="h-3 w-3 shrink-0 text-indigo-500/75 dark:text-indigo-400/75" />
+                          <span className="shrink-0 text-[9px] text-slate-500 dark:text-slate-400">
+                            {formatPercent(investVsCash.investedPct, 1)}
+                          </span>
+                        </div>
                       ) : (
-                        <EyeOff className="h-3 w-3 shrink-0 text-slate-400 dark:text-slate-500" />
-                      ))}
-                  </div>
-                </>
-              );
+                        <p className="mt-0.5 truncate text-[10px] font-semibold text-slate-500">
+                          Oculto
+                        </p>
+                      )}
+                    </div>
 
-              if (canToggle) {
-                return (
-                  <button
-                    key={row.id}
-                    type="button"
-                    aria-pressed={isEnabled}
-                    title={
-                      isEnabled
-                        ? `Ocultar ${row.name} del gráfico`
-                        : `Mostrar ${row.name} en el gráfico`
-                    }
-                    onClick={() => onToggleAsset?.(row.id)}
-                    className={`flex w-full items-center justify-between gap-2 rounded-lg border px-2 py-1 text-left text-[11px] transition-colors active:scale-[0.99] ${
-                      isEnabled
-                        ? 'border-slate-200/80 bg-white hover:border-indigo-400/60 hover:bg-indigo-500/8 dark:border-slate-800 dark:bg-slate-900/70 dark:hover:border-indigo-500/50 dark:hover:bg-indigo-500/10'
-                        : 'border-dashed border-slate-200/70 bg-transparent opacity-65 hover:border-slate-300 hover:opacity-100 dark:border-slate-800/80 dark:hover:border-slate-700'
+                    <div
+                      className={`rounded-lg border px-2 py-1.5 transition-opacity ${
+                        isCashEnabled
+                          ? 'border-emerald-500/25 bg-emerald-500/10'
+                          : 'border-emerald-500/20 bg-emerald-500/5 opacity-35'
+                      }`}
+                    >
+                      <div className="flex items-center gap-1 text-[10px] font-medium text-emerald-700 dark:text-emerald-300">
+                        <span className="h-2 w-2 shrink-0 rounded-full bg-emerald-500" />
+                        <span className="truncate">Efectivo</span>
+                      </div>
+                      {isCashEnabled ? (
+                        <div className="tabular-nums-pro mt-0.5 flex items-baseline justify-between gap-1">
+                          <span className="truncate text-[11px] font-bold text-slate-900 dark:text-white">
+                            {formatCompactEur(
+                              investVsCash.cashEur,
+                              privacyMode,
+                            )}
+                          </span>
+                          <span className="shrink-0 text-[9px] text-slate-500 dark:text-slate-400">
+                            {formatPercent(investVsCash.cashPct, 1)}
+                          </span>
+                        </div>
+                      ) : (
+                        <p className="mt-0.5 truncate text-[10px] font-semibold text-slate-500">
+                          Oculto
+                        </p>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+        ) : (
+          /* MÓVIL PANTALLA COMPLETA: Vista limpia por pestaña (Activos o Donuts lado a lado sin recortes) */
+          <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain touch-pan-y p-2">
+            {mobileFsTab === 'donuts' && hasPositiveTotal ? (
+              <div className="grid h-full grid-cols-2 gap-2">
+                <div className="flex flex-col justify-between rounded-xl border border-slate-200/80 bg-white/90 p-1.5 dark:border-slate-800 dark:bg-slate-900/75">
+                  <div className="flex items-center justify-between gap-1">
+                    <h4 className="truncate text-[10px] font-semibold text-slate-900 dark:text-white">
+                      Categorías
+                    </h4>
+                    <span className="shrink-0 text-[9px] text-slate-400">
+                      {categoryBreakdown.length}
+                    </span>
+                  </div>
+                  <EChartCanvas option={categoryDonutOption} height={102} />
+                  <div className="flex flex-wrap justify-center gap-1">
+                    {categoryBreakdown.slice(0, 3).map((item) => (
+                      <span
+                        key={item.category}
+                        className="tabular-nums-pro inline-flex items-center gap-0.5 text-[9px] font-medium text-slate-600 dark:text-slate-300"
+                      >
+                        <span
+                          className="h-1.5 w-1.5 shrink-0 rounded-full"
+                          style={{ backgroundColor: item.color }}
+                        />
+                        <span>{formatPercent(item.pct, 0)}</span>
+                      </span>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="flex flex-col justify-between rounded-xl border border-slate-200/80 bg-white/90 p-1.5 dark:border-slate-800 dark:bg-slate-900/75">
+                  <h4 className="truncate text-[10px] font-semibold text-slate-900 dark:text-white">
+                    Inversión vs. Efectivo
+                  </h4>
+                  <EChartCanvas
+                    option={investVsCashDonutOption}
+                    height={102}
+                  />
+                  <div className="tabular-nums-pro flex items-center justify-center gap-2 text-[9px] font-semibold">
+                    <span className="inline-flex items-center gap-1 text-violet-600 dark:text-violet-300">
+                      <span className="h-1.5 w-1.5 rounded-full bg-violet-500" />
+                      {formatPercent(investVsCash.investedPct, 0)}
+                    </span>
+                    <span className="inline-flex items-center gap-1 text-emerald-600 dark:text-emerald-300">
+                      <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
+                      {formatPercent(investVsCash.cashPct, 0)}
+                    </span>
+                  </div>
+                </div>
+              </div>
+            ) : (
+              <div className="space-y-1.5">
+                {data.deficitWarning && (
+                  <div className="flex items-center gap-1.5 rounded-lg bg-rose-500/12 px-2 py-1 text-[10px] font-semibold text-rose-700 dark:text-rose-300">
+                    <AlertTriangle className="h-3 w-3 shrink-0 text-rose-500" />
+                    <span>{data.deficitWarning}</span>
+                  </div>
+                )}
+                <div className="grid grid-cols-1 gap-1 sm:grid-cols-2">
+                  {data.rows.map((row) => renderAssetRow(row, true))}
+                </div>
+              </div>
+            )}
+          </div>
+        )
+      ) : (
+        /* MODO NORMAL (desplegable debajo de la gráfica) */
+        <div className="min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain touch-pan-y p-3 pb-6">
+          {data.deficitWarning && (
+            <div className="flex items-center gap-1.5 rounded-lg bg-rose-500/12 px-2.5 py-1.5 text-[10px] font-semibold text-rose-700 dark:text-rose-300">
+              <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-rose-500" />
+              <span>{data.deficitWarning}</span>
+            </div>
+          )}
+
+          {/* Desglose por activo (orden fijo: pulsa para activar o desactivar sin moverlo de sitio) */}
+          <div className="space-y-1.5">
+            {hasAnyToggleable && (
+              <p className="text-[10px] text-slate-400 dark:text-slate-500">
+                Pulsa un activo para activarlo o desactivarlo en el gráfico
+              </p>
+            )}
+
+            <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2 lg:grid-cols-3">
+              {data.rows.map((row) => renderAssetRow(row, false))}
+            </div>
+          </div>
+
+          {/* Ambas ruedas (Donut 1: Distribución por Categoría · Donut 2: Inversión vs. Efectivo) */}
+          {hasPositiveTotal && (
+            <div className="grid grid-cols-1 gap-3 border-t border-slate-100 pt-3 md:grid-cols-2 dark:border-slate-800">
+              <div className="rounded-xl border border-slate-200/80 bg-slate-50/70 p-2.5 dark:border-slate-800 dark:bg-slate-950/60">
+                <div className="mb-1 flex items-center justify-between">
+                  <h4 className="text-[11px] font-semibold text-slate-900 dark:text-white">
+                    Distribución por Categoría
+                  </h4>
+                  <span className="text-[10px] text-slate-400">
+                    {categoryBreakdown.length} activas
+                  </span>
+                </div>
+
+                <EChartCanvas option={categoryDonutOption} height={145} />
+
+                <div className="mt-1.5 flex flex-wrap gap-1">
+                  {categoryBreakdown.map((item) => (
+                    <span
+                      key={item.category}
+                      className="tabular-nums-pro inline-flex items-center gap-1 rounded-full border border-slate-200/80 bg-white px-2 py-0.5 text-[10px] font-medium text-slate-700 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200"
+                    >
+                      <span
+                        className="h-2 w-2 shrink-0 rounded-full"
+                        style={{ backgroundColor: item.color }}
+                      />
+                      <span>{item.label}</span>
+                      <span className="text-slate-400">
+                        {item.pct < 0.1 ? '<0,1%' : formatPercent(item.pct, 1)}
+                      </span>
+                    </span>
+                  ))}
+                </div>
+              </div>
+
+              <div className="rounded-xl border border-slate-200/80 bg-slate-50/70 p-2.5 dark:border-slate-800 dark:bg-slate-950/60">
+                <div className="mb-1 flex items-center justify-between">
+                  <h4 className="text-[11px] font-semibold text-slate-900 dark:text-white">
+                    Inversión vs. Efectivo
+                  </h4>
+                  <span className="text-[10px] text-slate-400">
+                    Sobre selección
+                  </span>
+                </div>
+
+                <EChartCanvas option={investVsCashDonutOption} height={145} />
+
+                <div className="mt-1.5 grid grid-cols-2 gap-1.5">
+                  <div
+                    className={`rounded-lg border px-2 py-1.5 transition-opacity ${
+                      isInvestmentEnabled
+                        ? 'border-violet-500/25 bg-violet-500/10'
+                        : 'border-violet-500/20 bg-violet-500/5 opacity-35'
                     }`}
                   >
-                    {inner}
-                  </button>
-                );
-              }
+                    <div className="flex items-center gap-1 text-[10px] font-medium text-violet-700 dark:text-violet-300">
+                      <span className="h-2 w-2 rounded-full bg-violet-500" />
+                      <span>Inversión</span>
+                    </div>
+                    {isInvestmentEnabled ? (
+                      <>
+                        <p className="tabular-nums-pro mt-0.5 truncate text-[11px] font-bold text-slate-900 dark:text-white">
+                          {formatCompactEur(
+                            investVsCash.investedEur,
+                            privacyMode,
+                          )}
+                        </p>
+                        <p className="tabular-nums-pro text-[9px] text-slate-500 dark:text-slate-400">
+                          {formatPercent(investVsCash.investedPct, 1)}
+                        </p>
+                      </>
+                    ) : (
+                      <>
+                        <p className="mt-0.5 truncate text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                          Desactivado
+                        </p>
+                        <p className="text-[9px] text-slate-400 dark:text-slate-500">
+                          Oculto en selección
+                        </p>
+                      </>
+                    )}
+                  </div>
 
-              return (
-                <div
-                  key={row.id}
-                  className="flex items-center justify-between gap-2 rounded-lg border border-transparent px-2 py-1 text-[11px]"
-                >
-                  {inner}
-                </div>
-              );
-            })}
-          </div>
-        </div>
-
-        {/* Ambas ruedas (Donut 1: Distribución por Categoría · Donut 2: Inversión vs. Efectivo) */}
-        {hasPositiveTotal && (
-          <div className="grid grid-cols-1 gap-2.5 border-t border-slate-200/70 pt-2.5 md:grid-cols-2 dark:border-slate-800">
-            <div className="rounded-xl border border-slate-200/80 bg-white/90 p-2 dark:border-slate-800 dark:bg-slate-900/75">
-              <div className="mb-1 flex items-center justify-between">
-                <h4 className="text-[11px] font-semibold text-slate-900 dark:text-white">
-                  Distribución por Categoría
-                </h4>
-                <span className="text-[10px] text-slate-400">
-                  {categoryBreakdown.length} activas
-                </span>
-              </div>
-
-              <EChartCanvas
-                option={categoryDonutOption}
-                height={donutHeight}
-              />
-
-              <div className="mt-1.5 flex flex-wrap gap-1">
-                {categoryBreakdown.map((item) => (
-                  <span
-                    key={item.category}
-                    className="tabular-nums-pro inline-flex items-center gap-1 rounded-full border border-slate-200/80 bg-white px-2 py-0.5 text-[10px] font-medium text-slate-700 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200"
+                  <div
+                    className={`rounded-lg border px-2 py-1.5 transition-opacity ${
+                      isCashEnabled
+                        ? 'border-emerald-500/25 bg-emerald-500/10'
+                        : 'border-emerald-500/20 bg-emerald-500/5 opacity-35'
+                    }`}
                   >
-                    <span
-                      className="h-2 w-2 shrink-0 rounded-full"
-                      style={{ backgroundColor: item.color }}
-                    />
-                    <span>{item.label}</span>
-                    <span className="text-slate-400">
-                      {item.pct < 0.1 ? '<0,1%' : formatPercent(item.pct, 1)}
-                    </span>
-                  </span>
-                ))}
-              </div>
-            </div>
-
-            <div className="rounded-xl border border-slate-200/80 bg-white/90 p-2 dark:border-slate-800 dark:bg-slate-900/75">
-              <div className="mb-1 flex items-center justify-between">
-                <h4 className="text-[11px] font-semibold text-slate-900 dark:text-white">
-                  Inversión vs. Efectivo
-                </h4>
-                <span className="text-[10px] text-slate-400">
-                  Sobre selección
-                </span>
-              </div>
-
-              <EChartCanvas
-                option={investVsCashDonutOption}
-                height={donutHeight}
-              />
-
-              <div className="mt-1.5 grid grid-cols-2 gap-1.5">
-                <div
-                  className={`rounded-lg border px-2 py-1.5 transition-opacity ${
-                    isInvestmentEnabled
-                      ? 'border-violet-500/25 bg-violet-500/10'
-                      : 'border-violet-500/20 bg-violet-500/5 opacity-35'
-                  }`}
-                >
-                  <div className="flex items-center gap-1 text-[10px] font-medium text-violet-700 dark:text-violet-300">
-                    <span className="h-2 w-2 rounded-full bg-violet-500" />
-                    <span>Inversión</span>
+                    <div className="flex items-center gap-1 text-[10px] font-medium text-emerald-700 dark:text-emerald-300">
+                      <span className="h-2 w-2 rounded-full bg-emerald-500" />
+                      <span>Efectivo</span>
+                    </div>
+                    {isCashEnabled ? (
+                      <>
+                        <p className="tabular-nums-pro mt-0.5 truncate text-[11px] font-bold text-slate-900 dark:text-white">
+                          {formatCompactEur(investVsCash.cashEur, privacyMode)}
+                        </p>
+                        <p className="tabular-nums-pro text-[9px] text-slate-500 dark:text-slate-400">
+                          {formatPercent(investVsCash.cashPct, 1)}
+                        </p>
+                      </>
+                    ) : (
+                      <>
+                        <p className="mt-0.5 truncate text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                          Desactivado
+                        </p>
+                        <p className="text-[9px] text-slate-400 dark:text-slate-500">
+                          Oculto en selección
+                        </p>
+                      </>
+                    )}
                   </div>
-                  {isInvestmentEnabled ? (
-                    <>
-                      <p className="tabular-nums-pro mt-0.5 truncate text-[11px] font-bold text-slate-900 dark:text-white">
-                        {formatCompactEur(investVsCash.investedEur, privacyMode)}
-                      </p>
-                      <p className="tabular-nums-pro text-[9px] text-slate-500 dark:text-slate-400">
-                        {formatPercent(investVsCash.investedPct, 1)}
-                      </p>
-                    </>
-                  ) : (
-                    <>
-                      <p className="mt-0.5 truncate text-[11px] font-semibold text-slate-600 dark:text-slate-300">
-                        Desactivado
-                      </p>
-                      <p className="text-[9px] text-slate-400 dark:text-slate-500">
-                        Oculto en selección
-                      </p>
-                    </>
-                  )}
-                </div>
-
-                <div
-                  className={`rounded-lg border px-2 py-1.5 transition-opacity ${
-                    isCashEnabled
-                      ? 'border-emerald-500/25 bg-emerald-500/10'
-                      : 'border-emerald-500/20 bg-emerald-500/5 opacity-35'
-                  }`}
-                >
-                  <div className="flex items-center gap-1 text-[10px] font-medium text-emerald-700 dark:text-emerald-300">
-                    <span className="h-2 w-2 rounded-full bg-emerald-500" />
-                    <span>Efectivo</span>
-                  </div>
-                  {isCashEnabled ? (
-                    <>
-                      <p className="tabular-nums-pro mt-0.5 truncate text-[11px] font-bold text-slate-900 dark:text-white">
-                        {formatCompactEur(investVsCash.cashEur, privacyMode)}
-                      </p>
-                      <p className="tabular-nums-pro text-[9px] text-slate-500 dark:text-slate-400">
-                        {formatPercent(investVsCash.cashPct, 1)}
-                      </p>
-                    </>
-                  ) : (
-                    <>
-                      <p className="mt-0.5 truncate text-[11px] font-semibold text-slate-600 dark:text-slate-300">
-                        Desactivado
-                      </p>
-                      <p className="text-[9px] text-slate-400 dark:text-slate-500">
-                        Oculto en selección
-                      </p>
-                    </>
-                  )}
                 </div>
               </div>
             </div>
-          </div>
-        )}
-      </div>
+          )}
+        </div>
+      )}
     </div>
   );
 });
