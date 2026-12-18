@@ -117,7 +117,7 @@ export function DataFreshnessPopover({
         aria-expanded={open}
         aria-label="Estado de actualización de datos históricos"
         title="Ver estado y fechas de actualización de todos los activos"
-        className="inline-flex h-7 items-center gap-1.5 rounded-full border border-slate-200 bg-slate-50/90 px-2.5 text-[11px] font-semibold text-slate-700 transition-all hover:border-indigo-400/60 hover:bg-white dark:border-slate-700/80 dark:bg-slate-800/80 dark:text-slate-200 dark:hover:border-indigo-500/60"
+        className="inline-flex h-7 items-center gap-1.5 rounded-full border border-slate-200 bg-slate-50/90 px-2.5 text-[11px] font-semibold text-slate-700 transition-colors hover:border-indigo-400/60 hover:bg-slate-100 dark:border-slate-700/80 dark:bg-slate-800/80 dark:text-slate-200 dark:hover:border-indigo-500/60 dark:hover:bg-slate-700/80 dark:hover:text-white"
       >
         <span className={`h-2 w-2 shrink-0 rounded-full ${dotColor}`} />
         <span className="tabular-nums-pro">
@@ -153,7 +153,7 @@ export function DataFreshnessPopover({
                 disabled={isSyncing}
                 onClick={onForceRefresh}
                 title="Comprobar si hay datos más recientes en el servidor"
-                className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-[10px] font-semibold text-slate-700 transition-colors hover:border-indigo-400 hover:text-indigo-600 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:text-indigo-300"
+                className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-[10px] font-semibold text-slate-700 transition-colors hover:border-indigo-400 hover:bg-slate-100 hover:text-indigo-600 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700/80 dark:hover:text-indigo-300"
               >
                 <RefreshCw
                   className={`h-3 w-3 ${isSyncing ? 'animate-spin' : ''}`}

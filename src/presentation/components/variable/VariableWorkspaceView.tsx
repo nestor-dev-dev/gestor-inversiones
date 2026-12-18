@@ -689,13 +689,24 @@ export function VariableWorkspaceView({
     };
   }, [activeAxisValue, compareRange, isFullscreen, isTaxModalOpen]);
 
-  // Rompe el "wheel latching" de Chrome en PC: al tocar el tope de cualquier scroll interno, sube/baja la página sin mover el cursor
+  // Encadenado suave del scroll en PC (rAF independiente de Hz): sigue la velocidad de la rueda/trackpad sin "tp"
   useEffect(() => {
     if (!isDesktop || isFullscreen) return;
     const panes = [leftColumnRef.current, rightColumnRef.current].filter(
       (el): el is HTMLDivElement => el !== null,
     );
     if (panes.length === 0) return;
+
+    type ScrollableTarget = Window | HTMLElement;
+    interface SmoothScrollAnim {
+      targetY: number;
+      virtualY: number;
+      lastWrittenY: number;
+      rafId: number;
+      lastTs: number;
+    }
+
+    const activeAnims = new Map<ScrollableTarget, SmoothScrollAnim>();
 
     const normalizeDeltaY = (event: WheelEvent): number => {
       if (event.deltaMode === 1) return event.deltaY * 16;
@@ -715,6 +726,133 @@ export function VariableWorkspaceView({
       return false;
     };
 
+    const getTargetScrollTop = (target: ScrollableTarget): number =>
+      target === window ? window.scrollY : (target as HTMLElement).scrollTop;
+
+    const getTargetMaxScrollTop = (target: ScrollableTarget): number => {
+      if (target === window) {
+        return Math.max(
+          0,
+          document.documentElement.scrollHeight - window.innerHeight,
+        );
+      }
+      const el = target as HTMLElement;
+      return Math.max(0, el.scrollHeight - el.clientHeight);
+    };
+
+    const setTargetScrollTop = (target: ScrollableTarget, y: number): void => {
+      if (target === window) {
+        window.scrollTo({ top: y, behavior: 'auto' });
+      } else {
+        (target as HTMLElement).scrollTop = y;
+      }
+    };
+
+    const cancelAllAnims = () => {
+      for (const anim of activeAnims.values()) {
+        if (anim.rafId !== 0) {
+          window.cancelAnimationFrame(anim.rafId);
+        }
+      }
+      activeAnims.clear();
+    };
+
+    const applySmoothDelta = (
+      target: ScrollableTarget,
+      dy: number,
+      isFineTrackpad: boolean,
+    ): number => {
+      const currentY = getTargetScrollTop(target);
+      const maxY = getTargetMaxScrollTop(target);
+      const existing = activeAnims.get(target);
+
+      // Trackpad de alta resolución (deltas pequeños): sigue 1:1 la velocidad del dedo
+      if (isFineTrackpad && !existing) {
+        const unclamped = currentY + dy;
+        const clamped = Math.max(0, Math.min(maxY, unclamped));
+        setTargetScrollTop(target, clamped);
+        return unclamped - clamped;
+      }
+
+      const isReversing =
+        existing !== undefined &&
+        Math.sign(dy) !== 0 &&
+        Math.sign(existing.targetY - currentY) !== 0 &&
+        Math.sign(dy) !== Math.sign(existing.targetY - currentY);
+
+      const baseTarget =
+        existing &&
+        !isReversing &&
+        Math.abs(currentY - existing.lastWrittenY) <= 6
+          ? existing.targetY
+          : currentY;
+
+      const unclampedTarget = baseTarget + dy;
+      const clampedTarget = Math.max(0, Math.min(maxY, unclampedTarget));
+      const overflowDy = unclampedTarget - clampedTarget;
+
+      if (Math.abs(clampedTarget - currentY) < 0.5) {
+        if (existing) {
+          window.cancelAnimationFrame(existing.rafId);
+          activeAnims.delete(target);
+        }
+        return overflowDy;
+      }
+
+      if (existing) {
+        if (isReversing) {
+          existing.virtualY = currentY;
+          existing.lastWrittenY = currentY;
+        }
+        existing.targetY = clampedTarget;
+        return overflowDy;
+      }
+
+      const anim: SmoothScrollAnim = {
+        targetY: clampedTarget,
+        virtualY: currentY,
+        lastWrittenY: currentY,
+        rafId: 0,
+        lastTs: performance.now(),
+      };
+
+      const step = (now: number) => {
+        const actualY = getTargetScrollTop(target);
+        // Si el usuario toma el control manual (scrollbar / teclas), soltamos la animación al instante
+        if (Math.abs(actualY - anim.lastWrittenY) > 6) {
+          activeAnims.delete(target);
+          return;
+        }
+
+        const dtSec = Math.min(
+          0.05,
+          Math.max(0.001, (now - anim.lastTs) / 1000),
+        );
+        anim.lastTs = now;
+
+        const latestMax = getTargetMaxScrollTop(target);
+        anim.targetY = Math.max(0, Math.min(latestMax, anim.targetY));
+
+        const diff = anim.targetY - anim.virtualY;
+        if (Math.abs(diff) <= 0.6) {
+          setTargetScrollTop(target, anim.targetY);
+          activeAnims.delete(target);
+          return;
+        }
+
+        // Amortiguación exponencial independiente de Hz (60/120/155 FPS): acelera según la velocidad de la rueda
+        const factor = 1 - Math.exp(-dtSec * 15);
+        anim.virtualY += diff * factor;
+        setTargetScrollTop(target, anim.virtualY);
+        anim.lastWrittenY = getTargetScrollTop(target);
+        anim.rafId = window.requestAnimationFrame(step);
+      };
+
+      activeAnims.set(target, anim);
+      anim.rafId = window.requestAnimationFrame(step);
+      return overflowDy;
+    };
+
     const handlePaneWheel = (pane: HTMLDivElement, event: WheelEvent) => {
       if (event.ctrlKey || event.metaKey || event.altKey) return;
       const dy = normalizeDeltaY(event);
@@ -728,7 +866,6 @@ export function VariableWorkspaceView({
         return;
       }
 
-      // Cadena de contenedores desplazables desde el elemento bajo el cursor hasta la columna
       const chain: HTMLElement[] = [];
       let node = event.target instanceof HTMLElement ? event.target : null;
       while (node && node !== pane) {
@@ -742,33 +879,45 @@ export function VariableWorkspaceView({
       }
 
       const innermost = chain[0];
-      if (innermost && canScrollInDir(innermost, dy)) {
+      if (
+        innermost &&
+        canScrollInDir(innermost, dy) &&
+        !activeAnims.has(innermost)
+      ) {
         return;
       }
 
-      // El más interno llegó al tope: pasa el scroll al primer ancestro interno disponible
-      for (let i = 1; i < chain.length; i += 1) {
+      const isFineTrackpad = event.deltaMode === 0 && Math.abs(dy) < 24;
+      let remainingDy = dy;
+
+      const startIndex = innermost && activeAnims.has(innermost) ? 0 : 1;
+      for (let i = startIndex; i < chain.length; i += 1) {
         const ancestor = chain[i];
-        if (canScrollInDir(ancestor, dy)) {
-          event.preventDefault();
-          ancestor.scrollTop += dy;
-          return;
+        if (
+          !canScrollInDir(ancestor, remainingDy) &&
+          !activeAnims.has(ancestor)
+        ) {
+          continue;
         }
+        event.preventDefault();
+        remainingDy = applySmoothDelta(ancestor, remainingDy, isFineTrackpad);
+        if (Math.abs(remainingDy) < 0.5) return;
       }
 
-      // Toda la columna llegó al tope: delega al instante al scroll principal (window)
       const docEl = document.documentElement;
       const canWindowScroll =
-        dy < 0
-          ? window.scrollY > 0.5
-          : window.scrollY + window.innerHeight < docEl.scrollHeight - 1;
+        remainingDy < 0
+          ? window.scrollY > 0.5 || activeAnims.has(window)
+          : window.scrollY + window.innerHeight < docEl.scrollHeight - 1 ||
+            activeAnims.has(window);
 
       if (canWindowScroll) {
         event.preventDefault();
-        window.scrollBy({ top: dy, behavior: 'auto' });
+        applySmoothDelta(window, remainingDy, isFineTrackpad);
       }
     };
 
+    window.addEventListener('pointerdown', cancelAllAnims, { passive: true });
     const cleanups = panes.map((pane) => {
       const listener = (event: WheelEvent) => handlePaneWheel(pane, event);
       pane.addEventListener('wheel', listener, { passive: false });
@@ -776,6 +925,8 @@ export function VariableWorkspaceView({
     });
 
     return () => {
+      cancelAllAnims();
+      window.removeEventListener('pointerdown', cancelAllAnims);
       for (const cleanup of cleanups) cleanup();
     };
   }, [isDesktop, isFullscreen]);
@@ -3655,7 +3806,7 @@ export function VariableWorkspaceView({
                   className={`inline-flex h-6 items-center gap-0.5 rounded-lg border px-1.5 text-[10px] font-semibold transition-colors ${
                     isHeaderMenuOpen
                       ? 'border-indigo-500/60 bg-indigo-500/15 text-indigo-600 dark:text-indigo-300'
-                      : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300'
+                      : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white'
                   }`}
                 >
                   <ChevronDown
@@ -3760,7 +3911,7 @@ export function VariableWorkspaceView({
         )}
       </div>
 
-      {/* Layout 2 columnas en PC con encadenado directo del scroll hacia la página principal */}
+      {/* Layout 2 columnas en PC con encadenado fluido del scroll hacia la página principal */}
       <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-12">
         {isDesktop && (
           <div
@@ -3881,7 +4032,7 @@ export function VariableWorkspaceView({
                     className={`inline-flex h-7 shrink-0 items-center gap-1 rounded-full border px-2 text-[11px] font-semibold transition-colors ${
                       isPanLocked
                         ? 'border-indigo-500/60 bg-indigo-500/15 text-indigo-600 shadow-xs dark:border-indigo-400/60 dark:text-indigo-300'
-                        : 'border-slate-200 bg-slate-50/90 text-slate-500 hover:border-slate-300 hover:text-slate-800 dark:border-slate-700/80 dark:bg-slate-800/80 dark:text-slate-300 dark:hover:text-white'
+                        : 'border-slate-200 bg-slate-50/90 text-slate-500 hover:border-slate-300 hover:bg-slate-100 hover:text-slate-800 dark:border-slate-700/80 dark:bg-slate-800/80 dark:text-slate-300 dark:hover:border-slate-600 dark:hover:bg-slate-700/80 dark:hover:text-white'
                     }`}
                   >
                     {isPanLocked ? (
@@ -3923,7 +4074,7 @@ export function VariableWorkspaceView({
                     className={`inline-flex h-7 shrink-0 items-center gap-1 rounded-full border px-2 text-[11px] font-semibold transition-colors ${
                       isFullscreen
                         ? 'border-indigo-500/60 bg-indigo-600 text-white shadow-xs hover:bg-indigo-500'
-                        : 'border-slate-200 bg-slate-50/90 text-slate-500 hover:border-indigo-400/60 hover:text-indigo-600 dark:border-slate-700/80 dark:bg-slate-800/80 dark:text-slate-300 dark:hover:text-indigo-300'
+                        : 'border-slate-200 bg-slate-50/90 text-slate-500 hover:border-indigo-400/60 hover:bg-slate-100 hover:text-indigo-600 dark:border-slate-700/80 dark:bg-slate-800/80 dark:text-slate-300 dark:hover:border-indigo-500/60 dark:hover:bg-slate-700/80 dark:hover:text-indigo-300'
                     }`}
                   >
                     {isFullscreen ? (
