@@ -682,7 +682,7 @@ export function CheckpointsManagerPanel({
               setVisibleLimit(INITIAL_VISIBLE_CHECKPOINTS);
             }}
             placeholder="Filtrar por año, fecha o nota (ej. 2023, dic, DCA)..."
-            className="w-full rounded-lg border border-slate-200 bg-slate-50/80 py-1.5 pr-7 pl-8 text-[11px] text-slate-900 placeholder:text-slate-400 focus:border-indigo-500 focus:bg-white focus:outline-none dark:border-slate-800 dark:bg-slate-950/60 dark:text-slate-100"
+            className="w-full rounded-lg border border-slate-200 bg-slate-50/80 py-1.5 pr-7 pl-8 text-[11px] text-slate-900 placeholder:text-slate-400 focus:border-indigo-500 focus:bg-white focus:outline-none dark:border-slate-800 dark:bg-slate-950/70 dark:text-slate-100 dark:focus:border-indigo-500 dark:focus:bg-slate-950"
           />
           {searchQuery && (
             <button

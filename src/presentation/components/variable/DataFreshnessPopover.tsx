@@ -10,6 +10,8 @@ interface DataFreshnessPopoverProps {
   readonly summary: SeriesFreshnessSummary;
   readonly isSyncing: boolean;
   readonly onForceRefresh: () => void;
+  /** Oculta el texto "actualizados" cuando la barra superior del gráfico tiene poco ancho */
+  readonly compact?: boolean;
 }
 
 const SOURCE_LABELS: Record<HistoricalDataSource, string> = {
@@ -44,6 +46,7 @@ export function DataFreshnessPopover({
   summary,
   isSyncing,
   onForceRefresh,
+  compact = false,
 }: DataFreshnessPopoverProps) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
@@ -114,15 +117,17 @@ export function DataFreshnessPopover({
         aria-expanded={open}
         aria-label="Estado de actualización de datos históricos"
         title="Ver estado y fechas de actualización de todos los activos"
-        className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-slate-50/90 px-2.5 py-1 text-[11px] font-semibold text-slate-700 transition-all hover:border-indigo-400/60 hover:bg-white dark:border-slate-700/80 dark:bg-slate-800/80 dark:text-slate-200 dark:hover:border-indigo-500/60"
+        className="inline-flex h-7 items-center gap-1.5 rounded-full border border-slate-200 bg-slate-50/90 px-2.5 text-[11px] font-semibold text-slate-700 transition-all hover:border-indigo-400/60 hover:bg-white dark:border-slate-700/80 dark:bg-slate-800/80 dark:text-slate-200 dark:hover:border-indigo-500/60"
       >
         <span className={`h-2 w-2 shrink-0 rounded-full ${dotColor}`} />
         <span className="tabular-nums-pro">
           {summary.freshCount}/{summary.totalCount}
         </span>
-        <span className="hidden sm:inline text-[10px] font-medium text-slate-500 dark:text-slate-400">
-          actualizados
-        </span>
+        {!compact && (
+          <span className="hidden text-[10px] font-medium text-slate-500 sm:inline dark:text-slate-400">
+            actualizados
+          </span>
+        )}
       </button>
 
       {open && (
@@ -176,7 +181,7 @@ export function DataFreshnessPopover({
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
                 placeholder="Filtrar entre las 230+ series..."
-                className="w-full rounded-lg border border-slate-200 bg-slate-50 py-1.5 pr-7 pl-8 text-xs text-slate-900 placeholder:text-slate-400 focus:border-indigo-500 focus:bg-white focus:outline-none dark:border-slate-800 dark:bg-slate-950/70 dark:text-slate-100"
+                className="w-full rounded-lg border border-slate-200 bg-slate-50 py-1.5 pr-7 pl-8 text-xs text-slate-900 placeholder:text-slate-400 focus:border-indigo-500 focus:bg-white focus:outline-none dark:border-slate-800 dark:bg-slate-950/70 dark:text-slate-100 dark:focus:border-indigo-500 dark:focus:bg-slate-950"
               />
               {query && (
                 <button
@@ -192,7 +197,7 @@ export function DataFreshnessPopover({
           </div>
 
           {/* Lista deslizable ordenada por fecha de última actualización */}
-          <div className="max-h-72 divide-y divide-slate-100 overflow-y-auto dark:divide-slate-800/70">
+          <div className="max-h-72 divide-y divide-slate-100 overflow-y-auto overscroll-contain dark:divide-slate-800/70">
             {filteredItems.length === 0 ? (
               <p className="py-6 text-center text-xs text-slate-500 dark:text-slate-400">
                 No hay series que coincidan con "{query}".

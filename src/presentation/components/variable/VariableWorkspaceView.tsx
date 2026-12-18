@@ -173,8 +173,9 @@ const OPERATION_LINE_COLORS: Record<OperationKind, string> = {
 
 const FULL_ZOOM: ChartZoomWindow = { start: 0, end: 100 };
 
-const MOBILE_FIXED_CHART_HEIGHT_PX = 165;
-const DESKTOP_FIXED_CHART_HEIGHT_PX = 235;
+// Incluyen la franja superior reservada estilo TradingView para que el comparador nunca encoja el gráfico
+const MOBILE_FIXED_CHART_HEIGHT_PX = 200;
+const DESKTOP_FIXED_CHART_HEIGHT_PX = 270;
 
 const VALID_FUTURE_ZOOM_PRESETS = new Set<FutureZoomPresetId>([
   'past-today',
@@ -507,6 +508,11 @@ export function VariableWorkspaceView({
     initialVarUi.inspectorTab,
   );
 
+  // Ancho real de la barra superior del gráfico para adaptar etiquetas y evitar cualquier corte
+  const [chartTopBarWidth, setChartTopBarWidth] = useState<number>(() =>
+    typeof window !== 'undefined' ? Math.max(280, window.innerWidth - 48) : 900,
+  );
+
   // Cabecera inteligente: evita saltos de línea convirtiendo los 3 botones en desplegable solo cuando no caben
   const [isHeaderCollapsed, setIsHeaderCollapsed] = useState<boolean>(() =>
     typeof window !== 'undefined' ? window.innerWidth < 900 : false,
@@ -573,9 +579,11 @@ export function VariableWorkspaceView({
   const titleMeasureRef = useRef<HTMLHeadingElement | null>(null);
   const actionsMeasureRef = useRef<HTMLDivElement | null>(null);
   const headerMenuRef = useRef<HTMLDivElement | null>(null);
+  const leftColumnRef = useRef<HTMLDivElement | null>(null);
   const rightColumnRef = useRef<HTMLDivElement | null>(null);
   const chartStickyWrapperRef = useRef<HTMLDivElement | null>(null);
   const chartCardRef = useRef<HTMLDivElement | null>(null);
+  const chartTopBarRef = useRef<HTMLDivElement | null>(null);
   const inspectorScrollOriginRef = useRef<number>(0);
   const stickyChartHeightRef = useRef<number>(0);
   const isFullscreenRef = useRef<boolean>(false);
@@ -642,6 +650,20 @@ export function VariableWorkspaceView({
     ? DESKTOP_FIXED_CHART_HEIGHT_PX
     : MOBILE_FIXED_CHART_HEIGHT_PX;
 
+  // Zona superior reservada dentro del gráfico (estilo TradingView): el comparador de 2 dedos vive aquí sin encoger la gráfica
+  const chartReservedTopPx = isFullscreen || isDesktop ? 64 : 58;
+
+  // Adaptación escalonada por ancho real de la barra superior (garantiza 0 recortes del botón ⤢ en cualquier pantalla)
+  const hideHorizonYearsInTab =
+    chartTopBarWidth < (isFullscreen ? 335 : 395);
+  const useCompactChartTabs =
+    chartTopBarWidth < (isFullscreen ? 520 : 580);
+  const showLockLabelInBar =
+    chartTopBarWidth >= (isFullscreen ? 460 : 640);
+  const compactFreshnessInBar = chartTopBarWidth < 740;
+  const showTotalBadgeInBar =
+    chartTopBarWidth >= (isFullscreen ? 640 : 840);
+
   // Bloquea el scroll de fondo mientras está en pantalla completa y permite salir con Escape
   useEffect(() => {
     if (!isFullscreen || typeof document === 'undefined') return;
@@ -666,6 +688,97 @@ export function VariableWorkspaceView({
       window.removeEventListener('keydown', handleKeyDown);
     };
   }, [activeAxisValue, compareRange, isFullscreen, isTaxModalOpen]);
+
+  // Rompe el "wheel latching" de Chrome en PC: al tocar el tope de cualquier scroll interno, sube/baja la página sin mover el cursor
+  useEffect(() => {
+    if (!isDesktop || isFullscreen) return;
+    const panes = [leftColumnRef.current, rightColumnRef.current].filter(
+      (el): el is HTMLDivElement => el !== null,
+    );
+    if (panes.length === 0) return;
+
+    const normalizeDeltaY = (event: WheelEvent): number => {
+      if (event.deltaMode === 1) return event.deltaY * 16;
+      if (event.deltaMode === 2) return event.deltaY * window.innerHeight;
+      return event.deltaY;
+    };
+
+    const isVerticallyScrollable = (el: HTMLElement): boolean => {
+      if (el.scrollHeight <= el.clientHeight + 1) return false;
+      const oy = window.getComputedStyle(el).overflowY;
+      return oy === 'auto' || oy === 'scroll' || oy === 'overlay';
+    };
+
+    const canScrollInDir = (el: HTMLElement, dy: number): boolean => {
+      if (dy < 0) return el.scrollTop > 1;
+      if (dy > 0) return el.scrollTop + el.clientHeight < el.scrollHeight - 1;
+      return false;
+    };
+
+    const handlePaneWheel = (pane: HTMLDivElement, event: WheelEvent) => {
+      if (event.ctrlKey || event.metaKey || event.altKey) return;
+      const dy = normalizeDeltaY(event);
+      if (dy === 0 || Math.abs(dy) < Math.abs(event.deltaX)) return;
+
+      // Respeta el scroll aislado del inspector flotante para no cerrarlo al tocar su borde
+      if (
+        event.target instanceof Element &&
+        event.target.closest('[data-chart-inspector="true"]')
+      ) {
+        return;
+      }
+
+      // Cadena de contenedores desplazables desde el elemento bajo el cursor hasta la columna
+      const chain: HTMLElement[] = [];
+      let node = event.target instanceof HTMLElement ? event.target : null;
+      while (node && node !== pane) {
+        if (isVerticallyScrollable(node)) {
+          chain.push(node);
+        }
+        node = node.parentElement;
+      }
+      if (isVerticallyScrollable(pane)) {
+        chain.push(pane);
+      }
+
+      const innermost = chain[0];
+      if (innermost && canScrollInDir(innermost, dy)) {
+        return;
+      }
+
+      // El más interno llegó al tope: pasa el scroll al primer ancestro interno disponible
+      for (let i = 1; i < chain.length; i += 1) {
+        const ancestor = chain[i];
+        if (canScrollInDir(ancestor, dy)) {
+          event.preventDefault();
+          ancestor.scrollTop += dy;
+          return;
+        }
+      }
+
+      // Toda la columna llegó al tope: delega al instante al scroll principal (window)
+      const docEl = document.documentElement;
+      const canWindowScroll =
+        dy < 0
+          ? window.scrollY > 0.5
+          : window.scrollY + window.innerHeight < docEl.scrollHeight - 1;
+
+      if (canWindowScroll) {
+        event.preventDefault();
+        window.scrollBy({ top: dy, behavior: 'auto' });
+      }
+    };
+
+    const cleanups = panes.map((pane) => {
+      const listener = (event: WheelEvent) => handlePaneWheel(pane, event);
+      pane.addEventListener('wheel', listener, { passive: false });
+      return () => pane.removeEventListener('wheel', listener);
+    });
+
+    return () => {
+      for (const cleanup of cleanups) cleanup();
+    };
+  }, [isDesktop, isFullscreen]);
 
   const handleToggleFullscreen = useCallback(() => {
     setIsHeaderMenuOpen(false);
@@ -698,6 +811,44 @@ export function VariableWorkspaceView({
     }
     return typeof window !== 'undefined' ? window.scrollY : 0;
   }, [isDesktop]);
+
+  // Mide el ancho real de la barra superior del gráfico para adaptar etiquetas sin recortes
+  useEffect(() => {
+    const barEl = chartTopBarRef.current;
+    if (!barEl || typeof window === 'undefined') return;
+
+    const updateWidth = (rawW: number) => {
+      const nextW = Math.round(rawW);
+      if (nextW <= 0) return;
+      setChartTopBarWidth((prev) => (Math.abs(prev - nextW) >= 2 ? nextW : prev));
+    };
+
+    updateWidth(barEl.clientWidth);
+
+    if (typeof ResizeObserver !== 'undefined') {
+      let rafId = 0;
+      let latestW = barEl.clientWidth;
+      const observer = new ResizeObserver((entries) => {
+        const entry = entries[entries.length - 1];
+        if (!entry) return;
+        latestW = entry.contentRect.width;
+        if (rafId !== 0) return;
+        rafId = window.requestAnimationFrame(() => {
+          rafId = 0;
+          updateWidth(latestW);
+        });
+      });
+      observer.observe(barEl);
+      return () => {
+        observer.disconnect();
+        if (rafId !== 0) window.cancelAnimationFrame(rafId);
+      };
+    }
+
+    const onResize = () => updateWidth(barEl.clientWidth);
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, [isFullscreen]);
 
   // Medición exacta de la cabecera: cambia al desplegable JUSTO antes de que salte de línea
   useEffect(() => {
@@ -2658,7 +2809,7 @@ export function VariableWorkspaceView({
           grid: {
             left: 6,
             right: 12,
-            top: 14,
+            top: chartReservedTopPx,
             bottom: 2,
             containLabel: true,
           },
@@ -2710,7 +2861,7 @@ export function VariableWorkspaceView({
         grid: {
           left: 6,
           right: 12,
-          top: 14,
+          top: chartReservedTopPx,
           bottom: 2,
           containLabel: true,
         },
@@ -2862,7 +3013,7 @@ export function VariableWorkspaceView({
         grid: {
           left: 6,
           right: 12,
-          top: 10,
+          top: chartReservedTopPx,
           bottom: 2,
           containLabel: true,
         },
@@ -2914,7 +3065,7 @@ export function VariableWorkspaceView({
       grid: {
         left: 6,
         right: 12,
-        top: 10,
+        top: chartReservedTopPx,
         bottom: 2,
         containLabel: true,
       },
@@ -2941,6 +3092,7 @@ export function VariableWorkspaceView({
     return option;
   }, [
     chartMode,
+    chartReservedTopPx,
     comparedRangeData,
     isAccumulated,
     isDark,
@@ -3431,6 +3583,22 @@ export function VariableWorkspaceView({
     ],
   );
 
+  const futureTabLabel = useCompactChartTabs
+    ? hideHorizonYearsInTab
+      ? 'Futuro'
+      : `Futuro (${effectiveHorizonYears}a)`
+    : simulatedProjection.pastCheckpointsCount > 0
+      ? `Evolución + ${effectiveHorizonYears}a`
+      : `Futuro (${effectiveHorizonYears}a)`;
+
+  const pastTabLabel = useCompactChartTabs ? 'Mercado' : 'Histórico Mercado';
+
+  const totalBadgeText = `Total ${
+    chartMode === 'future'
+      ? addYearsToDateKey(todayDateKey, effectiveHorizonYears).slice(0, 4)
+      : yearRange.endYear
+  }: ${formatCompactEur(activeFinalTotalEur, privacyMode)}`;
+
   return (
     <section
       ref={sectionRef}
@@ -3592,10 +3760,11 @@ export function VariableWorkspaceView({
         )}
       </div>
 
-      {/* Layout 2 columnas en PC con scroll encadenado nativo (lg:overscroll-auto) */}
+      {/* Layout 2 columnas en PC con encadenado directo del scroll hacia la página principal */}
       <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-12">
         {isDesktop && (
           <div
+            ref={leftColumnRef}
             style={{
               height:
                 'calc(100dvh - var(--sticky-header-height, 120px) - 5.25rem)',
@@ -3636,33 +3805,35 @@ export function VariableWorkspaceView({
                 isFullscreen ? 'flex min-h-0 flex-1 flex-col' : ''
               }`}
             >
-              {/* HUD alternador Futuro / Pasado + Candado + Frescura + Pantalla Completa */}
-              <div className="mb-1.5 flex shrink-0 items-center justify-between gap-1.5 sm:mb-2 sm:gap-2">
+              {/* HUD alternador Futuro / Pasado + Total + Candado + Frescura + Pantalla Completa (adaptado por ancho real) */}
+              <div
+                ref={chartTopBarRef}
+                className="mb-1.5 flex min-w-0 shrink-0 items-center justify-between gap-1.5 sm:mb-2 sm:gap-2"
+              >
                 <div
                   role="tablist"
                   aria-label="Selector de modo de gráfico"
-                  className="inline-flex min-w-0 items-center gap-0.5 rounded-xl border border-slate-200 bg-slate-100/80 p-0.5 sm:gap-1 dark:border-slate-800 dark:bg-slate-950/70"
+                  className="inline-flex min-w-0 shrink-0 items-center gap-0.5 rounded-xl border border-slate-200 bg-slate-100/80 p-0.5 sm:gap-1 dark:border-slate-800 dark:bg-slate-950/70"
                 >
                   <button
                     type="button"
                     role="tab"
                     aria-selected={chartMode === 'future'}
                     onClick={() => handleSelectChartMode('future')}
-                    className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-semibold whitespace-nowrap transition-colors sm:gap-1.5 sm:px-3 sm:text-xs ${
+                    className={`inline-flex shrink-0 items-center gap-1 rounded-lg py-1 text-[11px] font-semibold whitespace-nowrap transition-colors sm:text-xs ${
+                      hideHorizonYearsInTab
+                        ? 'px-1.5'
+                        : useCompactChartTabs
+                          ? 'px-2'
+                          : 'gap-1.5 px-2.5'
+                    } ${
                       chartMode === 'future'
                         ? 'bg-white text-indigo-600 shadow-sm dark:bg-slate-800 dark:text-indigo-300'
                         : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
                     }`}
                   >
                     <TrendingUp className="h-3 w-3 shrink-0 sm:h-3.5 sm:w-3.5" />
-                    <span className="sm:hidden">
-                      Futuro ({effectiveHorizonYears}a)
-                    </span>
-                    <span className="hidden sm:inline">
-                      {simulatedProjection.pastCheckpointsCount > 0
-                        ? `Evolución + ${effectiveHorizonYears}a`
-                        : `Futuro (${effectiveHorizonYears}a)`}
-                    </span>
+                    <span>{futureTabLabel}</span>
                   </button>
 
                   <button
@@ -3670,29 +3841,30 @@ export function VariableWorkspaceView({
                     role="tab"
                     aria-selected={chartMode === 'past'}
                     onClick={() => handleSelectChartMode('past')}
-                    className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-semibold whitespace-nowrap transition-colors sm:gap-1.5 sm:px-3 sm:text-xs ${
+                    className={`inline-flex shrink-0 items-center gap-1 rounded-lg py-1 text-[11px] font-semibold whitespace-nowrap transition-colors sm:text-xs ${
+                      hideHorizonYearsInTab
+                        ? 'px-1.5'
+                        : useCompactChartTabs
+                          ? 'px-2'
+                          : 'gap-1.5 px-2.5'
+                    } ${
                       chartMode === 'past'
                         ? 'bg-white text-indigo-600 shadow-sm dark:bg-slate-800 dark:text-indigo-300'
                         : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
                     }`}
                   >
                     <History className="h-3 w-3 shrink-0 sm:h-3.5 sm:w-3.5" />
-                    <span className="sm:hidden">Mercado</span>
-                    <span className="hidden sm:inline">Histórico Mercado</span>
+                    <span>{pastTabLabel}</span>
                   </button>
                 </div>
 
-                <div className="flex shrink-0 items-center gap-1 sm:gap-2">
-                  {hasEnabledAssets && isAccumulated && (
-                    <span className="tabular-nums-pro hidden rounded-lg border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] font-semibold text-slate-700 sm:inline-flex dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100">
-                      Total{' '}
-                      {chartMode === 'future'
-                        ? addYearsToDateKey(
-                            todayDateKey,
-                            effectiveHorizonYears,
-                          ).slice(0, 4)
-                        : yearRange.endYear}
-                      : {formatCompactEur(activeFinalTotalEur, privacyMode)}
+                <div className="flex shrink-0 items-center gap-1 sm:gap-1.5">
+                  {hasEnabledAssets && isAccumulated && showTotalBadgeInBar && (
+                    <span
+                      title={totalBadgeText}
+                      className="tabular-nums-pro inline-flex h-7 max-w-[175px] items-center truncate rounded-lg border border-slate-200 bg-slate-50 px-2 text-[11px] font-semibold text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                    >
+                      {totalBadgeText}
                     </span>
                   )}
 
@@ -3706,7 +3878,7 @@ export function VariableWorkspaceView({
                         ? 'Posición bloqueada: 1 dedo recorre puntos y 2 dedos miden variación % (pulsa para volver a zoom y mover)'
                         : 'Desplazamiento libre: 2 dedos hacen zoom (pulsa el candado para recorrer puntos y medir % con 2 dedos)'
                     }
-                    className={`inline-flex h-7 items-center gap-1 rounded-full border px-2 text-[11px] font-semibold transition-colors ${
+                    className={`inline-flex h-7 shrink-0 items-center gap-1 rounded-full border px-2 text-[11px] font-semibold transition-colors ${
                       isPanLocked
                         ? 'border-indigo-500/60 bg-indigo-500/15 text-indigo-600 shadow-xs dark:border-indigo-400/60 dark:text-indigo-300'
                         : 'border-slate-200 bg-slate-50/90 text-slate-500 hover:border-slate-300 hover:text-slate-800 dark:border-slate-700/80 dark:bg-slate-800/80 dark:text-slate-300 dark:hover:text-white'
@@ -3717,9 +3889,11 @@ export function VariableWorkspaceView({
                     ) : (
                       <Unlock className="h-3.5 w-3.5 shrink-0" />
                     )}
-                    <span className="hidden text-[10px] md:inline">
-                      {isPanLocked ? 'Puntos' : 'Mover'}
-                    </span>
+                    {showLockLabelInBar && (
+                      <span className="text-[10px]">
+                        {isPanLocked ? 'Puntos' : 'Mover'}
+                      </span>
+                    )}
                   </button>
 
                   {!isFullscreen && (
@@ -3727,6 +3901,7 @@ export function VariableWorkspaceView({
                       summary={freshnessSummary}
                       isSyncing={isSyncing}
                       onForceRefresh={handleForceRefresh}
+                      compact={compactFreshnessInBar}
                     />
                   )}
 
@@ -3745,7 +3920,7 @@ export function VariableWorkspaceView({
                         ? 'Salir de pantalla completa (Esc)'
                         : 'Ver gráfico a pantalla completa'
                     }
-                    className={`inline-flex h-7 items-center gap-1 rounded-full border px-2 text-[11px] font-semibold transition-colors ${
+                    className={`inline-flex h-7 shrink-0 items-center gap-1 rounded-full border px-2 text-[11px] font-semibold transition-colors ${
                       isFullscreen
                         ? 'border-indigo-500/60 bg-indigo-600 text-white shadow-xs hover:bg-indigo-500'
                         : 'border-slate-200 bg-slate-50/90 text-slate-500 hover:border-indigo-400/60 hover:text-indigo-600 dark:border-slate-700/80 dark:bg-slate-800/80 dark:text-slate-300 dark:hover:text-indigo-300'
@@ -3766,7 +3941,7 @@ export function VariableWorkspaceView({
               {/* Franja superior de altura ESTRICTAMENTE FIJA (h-5): 0 px de salto al abrir/cerrar detalles en móvil y PC */}
               <div
                 data-chart-inspector={singlePointTrend ? 'true' : undefined}
-                className="mb-1.5 flex h-5 shrink-0 items-center justify-between gap-2 overflow-hidden text-[11px]"
+                className="mb-1 flex h-5 shrink-0 items-center justify-between gap-2 overflow-hidden text-[11px]"
               >
                 {singlePointTrend ? (
                   <>
@@ -3862,162 +4037,6 @@ export function VariableWorkspaceView({
                   </p>
                 )}
               </div>
-
-              {/* HUD del Comparador entre 2 puntos (solo selección múltiple: 2 dedos con candado / Shift+arrastrar) */}
-              {comparedRangeData && (
-                <div
-                  data-chart-inspector="true"
-                  className="mb-2 shrink-0 space-y-1.5"
-                >
-                  <div className="relative grid grid-cols-3 gap-1.5 pr-6 sm:gap-2 sm:pr-7">
-                    {/* Tarjeta 1: Inicio */}
-                    <div className="rounded-xl border border-slate-200/90 bg-slate-50/90 px-2 py-1.5 text-center dark:border-slate-700/80 dark:bg-slate-800/80">
-                      <p className="tabular-nums-pro truncate text-[11px] font-bold text-slate-900 sm:text-xs dark:text-white">
-                        <span className="sm:hidden">
-                          {formatCompactEur(
-                            comparedRangeData.startValueEur,
-                            privacyMode,
-                          )}
-                        </span>
-                        <span className="hidden sm:inline">
-                          {formatEur(
-                            comparedRangeData.startValueEur,
-                            privacyMode,
-                          )}
-                        </span>
-                      </p>
-                      <p className="tabular-nums-pro mt-0.5 truncate text-[9px] font-medium text-slate-500 sm:text-[10px] dark:text-slate-400">
-                        {comparedRangeData.startDateLabel}
-                        {comparedRangeData.startTag
-                          ? ` · ${comparedRangeData.startTag}`
-                          : ''}
-                      </p>
-                    </div>
-
-                    {/* Tarjeta 2: Variación total (€ y %) */}
-                    <div
-                      className={`rounded-xl border px-2 py-1.5 text-center ${
-                        comparedRangeData.isPositive
-                          ? 'border-emerald-500/40 bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'
-                          : 'border-rose-500/40 bg-rose-500/12 text-rose-700 dark:text-rose-300'
-                      }`}
-                    >
-                      <p className="tabular-nums-pro truncate text-[11px] font-bold sm:text-xs">
-                        <span className="sm:hidden">
-                          {formatSignedCompactEur(
-                            comparedRangeData.deltaEur,
-                            privacyMode,
-                          )}
-                        </span>
-                        <span className="hidden sm:inline">
-                          {formatSignedEur(
-                            comparedRangeData.deltaEur,
-                            privacyMode,
-                          )}
-                        </span>
-                      </p>
-                      <p className="tabular-nums-pro mt-0.5 truncate text-[10px] font-extrabold sm:text-[11px]">
-                        {formatSignedPct(comparedRangeData.deltaPct)}
-                        {comparedRangeData.cagrPct !== undefined &&
-                          comparedRangeData.cagrPct !== null && (
-                            <span className="ml-1 text-[9px] font-semibold opacity-85">
-                              ({formatSignedPct(comparedRangeData.cagrPct, 1)}/a)
-                            </span>
-                          )}
-                      </p>
-                      {comparedRangeData.effectiveRangeNote && (
-                        <p className="truncate text-[8px] font-medium opacity-80">
-                          {comparedRangeData.effectiveRangeNote}
-                        </p>
-                      )}
-                    </div>
-
-                    {/* Tarjeta 3: Fin */}
-                    <div className="rounded-xl border border-slate-200/90 bg-slate-50/90 px-2 py-1.5 text-center dark:border-slate-700/80 dark:bg-slate-800/80">
-                      <p className="tabular-nums-pro truncate text-[11px] font-bold text-slate-900 sm:text-xs dark:text-white">
-                        <span className="sm:hidden">
-                          {formatCompactEur(
-                            comparedRangeData.endValueEur,
-                            privacyMode,
-                          )}
-                        </span>
-                        <span className="hidden sm:inline">
-                          {formatEur(
-                            comparedRangeData.endValueEur,
-                            privacyMode,
-                          )}
-                        </span>
-                      </p>
-                      <p className="tabular-nums-pro mt-0.5 truncate text-[9px] font-medium text-slate-500 sm:text-[10px] dark:text-slate-400">
-                        {comparedRangeData.endDateLabel}
-                        {comparedRangeData.endTag
-                          ? ` · ${comparedRangeData.endTag}`
-                          : ''}
-                      </p>
-                    </div>
-
-                    {/* Botón cerrar comparador */}
-                    <button
-                      type="button"
-                      onClick={dismissInspector}
-                      aria-label="Cerrar medición de rango"
-                      title="Cerrar medición"
-                      className="absolute top-1/2 right-0 flex h-5 w-5 -translate-y-1/2 items-center justify-center rounded-full border border-slate-200 bg-slate-100 text-slate-500 transition-colors hover:bg-slate-200 hover:text-slate-800 sm:h-6 sm:w-6 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-400 dark:hover:bg-slate-700 dark:hover:text-white"
-                    >
-                      <X className="h-3 w-3" />
-                    </button>
-                  </div>
-
-                  {/* Desglose por activo: muestra SIEMPRE la subida acumulada total (desde su origen si nació después) */}
-                  {comparedRangeData.showAssetBreakdown &&
-                    comparedRangeData.assetDeltas.length > 0 && (
-                      <div className="flex flex-wrap items-center gap-1">
-                        {comparedRangeData.assetDeltas.map((asset) => {
-                          const pos =
-                            asset.deltaPct === null || asset.deltaPct >= 0;
-                          const pctDecimals =
-                            asset.deltaPct !== null &&
-                            Math.abs(asset.deltaPct) >= 1000
-                              ? 0
-                              : 1;
-                          return (
-                            <span
-                              key={asset.id}
-                              title={
-                                asset.partialRangeLabel
-                                  ? `Subida acumulada total desde su origen (${asset.partialRangeLabel})`
-                                  : undefined
-                              }
-                              className="tabular-nums-pro inline-flex items-center gap-1 rounded-md border border-slate-200/80 bg-slate-50/90 px-1.5 py-0.5 text-[9px] font-semibold text-slate-700 sm:text-[10px] dark:border-slate-800 dark:bg-slate-950/70 dark:text-slate-200"
-                            >
-                              <span
-                                className="h-1.5 w-1.5 shrink-0 rounded-full"
-                                style={{ backgroundColor: asset.color }}
-                              />
-                              <span className="max-w-[90px] truncate">
-                                {asset.name}
-                              </span>
-                              <span
-                                className={
-                                  asset.deltaPct === null
-                                    ? 'text-slate-400'
-                                    : pos
-                                      ? 'text-emerald-600 dark:text-emerald-400'
-                                      : 'text-rose-600 dark:text-rose-400'
-                                }
-                              >
-                                {formatSignedPct(asset.deltaPct, pctDecimals)}
-                                {asset.partialRangeLabel
-                                  ? ` (${asset.partialRangeLabel})`
-                                  : ''}
-                              </span>
-                            </span>
-                          );
-                        })}
-                      </div>
-                    )}
-                </div>
-              )}
 
               {/* Aviso automático si el último checkpoint tiene más de 3 meses de antigüedad */}
               {!isFullscreen &&
@@ -4115,8 +4134,8 @@ export function VariableWorkspaceView({
                   <div
                     className={
                       isFullscreen
-                        ? 'relative min-h-[140px] w-full flex-1'
-                        : 'w-full'
+                        ? 'relative min-h-[160px] w-full flex-1'
+                        : 'relative w-full'
                     }
                   >
                     <EChartCanvas
@@ -4132,6 +4151,171 @@ export function VariableWorkspaceView({
                       onAxisRangeChange={handleAxisRangeChange}
                       clearPointerToken={clearPointerToken}
                     />
+
+                    {/* HUD del Comparador entre 2 puntos acoplado en la zona superior reservada estilo TradingView (0 px de cambio de tamaño) */}
+                    {comparedRangeData && (
+                      <div
+                        data-chart-inspector="true"
+                        className="pointer-events-none absolute top-0 right-0 left-0 z-20 space-y-1 px-0.5"
+                      >
+                        <div className="relative grid grid-cols-3 gap-1.5 pr-6 sm:gap-2 sm:pr-7">
+                          {/* Tarjeta 1: Inicio */}
+                          <div className="rounded-xl border border-slate-200/90 bg-slate-50/95 px-2 py-1 text-center shadow-xs dark:border-slate-700/80 dark:bg-slate-900/95">
+                            <p className="tabular-nums-pro truncate text-[11px] leading-tight font-bold text-slate-900 sm:text-xs dark:text-white">
+                              <span className="sm:hidden">
+                                {formatCompactEur(
+                                  comparedRangeData.startValueEur,
+                                  privacyMode,
+                                )}
+                              </span>
+                              <span className="hidden sm:inline">
+                                {formatEur(
+                                  comparedRangeData.startValueEur,
+                                  privacyMode,
+                                )}
+                              </span>
+                            </p>
+                            <p className="tabular-nums-pro mt-0.5 truncate text-[9px] leading-tight font-medium text-slate-500 sm:text-[10px] dark:text-slate-400">
+                              {comparedRangeData.startDateLabel}
+                              {comparedRangeData.startTag
+                                ? ` · ${comparedRangeData.startTag}`
+                                : ''}
+                            </p>
+                          </div>
+
+                          {/* Tarjeta 2: Variación total (€ y %) */}
+                          <div
+                            className={`rounded-xl border px-2 py-1 text-center shadow-xs ${
+                              comparedRangeData.isPositive
+                                ? 'border-emerald-500/45 bg-emerald-50/95 text-emerald-700 dark:bg-emerald-950/90 dark:text-emerald-300'
+                                : 'border-rose-500/45 bg-rose-50/95 text-rose-700 dark:bg-rose-950/90 dark:text-rose-300'
+                            }`}
+                          >
+                            <p className="tabular-nums-pro truncate text-[11px] leading-tight font-bold sm:text-xs">
+                              <span className="sm:hidden">
+                                {formatSignedCompactEur(
+                                  comparedRangeData.deltaEur,
+                                  privacyMode,
+                                )}
+                              </span>
+                              <span className="hidden sm:inline">
+                                {formatSignedEur(
+                                  comparedRangeData.deltaEur,
+                                  privacyMode,
+                                )}
+                              </span>
+                            </p>
+                            <p className="tabular-nums-pro mt-0.5 truncate text-[10px] leading-tight font-extrabold sm:text-[11px]">
+                              {formatSignedPct(comparedRangeData.deltaPct)}
+                              {comparedRangeData.cagrPct !== undefined &&
+                                comparedRangeData.cagrPct !== null && (
+                                  <span className="ml-1 text-[9px] font-semibold opacity-85">
+                                    (
+                                    {formatSignedPct(
+                                      comparedRangeData.cagrPct,
+                                      1,
+                                    )}
+                                    /a)
+                                  </span>
+                                )}
+                            </p>
+                            {comparedRangeData.effectiveRangeNote && (
+                              <p className="truncate text-[8px] leading-tight font-medium opacity-80">
+                                {comparedRangeData.effectiveRangeNote}
+                              </p>
+                            )}
+                          </div>
+
+                          {/* Tarjeta 3: Fin */}
+                          <div className="rounded-xl border border-slate-200/90 bg-slate-50/95 px-2 py-1 text-center shadow-xs dark:border-slate-700/80 dark:bg-slate-900/95">
+                            <p className="tabular-nums-pro truncate text-[11px] leading-tight font-bold text-slate-900 sm:text-xs dark:text-white">
+                              <span className="sm:hidden">
+                                {formatCompactEur(
+                                  comparedRangeData.endValueEur,
+                                  privacyMode,
+                                )}
+                              </span>
+                              <span className="hidden sm:inline">
+                                {formatEur(
+                                  comparedRangeData.endValueEur,
+                                  privacyMode,
+                                )}
+                              </span>
+                            </p>
+                            <p className="tabular-nums-pro mt-0.5 truncate text-[9px] leading-tight font-medium text-slate-500 sm:text-[10px] dark:text-slate-400">
+                              {comparedRangeData.endDateLabel}
+                              {comparedRangeData.endTag
+                                ? ` · ${comparedRangeData.endTag}`
+                                : ''}
+                            </p>
+                          </div>
+
+                          {/* Botón cerrar comparador (único elemento clickeable para no bloquear gestos táctiles) */}
+                          <button
+                            type="button"
+                            onClick={dismissInspector}
+                            aria-label="Cerrar medición de rango"
+                            title="Cerrar medición"
+                            className="pointer-events-auto absolute top-1/2 right-0 flex h-5 w-5 -translate-y-1/2 items-center justify-center rounded-full border border-slate-200 bg-slate-100/95 text-slate-500 transition-colors hover:bg-slate-200 hover:text-slate-800 sm:h-6 sm:w-6 dark:border-slate-700 dark:bg-slate-800/95 dark:text-slate-400 dark:hover:bg-slate-700 dark:hover:text-white"
+                          >
+                            <X className="h-3 w-3" />
+                          </button>
+                        </div>
+
+                        {/* Desglose por activo en modo no acumulado / Histórico Mercado Base 100 */}
+                        {comparedRangeData.showAssetBreakdown &&
+                          comparedRangeData.assetDeltas.length > 0 && (
+                            <div className="flex flex-wrap items-center gap-1">
+                              {comparedRangeData.assetDeltas.map((asset) => {
+                                const pos =
+                                  asset.deltaPct === null ||
+                                  asset.deltaPct >= 0;
+                                const pctDecimals =
+                                  asset.deltaPct !== null &&
+                                  Math.abs(asset.deltaPct) >= 1000
+                                    ? 0
+                                    : 1;
+                                return (
+                                  <span
+                                    key={asset.id}
+                                    title={
+                                      asset.partialRangeLabel
+                                        ? `Subida acumulada total desde su origen (${asset.partialRangeLabel})`
+                                        : undefined
+                                    }
+                                    className="tabular-nums-pro inline-flex items-center gap-1 rounded-md border border-slate-200/80 bg-white/92 px-1.5 py-0.5 text-[9px] font-semibold text-slate-700 sm:text-[10px] dark:border-slate-800 dark:bg-slate-900/92 dark:text-slate-200"
+                                  >
+                                    <span
+                                      className="h-1.5 w-1.5 shrink-0 rounded-full"
+                                      style={{ backgroundColor: asset.color }}
+                                    />
+                                    <span className="max-w-[90px] truncate">
+                                      {asset.name}
+                                    </span>
+                                    <span
+                                      className={
+                                        asset.deltaPct === null
+                                          ? 'text-slate-400'
+                                          : pos
+                                            ? 'text-emerald-600 dark:text-emerald-400'
+                                            : 'text-rose-600 dark:text-rose-400'
+                                      }
+                                    >
+                                      {formatSignedPct(
+                                        asset.deltaPct,
+                                        pctDecimals,
+                                      )}
+                                      {asset.partialRangeLabel
+                                        ? ` (${asset.partialRangeLabel})`
+                                        : ''}
+                                    </span>
+                                  </span>
+                                );
+                              })}
+                            </div>
+                          )}
+                      </div>
+                    )}
                   </div>
 
                   <div className="shrink-0">
